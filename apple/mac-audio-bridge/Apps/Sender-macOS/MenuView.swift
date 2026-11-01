@@ -67,6 +67,8 @@ struct MenuView: View {
         }
         .padding(12)
         .frame(width: 340)
+        .onAppear { controller.setMenuOpen(true) }
+        .onDisappear { controller.setMenuOpen(false) }
     }
 
     // MARK: - Remote control
@@ -106,27 +108,75 @@ struct MenuView: View {
         Picker("Receiver", selection: selectionBinding) {
             Text(automaticLabel).tag("")
             ForEach(pickerNames, id: \.self) { name in
-                Text(controller.visibleReceivers.contains(name) ? name : "\(name) (not found)")
-                    .tag(name)
+                Text(receiverLabel(name)).tag(Self.serviceTag(name))
+            }
+            if !controller.tailscalePeers.isEmpty || chosenHostIsCustom {
+                Divider()
+            }
+            ForEach(controller.tailscalePeers, id: \.id) { peer in
+                Text(peerLabel(peer)).tag(Self.hostTag(peerHost(peer)))
+            }
+            if chosenHostIsCustom, let host = controller.storedHost {
+                Text("\(host) (address)").tag(Self.hostTag(host))
             }
         }
         .pickerStyle(.menu)
     }
 
+    private static func serviceTag(_ name: String) -> String { "service:" + name }
+    private static func hostTag(_ host: String) -> String { "host:" + host }
+
     private var selectionBinding: Binding<String> {
         Binding(
-            get: { controller.selectedReceiver ?? "" },
-            set: { controller.selectReceiver($0.isEmpty ? nil : $0) })
+            get: {
+                if let host = controller.storedHost { return Self.hostTag(host) }
+                return controller.selectedReceiver.map(Self.serviceTag) ?? ""
+            },
+            set: { tag in
+                if tag.hasPrefix("host:") {
+                    controller.chooseHost(String(tag.dropFirst(5)))
+                } else if tag.hasPrefix("service:") {
+                    controller.selectReceiver(String(tag.dropFirst(8)))
+                } else {
+                    controller.selectReceiver(nil)
+                }
+            })
     }
 
-    /// Visible receivers plus the stored selection while it is missing, so
-    /// the picker can always show (and change) the current choice.
+    /// Visible receivers, receivers known by their tailnet addresses, plus
+    /// the stored selection while it is missing, so the picker can always
+    /// show (and change) the current choice.
     private var pickerNames: [String] {
         var names = controller.visibleReceivers
+        for name in controller.remoteReceivers where !names.contains(name) {
+            names.append(name)
+        }
         if let selected = controller.selectedReceiver, !names.contains(selected) {
             names.append(selected)
         }
         return names
+    }
+
+    private func receiverLabel(_ name: String) -> String {
+        if controller.visibleReceivers.contains(name) { return name }
+        if controller.remoteReceivers.contains(name) { return "\(name) (via Tailscale)" }
+        return "\(name) (not found)"
+    }
+
+    /// The address a Tailscale peer is reached at (its IPv4, else its name).
+    private func peerHost(_ peer: TailscaleStatus.Peer) -> String {
+        peer.preferredAddress ?? peer.name
+    }
+
+    private func peerLabel(_ peer: TailscaleStatus.Peer) -> String {
+        let name = controller.receiverName(for: peer) ?? peer.name
+        return "\(name) — via Tailscale, \(peer.online ? "online" : "offline")"
+    }
+
+    /// A chosen host that is not one of the listed Tailscale peers.
+    private var chosenHostIsCustom: Bool {
+        guard let host = controller.storedHost else { return false }
+        return !controller.tailscalePeers.contains { peerHost($0) == host }
     }
 
     private var automaticLabel: String {
@@ -152,19 +202,31 @@ struct MenuView: View {
 
     // MARK: - Manual address
 
-    /// Fallback for networks where Bonjour does not get through. Used only
-    /// when no discovered receiver is selected; always editable.
+    /// An iPhone by address: an IP (LAN or Tailscale) or a host name such
+    /// as a Tailscale MagicDNS name (`test-phone-1`). "Use this address" picks
+    /// it even while receivers are found on Wi-Fi; typed alone, it is the
+    /// fallback used when no discovered receiver is selected.
     private var manualAddress: some View {
         DisclosureGroup(isExpanded: $manualSectionExpanded) {
             VStack(alignment: .leading, spacing: 4) {
-                TextField("iPhone IP address", text: $manualHostText)
-                    .textFieldStyle(.roundedBorder)
-                    .onChange(of: manualHostText) { _, newValue in
-                        controller.setManualHost(newValue)
-                    }
-                Text("Used only when no discovered receiver is selected.")
+                HStack {
+                    TextField("IP address or Tailscale name", text: $manualHostText)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: manualHostText) { _, newValue in
+                            controller.setManualHost(newValue)
+                        }
+                        .onSubmit { useManualAddress() }
+                    Button("Use") { useManualAddress() }
+                        .disabled(manualHostText.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                Text("Use streams to this address even when receivers are found on Wi-Fi (e.g. test-phone-1 over Tailscale).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if controller.storedHost != nil {
+                    Button("Back to receivers on Wi-Fi") { controller.chooseHost(nil) }
+                        .font(.caption)
+                }
             }
             .padding(.top, 4)
         } label: {
@@ -176,6 +238,12 @@ struct MenuView: View {
                 controller.enableManualAddress()
             }
         }
+    }
+
+    private func useManualAddress() {
+        let host = manualHostText.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty else { return }
+        controller.chooseHost(host)
     }
 
     private var manualAddressInUse: Bool {
@@ -200,8 +268,10 @@ struct MenuView: View {
             }
             Text("Volume: \(controller.volumePercent)%\(controller.deviceMuted ? " (muted)" : "")")
             Text("Packets: \(controller.packetsPerSecond)/s")
+            tailscaleStatus
             if controller.isStreaming {
-                Text("\(controller.quality.displayName) — \(String(format: "%.0f", controller.kilobytesPerSecond)) kB/s")
+                Text("\(controller.streamProfile.effectiveQuality(controller.quality).displayName) — \(String(format: "%.0f", controller.kilobytesPerSecond)) kB/s")
+                internetStatus
             }
             if controller.browserStatus == .localNetworkDenied {
                 Text("Local Network access is off — allow Mac Audio Bridge in System Settings → Privacy & Security → Local Network")
@@ -221,6 +291,35 @@ struct MenuView: View {
         }
         .font(.footnote)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Path, profile and data use of the running stream.
+    @ViewBuilder
+    private var internetStatus: some View {
+        let endpoint = controller.endpointName
+        Text("Path: \(controller.streamPath.displayName)\(endpoint.isEmpty || endpoint == controller.activeReceiver ? "" : " (\(endpoint))")")
+        if controller.streamProfile == .wan {
+            Text("Internet profile: 20 ms packets, larger buffer")
+        }
+        if let note = controller.qualityNote {
+            Text(note)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        Text("Data: \(String(format: "%.1f", controller.sessionMegabytes)) MB this session, ≈ \(String(format: "%.0f", controller.megabytesPerHour)) MB/h")
+    }
+
+    @ViewBuilder
+    private var tailscaleStatus: some View {
+        switch controller.tailscaleState {
+        case .running:
+            Text("Tailscale: on — \(controller.tailscalePeers.filter(\.online).count) of \(controller.tailscalePeers.count) iPhones online")
+        case .notRunning(let reason):
+            Text("Tailscale: \(reason)")
+                .foregroundStyle(.secondary)
+        case .notInstalled, .unknown:
+            EmptyView()
+        }
     }
 
     /// One line on where the audio goes and whether the receiver answers.
