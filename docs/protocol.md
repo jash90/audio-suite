@@ -254,6 +254,25 @@ bytes:
 - An empty or whitespace-only device name becomes `iPhone`. In Internet mode the phone connects to the Mac by tailnet
 address on port 49001 without Bonjour.
 
+### 6.1 Desktop sender (M3.1)
+
+`suite send` adds nothing to the wire or control protocol. What it does
+where the protocol leaves a choice:
+
+- `id` is a UUID persisted in `<config dir>/audio-suite/sender.conf`; the
+  datagram source tag is `source_tag(id)` (FNV-1a of the lowercased id) and
+  equals `status.sourceTag`.
+- The instance name is the computer name. When the daemon renames it on a
+  conflict ("Name (2)", e.g. next to a running Mac Audio Bridge), the
+  registered name is used in `status.name` too.
+- The control listener tries 49001 and takes any free port when it is in
+  use; Bonjour carries the real port. Internet-mode phones, which dial
+  49001 directly, reach it only on 49001.
+- Audio goes to the IP of the phone's control session (else the browsed
+  addresses, IPv4 first) and the port of its browsed `_macaudiobridge._udp`
+  service (49000 until it resolves). Keepalives and mic datagrams from that
+  address count as liveness.
+
 ## 7. Jitter buffer (behaviour the receiver must keep)
 
 The Rust `JitterBuffer` reproduces Swift's playout decisions exactly. The
