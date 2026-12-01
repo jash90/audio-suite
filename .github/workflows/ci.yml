@@ -103,5 +103,8 @@ jobs:
       - run: cargo install cargo-fuzz --locked
       - name: control frame decoder
         working-directory: crates/bridge-proto
+        env:
+          # LeakSanitizer needs ptrace, which the unprivileged runner container lacks.
+          ASAN_OPTIONS: ${{ runner.environment == 'self-hosted' && 'detect_leaks=0' || '' }}
         # 60 s on every push, 10 min on the weekly schedule.
         run: cargo +nightly fuzz run control_frames -- -max_total_time=${{ github.event_name == 'schedule' && 600 || 60 }}
