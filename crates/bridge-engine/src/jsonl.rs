@@ -153,11 +153,10 @@ pub(crate) mod tests {
         for index in 0..100 {
             writer.append(format!("line-{index:06}").into_bytes());
         }
-        // Every append is followed by its trim on the same thread, so once
-        // the last line has landed the final trim has run too.
-        let contents = wait_until(&temp.file, |c| {
-            c.ends_with("line-000099\n") && c.split('\n').filter(|l| !l.is_empty()).count() < 100
-        });
+        // Dropping the writer drains the queue and joins the writer thread,
+        // so every append and its trim has finished: no wall-clock polling.
+        drop(writer);
+        let contents = fs::read_to_string(&temp.file).unwrap();
 
         let lines: Vec<&str> = contents.split('\n').filter(|l| !l.is_empty()).collect();
         // Trimmed to roughly the cap, keeping the newest lines: the first

@@ -29,6 +29,10 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
+      # Passing tests hide their output; show the Rust-vs-Swift max difference so drift is visible.
+      - name: Opus golden drift (max |Rust - Swift|)
+        shell: bash
+        run: cargo test -p bridge-core -p bridge-opus --test swift_playout --test opus -- --nocapture 2>&1 | grep 'max |Rust - Swift|'
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   compat:
