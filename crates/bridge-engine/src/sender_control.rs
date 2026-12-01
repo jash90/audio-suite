@@ -37,6 +37,7 @@ use bridge_core::StreamProfile;
 pub type SessionId = u64;
 
 /// What the runner must do.
+#[allow(clippy::large_enum_variant)] // Short-lived, one per message.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SenderCommand {
     Send(SessionId, ControlMessage),

@@ -28,6 +28,21 @@ pub trait SenderSource: Send {
     /// Interleaved stereo samples into `dst`; returns the count written (a
     /// multiple of 2). 0 from a device: nothing new right now.
     fn read(&mut self, dst: &mut [f32]) -> usize;
+    /// Ring counters for the stats line (zeros for a generator).
+    fn diagnostics(&self) -> SourceDiagnostics {
+        SourceDiagnostics::default()
+    }
+}
+
+/// Capture-ring counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SourceDiagnostics {
+    /// Samples the ring dropped because it was full, since the start.
+    pub dropped_samples: usize,
+    /// Samples waiting in the ring.
+    pub fill_samples: usize,
+    /// Samples the device wrote (stored + dropped), since the start.
+    pub captured_samples: usize,
 }
 
 /// A capture device's ring (`audio_io::AudioSource` writes it).
@@ -64,6 +79,14 @@ impl SenderSource for RingSource {
     fn read(&mut self, dst: &mut [f32]) -> usize {
         let even = dst.len() & !1;
         self.consumer.read(&mut dst[..even]) & !1
+    }
+
+    fn diagnostics(&self) -> SourceDiagnostics {
+        SourceDiagnostics {
+            dropped_samples: self.consumer.dropped_sample_count(),
+            fill_samples: self.consumer.available_to_read(),
+            captured_samples: self.consumer.stored_sample_count() + self.consumer.dropped_sample_count(),
+        }
     }
 }
 
@@ -183,6 +206,10 @@ impl SenderCore {
         self.framer.counters()
     }
 
+    pub fn source_diagnostics(&self) -> SourceDiagnostics {
+        self.source.diagnostics()
+    }
+
     pub fn is_running(&self) -> bool {
         self.running
     }
@@ -270,9 +297,10 @@ impl SenderCore {
                         input.extend(self.read_buffer[..got].iter().skip(channel).step_by(2));
                     }
                     let mut produced = 0;
-                    for channel in 0..2 {
-                        produced =
-                            resamplers[channel].process(&self.channel_in[channel], &mut self.channel_out[channel]);
+                    for ((resampler, input), output) in
+                        resamplers.iter_mut().zip(&self.channel_in).zip(self.channel_out.iter_mut())
+                    {
+                        produced = resampler.process(input, output);
                     }
                     self.resampled.clear();
                     for i in 0..produced {

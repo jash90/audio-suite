@@ -33,6 +33,7 @@ use crate::sender_control::SessionId;
 /// How often the threads look at the stop flag.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
+#[allow(clippy::large_enum_variant)] // Short-lived, one per message.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ServerEvent {
     /// A trusted peer connected (IPv4-mapped addresses are unmapped).

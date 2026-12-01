@@ -18,6 +18,7 @@ pub mod pipeline;
 pub mod sender_control;
 pub mod sender_core;
 pub mod sender_frames;
+pub mod sender_service;
 pub mod stats;
 pub mod stream_encoder;
 pub mod udp_receiver;
