@@ -11,6 +11,7 @@
 //! - [`opus_playout`]: libopus as the playout reader's decoder.
 
 pub mod control_client;
+pub mod control_server;
 pub mod jsonl;
 pub mod opus_playout;
 pub mod pipeline;
@@ -20,6 +21,7 @@ pub mod sender_frames;
 pub mod stats;
 pub mod stream_encoder;
 pub mod udp_receiver;
+pub mod udp_sender;
 
 pub use control_client::{
     receiver_hello, ControlClient, ControlClientConfig, ControlEvent, ControlTarget, ReconnectPolicy, SendError,
