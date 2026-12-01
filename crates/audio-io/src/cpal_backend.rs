@@ -35,9 +35,19 @@ pub fn output_device_names() -> Result<Vec<String>, AudioError> {
 }
 
 /// Name of the current default output device. The engine polls this to
-/// notice a default-device change (the name is the identity it can compare).
+/// notice a default-device change (the name is the identity it can compare),
+/// so it must be the name a default-following sink reports once it opened
+/// the device: that of the enumerated twin [`find_output`] pins. On ALSA the
+/// two differ ("Default Audio Device" for the default handle, "Default ALSA
+/// Output (currently PipeWire Media Server)" for the enumerated `default`
+/// PCM), and comparing the handle's name made the supervisor restart the
+/// sink on every poll. Enumerating costs ~8 ms on ALSA (70 PCMs) and runs
+/// on the poll thread, once per poll.
 pub fn default_output_device_name() -> Option<String> {
-    cpal::default_host().default_output_device().as_ref().and_then(device_name)
+    let host = cpal::default_host();
+    let default = host.default_output_device()?;
+    let twin = host.output_devices().ok().and_then(|mut outputs| outputs.find(|d| *d == default));
+    device_name(twin.as_ref().unwrap_or(&default))
 }
 
 /// The output a default-following sink opens while the system default is a
