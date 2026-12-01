@@ -227,3 +227,34 @@ fn kind_change_and_pass_filters_fade_through_stable_coefficients() {
     let measured = sine_amplitude(&right[48_000..], 50.0, FS) / 0.3;
     assert!((db(measured) - db(e.magnitude(50.0))).abs() < 0.01, "{measured} vs {}", e.magnitude(50.0));
 }
+
+#[test]
+fn pass_filter_turned_back_on_mid_fade_does_not_jump() {
+    let hp = BiquadParams { kind: FilterKind::HighPass, frequency_hz: 2000.0, q: FRAC_1_SQRT_2, gain_db: 0.0 };
+    let mut e = eq();
+    e.set_band(0, Some(hp)).unwrap();
+    e.settle();
+    // A 200 Hz tone far below the corner: about -40 dB with the filter, 0 dB without it.
+    let input = stereo_sine(200.0, 200.0, 0.25, FS, 48_000);
+    let mut out = Vec::with_capacity(input.len());
+    for (n, frame) in input.chunks_exact(2).enumerate() {
+        match n {
+            12_000 => e.set_band(0, None).unwrap(),
+            12_240 => e.set_band(0, Some(hp)).unwrap(), // 5 ms later, mid-fade
+            _ => {}
+        }
+        let mut f = [frame[0], frame[1]];
+        e.process(&mut f);
+        out.extend_from_slice(&f);
+    }
+    let left = channel(&out, 0);
+    // Steady slope of the unfiltered tone: 2 pi 200 / 48000 * 0.25.
+    let unfiltered_slope = 2.0 * std::f64::consts::PI * 200.0 / FS * 0.25;
+    let transition = max_step(&left[12_000..24_000]);
+    assert!(transition <= 1.25 * unfiltered_slope, "step {transition} vs {unfiltered_slope}");
+    // The re-enable glides back over tens of ms instead of snapping within one sub-block.
+    let rms = |x: &[f64]| (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt();
+    let early = rms(&left[12_240 + 240..12_240 + 480]);
+    let settled = rms(&left[36_000..]);
+    assert!(early > 3.0 * settled, "re-enable snapped: early rms {early}, settled rms {settled}");
+}

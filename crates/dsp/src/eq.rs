@@ -143,7 +143,9 @@ impl Band {
             self.smoothed = None;
         }
         // Coefficient mode (kind change, low/high pass turned on or off): convex steps toward
-        // the target coefficients.
+        // the target coefficients. The parameter position is unknown until the target is
+        // reached, so a setting that changes back mid-fade also continues from here.
+        self.smoothed = None;
         let next = self.from.lerp(&self.target, step);
         self.to = if next.max_abs_diff(&self.target) < SNAP_DISTANCE { self.target } else { next };
         if self.to == self.target {
