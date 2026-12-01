@@ -9,8 +9,12 @@ publish.workspace = true
 
 [features]
 default = []
+# The OS random number generator (`getrandom`) as an `Entropy` source.
+os-rng = ["dep:getrandom"]
+# Deterministic `TestEntropy` for tests in other crates.
+test-support = []
 # macOS adapters: keychain (Security.framework) and IOBluetooth device control.
-macos = ["dep:security-framework", "dep:objc2", "dep:objc2-foundation", "dep:objc2-io-bluetooth"]
+macos = ["os-rng", "dep:security-framework", "dep:objc2", "dep:objc2-foundation", "dep:objc2-io-bluetooth"]
 
 [dependencies]
 bridge-proto = { path = "../bridge-proto" }
@@ -20,7 +24,8 @@ hkdf.workspace = true
 hmac.workspace = true
 sha2.workspace = true
 chacha20poly1305.workspace = true
-getrandom.workspace = true
+getrandom = { workspace = true, optional = true }
+rand_core.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

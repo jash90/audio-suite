@@ -25,7 +25,8 @@ publish = false
 
 [workspace.dependencies]
 # peer-link (M8): pairing, session crypto, macOS adapters.
-spake2 = "0.4"
+spake2 = { version = "0.4", default-features = false }
+rand_core = "0.6"
 hkdf = "0.12"
 hmac = "0.12"
 sha2 = "0.10"
