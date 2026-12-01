@@ -12,6 +12,10 @@ name = "suite"
 path = "src/main.rs"
 
 [dependencies]
+bridge-core = { path = "../../crates/bridge-core" }
+bridge-proto = { path = "../../crates/bridge-proto" }
 bridge-engine = { path = "../../crates/bridge-engine" }
 audio-io = { path = "../../crates/audio-io", features = ["cpal"] }
 discovery = { path = "../../crates/discovery", features = ["mdns"] }
+# Ctrl-C, and SIGTERM / SIGHUP on Unix ("termination").
+ctrlc = { version = "3.5", features = ["termination"] }
