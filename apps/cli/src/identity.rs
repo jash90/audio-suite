@@ -112,3 +112,28 @@ pub fn device_name() -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "Computer".to_owned())
 }
+
+/// The sender's persisted source id (`sender.conf`), the TXT `id` and the
+/// seed of the datagram source tag. Phones key a Mac by it, so it must not
+/// change between runs.
+pub fn load_or_create_source_id() -> io::Result<(String, Option<PathBuf>)> {
+    let path = config_dir().map(|dir| dir.join("sender.conf"));
+    let text = path.as_ref().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+    let stored = text
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .find(|(k, _)| k.trim() == "source_id")
+        .map(|(_, v)| v.trim().to_owned())
+        .filter(|id| !id.is_empty());
+    if let Some(id) = stored {
+        return Ok((id, path));
+    }
+    let id = make_receiver_id();
+    if let Some(path) = &path {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(path, format!("source_id={id}\n"))?;
+    }
+    Ok((id, path))
+}

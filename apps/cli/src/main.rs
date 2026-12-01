@@ -8,12 +8,15 @@ mod identity;
 mod list;
 mod peer;
 mod receive;
+mod send;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use bridge_core::JitterLatencyMode;
+use bridge_proto::quality::StreamQuality;
 use receive::ReceiveOptions;
+use send::SendOptions;
 
 const USAGE_HEAD: &str = "usage:
   suite list [--devices] [--seconds S]
@@ -27,8 +30,13 @@ const USAGE_HEAD: &str = "usage:
       macOS: disconnect Bluetooth headphones after N minutes (default 10) of
       output silence, with an S-second warning (default 30). --exclude skips
       devices whose name contains NAME. --dry-run only logs the disconnect.
-  suite send
-      The desktop sender (milestone M3).
+  suite send [--device D | --tone] [--quality opus192|opus128|opus96|pcm] [--name N]
+             [--receiver <receiver service name>] [--log-dir DIR] [--volume 0..1]
+      Stream this computer's audio. --device takes an input device, or an
+      output device to capture what plays there (macOS 14.6+: a process tap,
+      asks for the System Audio Recording permission); without --device the
+      default input. A phone picks this sender with Connect; --receiver
+      streams to that receiver as soon as it is visible.
 ";
 
 fn usage() -> String {
@@ -105,6 +113,42 @@ fn parse_bt_idle(args: impl Iterator<Item = String>) -> Result<bt_idle::BtIdleOp
     Ok(options)
 }
 
+fn parse_send(args: impl Iterator<Item = String>) -> Result<SendOptions, String> {
+    let mut options = SendOptions::default();
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, v)) if flag.starts_with("--") => (flag.to_owned(), Some(v.to_owned())),
+            _ => (arg.clone(), None),
+        };
+        match flag.as_str() {
+            "--device" => options.device = Some(value(&flag, inline, &mut args)?),
+            "--tone" => options.tone = true,
+            "--quality" => {
+                let text = value(&flag, inline, &mut args)?;
+                options.quality = StreamQuality::from_raw_value(&text)
+                    .filter(|q| StreamQuality::LAN_CHOICES.contains(q))
+                    .ok_or_else(|| format!("unknown quality \"{text}\" (opus192, opus128, opus96, pcm)"))?;
+            }
+            "--name" => options.name = Some(value(&flag, inline, &mut args)?),
+            "--receiver" => options.receiver = Some(value(&flag, inline, &mut args)?),
+            "--log-dir" => options.log_dir = Some(PathBuf::from(value(&flag, inline, &mut args)?)),
+            "--volume" => {
+                let text = value(&flag, inline, &mut args)?;
+                options.volume = match text.parse::<f32>() {
+                    Ok(v) if (0.0..=1.0).contains(&v) => v,
+                    _ => return Err(format!("--volume takes 0..1, not \"{text}\"")),
+                };
+            }
+            other => return Err(format!("unknown option \"{other}\"")),
+        }
+    }
+    if options.tone && options.device.is_some() {
+        return Err("--tone and --device exclude each other".into());
+    }
+    Ok(options)
+}
+
 fn run_list(args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut devices = false;
     let mut seconds = 3.0;
@@ -147,10 +191,10 @@ fn main() -> ExitCode {
             Ok(options) => bt_idle::run(options),
             Err(message) => return usage_error(&message),
         },
-        "send" => {
-            eprintln!("suite send: the desktop sender is milestone M3");
-            return ExitCode::from(2);
-        }
+        "send" => match parse_send(args) {
+            Ok(options) => send::run(options),
+            Err(message) => return usage_error(&message),
+        },
         "help" | "--help" | "-h" => {
             println!("{}", usage());
             return ExitCode::SUCCESS;
@@ -222,5 +266,37 @@ mod tests {
         assert!(parse(&["--name"]).is_err());
         assert!(parse(&["--bogus"]).is_err());
         assert_eq!(parse(&[]).unwrap(), ReceiveOptions::default());
+    }
+
+    fn parse_s(args: &[&str]) -> Result<SendOptions, String> {
+        parse_send(args.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn send_flags_parse() {
+        let options = parse_s(&[
+            "--device",
+            "iPhone (Mac Audio Bridge)",
+            "--quality=pcm",
+            "--receiver",
+            "Phone ABCD",
+            "--volume",
+            "0.25",
+        ])
+        .unwrap();
+        assert_eq!(options.device.as_deref(), Some("iPhone (Mac Audio Bridge)"));
+        assert_eq!(options.quality, StreamQuality::Pcm);
+        assert_eq!(options.receiver.as_deref(), Some("Phone ABCD"));
+        assert_eq!(options.volume, 0.25);
+        assert!(parse_s(&["--tone"]).unwrap().tone);
+    }
+
+    #[test]
+    fn send_rejects_bad_values() {
+        assert!(parse_s(&["--quality", "opus64"]).is_err(), "not a LAN choice");
+        assert!(parse_s(&["--quality", "mp3"]).is_err());
+        assert!(parse_s(&["--tone", "--device", "X"]).is_err());
+        assert!(parse_s(&["--volume", "-1"]).is_err());
+        assert_eq!(parse_s(&[]).unwrap(), SendOptions::default());
     }
 }
