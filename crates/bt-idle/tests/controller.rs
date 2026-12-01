@@ -246,21 +246,68 @@ fn cancel_after_the_disconnect_fired_does_not_snooze() {
 }
 
 #[test]
-fn reconnect_cooldown_is_a_floor_for_the_next_timeout() {
+fn self_reconnect_after_our_disconnect_does_not_start_a_countdown() {
+    let mut r = rig(settings(10.0, 0.0), &["a"]);
+    r.c.audio_playback_changed(false);
+    r.run(10.0);
+    assert_eq!(r.disconnects(), vec!["a"]);
+    assert!(r.c.is_held_after_disconnect("a"));
+    r.run(8.0);
+    r.bt.0.connected.borrow_mut().push(dev("a")); // worn headphones reconnect by themselves
+    r.c.recompute_monitored_state();
+    assert!(r.c.idle_started_at().is_none() && r.c.next_deadline().is_none());
+    r.run(10_000.0);
+    assert_eq!(r.disconnects().len(), 1); // no second disconnect, no loop
+}
+
+#[test]
+fn playback_after_reconnect_resumes_the_normal_countdown() {
     let mut s = settings(10.0, 0.0);
     s.reconnect_cooldown_seconds = 60.0;
     let mut r = rig(s, &["a"]);
     r.c.audio_playback_changed(false);
     r.run(10.0);
-    assert_eq!(r.disconnects(), vec!["a"]);
     r.run(5.0);
-    r.bt.0.connected.borrow_mut().push(dev("a")); // headphones auto-reconnect
+    r.bt.0.connected.borrow_mut().push(dev("a"));
     r.c.recompute_monitored_state();
-    assert_eq!(r.c.current_idle_duration(), 55.0); // 60 s cooldown minus the 5 s already passed
-    r.run(54.0);
+    assert!(r.c.next_deadline().is_none());
+    r.c.audio_playback_changed(true); // playback confirmed again
+    assert!(!r.c.is_held_after_disconnect("a"));
+    r.run(1.0);
+    r.c.audio_playback_changed(false);
+    // the cooldown (60 s since the disconnect, 6 s gone) still floors the timeout
+    assert_eq!(r.c.current_idle_duration(), 54.0);
+    r.run(53.0);
     assert_eq!(r.disconnects().len(), 1);
     r.run(1.0);
     assert_eq!(r.disconnects().len(), 2);
+}
+
+#[test]
+fn user_reconnect_followed_by_playback_behaves_normally() {
+    let mut r = rig(settings(10.0, 0.0), &["a"]);
+    r.c.audio_playback_changed(false);
+    r.run(10.0);
+    r.run(600.0);
+    r.bt.0.connected.borrow_mut().push(dev("a")); // the user reconnects on purpose
+    r.c.recompute_monitored_state();
+    assert!(r.c.next_deadline().is_none()); // nothing yet: no playback to prove intent
+    r.c.audio_playback_changed(true);
+    r.c.audio_playback_changed(false);
+    assert_eq!(r.c.current_idle_duration(), 10.0);
+    r.run(10.0);
+    assert_eq!(r.disconnects().len(), 2);
+}
+
+#[test]
+fn failed_disconnect_does_not_hold_the_device() {
+    let mut r = rig(settings(10.0, 0.0), &["a"]);
+    r.bt.0.refuse.set(true);
+    r.c.audio_playback_changed(false);
+    r.run(10.0);
+    assert!(!r.c.is_held_after_disconnect("a"));
+    r.c.recompute_monitored_state();
+    assert!(r.c.next_deadline().is_some());
 }
 
 #[test]

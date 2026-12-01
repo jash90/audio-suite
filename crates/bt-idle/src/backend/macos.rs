@@ -10,7 +10,7 @@ use objc2::runtime::{AnyClass, AnyObject};
 use objc2_foundation::{NSArray, NSString};
 
 use super::bluez::is_audio_class;
-use super::{BtBackend, BtDeviceInfo};
+use super::{BtBackend, BtDeviceInfo, DisconnectOutcome};
 
 #[link(name = "IOBluetooth", kind = "framework")]
 extern "C" {}
@@ -64,13 +64,21 @@ impl BtBackend for MacBluetooth {
     }
 
     fn disconnect(&self, addr: &str) -> bool {
+        self.disconnect_outcome(addr).is_success()
+    }
+
+    fn disconnect_outcome(&self, addr: &str) -> DisconnectOutcome {
         let devices = paired_devices();
-        let Some(device) = devices.iter().find(|d| address(d).as_deref() == Some(addr)) else { return false };
+        let Some(device) = devices.iter().find(|d| address(d).as_deref() == Some(addr)) else { return DisconnectOutcome::NotFound };
         if !is_connected(device) {
-            return false;
+            return DisconnectOutcome::NotConnected;
         }
         // SAFETY: `closeConnection` returns IOReturn (i32).
         let result: i32 = unsafe { msg_send![&**device, closeConnection] };
-        result == IO_RETURN_SUCCESS
+        if result == IO_RETURN_SUCCESS {
+            DisconnectOutcome::Success
+        } else {
+            DisconnectOutcome::Failed(format!("closeConnection returned IOReturn {result:#010x}"))
+        }
     }
 }

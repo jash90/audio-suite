@@ -8,6 +8,11 @@
 //! source in `graceTimer`, so a cancel tapped after the disconnect counted as "pending" and
 //! started a snooze; here it does not.
 //!
+//! Divergence from Swift (found in the macOS live test, 2026-12-01): a device we disconnected is
+//! "held" until playback is confirmed again. While held it is not monitored, so a self-reconnect
+//! of worn headphones does not start a new countdown (Swift only delays the next countdown by the
+//! reconnect cooldown, then disconnects again: an endless disconnect/reconnect loop).
+//!
 //! [`next_deadline`]: IdleController::next_deadline
 
 use audio_io::Clock;
@@ -31,6 +36,8 @@ pub struct IdleController<B, A, N, C> {
     grace_started_at: Option<f64>,
     in_grace_period: bool,
     last_disconnect_at: Option<f64>,
+    /// Addresses we disconnected; cleared when playback is confirmed.
+    held_after_disconnect: Vec<String>,
 
     on_state_change: Option<Box<dyn FnMut() + Send>>,
 }
@@ -51,6 +58,7 @@ impl<B: BtBackend, A: AppMonitor, N: Notifier, C: Clock> IdleController<B, A, N,
             grace_started_at: None,
             in_grace_period: false,
             last_disconnect_at: None,
+            held_after_disconnect: Vec::new(),
             on_state_change: None,
         }
     }
@@ -70,6 +78,10 @@ impl<B: BtBackend, A: AppMonitor, N: Notifier, C: Clock> IdleController<B, A, N,
     }
     pub fn current_idle_duration(&self) -> f64 {
         self.current_idle_duration
+    }
+    /// `true` while `address` was disconnected by us and no playback was confirmed since.
+    pub fn is_held_after_disconnect(&self, address: &str) -> bool {
+        self.held_after_disconnect.iter().any(|a| a == address)
     }
     pub fn backend(&self) -> &B {
         &self.bluetooth
@@ -102,6 +114,7 @@ impl<B: BtBackend, A: AppMonitor, N: Notifier, C: Clock> IdleController<B, A, N,
     pub fn audio_playback_changed(&mut self, is_playing: bool) {
         self.is_audio_playing = is_playing;
         if is_playing {
+            self.held_after_disconnect.clear();
             self.stop_all_timers();
             self.idle_started_at = None;
             self.grace_started_at = None;
@@ -194,7 +207,11 @@ impl<B: BtBackend, A: AppMonitor, N: Notifier, C: Clock> IdleController<B, A, N,
         self.idle_started_at = None;
         self.grace_started_at = None;
 
-        let monitored = self.monitored_connected_devices();
+        let monitored: Vec<BtDeviceInfo> = self
+            .monitored_connected_devices()
+            .into_iter()
+            .filter(|d| !self.is_held_after_disconnect(&d.address))
+            .collect();
         if monitored.is_empty() {
             return;
         }
@@ -256,7 +273,12 @@ impl<B: BtBackend, A: AppMonitor, N: Notifier, C: Clock> IdleController<B, A, N,
         }
         let mut disconnected_any = false;
         for d in &monitored {
-            disconnected_any = self.bluetooth.disconnect(&d.address) || disconnected_any;
+            if self.bluetooth.disconnect(&d.address) {
+                disconnected_any = true;
+                if !self.is_held_after_disconnect(&d.address) {
+                    self.held_after_disconnect.push(d.address.clone());
+                }
+            }
         }
         if disconnected_any {
             self.last_disconnect_at = Some(self.clock.now());
