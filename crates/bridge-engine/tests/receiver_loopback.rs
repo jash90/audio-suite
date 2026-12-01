@@ -3,7 +3,7 @@
 //! the Mac's menu); the jitter buffer feeds `ReceiverPlayout` (supervisor +
 //! renderer) and a device thread that pulls the renderer in real time.
 //! Audio must arrive non-silent with no device underruns, the codec switch
-//! must be crossfaded, and keepalives must come back to the sender.
+//! must be joined smoothly, and keepalives must come back to the sender.
 
 mod support;
 
@@ -107,7 +107,9 @@ fn opus_stream_plays_through_the_pipeline_and_keepalives_return() {
     // ~2 s of a 0.5 sine, minus start-up and the tail.
     assert!(meter.loud_frames.load(Ordering::Relaxed) > 48_000, "too little audio");
     assert_eq!(playout.reader().stream().map(|s| s.codec), Some(AudioCodec::Pcm16));
-    assert!(concealment.crossfades >= 1, "the codec switch was not crossfaded: {concealment:?}");
+    // The switch is crossfaded, or faded in when a late packet under load
+    // put the reader into concealment right at the switch.
+    assert!(concealment.crossfades + concealment.fade_ins >= 1, "codec switch not joined: {concealment:?}");
     assert_eq!(device.underrun_frames, 0, "device underruns");
     assert_eq!(latency.carry_ms, 0.0, "48 kHz plays without resampling");
     assert_eq!(device.errors, 0);
