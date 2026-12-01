@@ -6,8 +6,8 @@
 #
 # Usage: check-targets.sh [all|ios|android]   (default: all)
 #   ios      Apple targets (darwin, iOS) and the macOS adapters; needs a macOS host.
-#   android  Android targets and the Linux/Windows desktop checks; runs on Linux or macOS.
-# Checks that depend only on the host (Windows, host cpal, suite-ffi) run in every scope.
+#   android  Android targets and the Linux/Windows cross checks; runs on Linux or macOS.
+# Checks of the host itself (host cpal, suite-ffi) run in every scope.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 scope="${1:-all}"
@@ -20,7 +20,7 @@ run() { echo "== $*"; "$@" >/dev/null 2>"${TMPDIR:-/tmp}/check-targets.err" && e
 targets=()
 want ios && targets+=(aarch64-apple-darwin aarch64-apple-ios)
 want android && targets+=(aarch64-linux-android)
-targets+=(x86_64-unknown-linux-gnu x86_64-pc-windows-msvc)
+want android && targets+=(x86_64-unknown-linux-gnu x86_64-pc-windows-msvc)
 for target in "${targets[@]}"; do
   run cargo check -p bridge-core -p bridge-proto -p audio-io -p discovery -p bt-idle -p peer-link --target "$target"
 done
@@ -32,7 +32,7 @@ fi
 
 # Desktop backends. Linux cpal needs ALSA headers (alsa-sys via pkg-config), so it is
 # checked only on a Linux host; Windows (WASAPI) needs no C toolchain.
-run cargo check -p audio-io -p discovery --features audio-io/cpal,discovery/mdns --target x86_64-pc-windows-msvc
+want android && run cargo check -p audio-io -p discovery --features audio-io/cpal,discovery/mdns --target x86_64-pc-windows-msvc
 run cargo check -p audio-io -p discovery --features audio-io/cpal,discovery/mdns
 if [[ "$(uname -s)" == Linux ]]; then
   run cargo check -p audio-io -p discovery --features audio-io/cpal,discovery/mdns --target x86_64-unknown-linux-gnu
