@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["crates/bridge-core", "crates/bridge-opus"]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.80"
+license = "MIT"
+publish = false
+
+[profile.test]
+# The jitter-buffer simulation tests replay thousands of frames.
+opt-level = 1

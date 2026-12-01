@@ -1,0 +1,4 @@
+/target/
+/tools/swift-golden/.build/
+/tools/swift-golden/.swiftpm/
+.DS_Store
