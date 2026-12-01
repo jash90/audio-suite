@@ -1,11 +1,11 @@
 # M3.1 report: macOS sender (steps 3.1 and 3.4)
 
-Branch `m3-macos-sender` from main `3d67947`, code HEAD `9a567eb`; the report commit adds only this file (local, not pushed).
+Branch `m3-macos-sender` from main `3d67947`, code HEAD `acda71a`; later commits change only this report (local, not pushed).
 Status: **built and tested locally; the 30-min iPhone live test is open** (procedure at the end).
 Steps 3.2 (Windows WASAPI loopback) and 3.3 (Linux PipeWire monitor) are paused.
 
-## Gates (on 9a567eb, clean tree, `CARGO_TARGET_DIR=~/Projects/audio-suite-wt/.target-m3`)
-- `cargo test --workspace`: 338 passed, 0 failed (313 at the M2 report)
+## Gates (on 0c6160d, code as of acda71a, clean tree, `CARGO_TARGET_DIR=~/Projects/audio-suite-wt/.target-m3`)
+- `cargo test --workspace`: 340 passed, 0 failed (313 at the M2 report)
 - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings
 - `scripts/compat-check.sh`: OK. This includes the new sender golden step; the regenerated fixtures were byte-identical to the committed ones.
 - `scripts/check-targets.sh`: OK. It skips cpal (ALSA) for Linux on this Mac. `bridge-opus` for `aarch64-apple-ios` built.
@@ -101,6 +101,8 @@ debug build, on a loaded Mac with Mac Audio Bridge (Swift) running on 49001.
   0 device xruns.
 - Sender: 182–209 frames/s (one-second windows), 0 zero frames, maximum pipeline tick gap 42.7 ms (load),
   340 MB/h at opus128 with LAN redundancy.
+- Release build (the binary the procedure uses), `suite send --tone` (opus192), 20 s: 2959 received, 0 lost,
+  0 late, 0 underruns, 0 concealed, maximum pipeline tick gap 8.5 ms.
 
 ## Capturing "iPhone (Mac Audio Bridge)" through cpal (investigation)
 cpal 0.18.2 opens an output-only device for input through a process tap.
@@ -141,7 +143,7 @@ streamed to a muted local receiver while a throwaway cpal program played a 1 kHz
 
 ## Commits
 04bd823, b472fcd, f5a0e47, 368c785, c3015d1, a37088a, 9a2bbc1, a591689, b27b0e4, 62354df, d0972b3, 41b74a4,
-9a567eb, and the report commit.
+9a567eb, 865af03, acda71a, 0c6160d, and the final report commit.
 
 ## iPhone live test (30 min), procedure
 Goal: the unchanged iPhone app 0.7.0 plays this Mac's audio from the Rust sender for 30 min on Wi-Fi.
