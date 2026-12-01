@@ -147,9 +147,10 @@ fn txt_pairs(props: &mdns_sd::TxtProperties) -> Vec<(String, String)> {
     props.iter().map(|p| (p.key().to_string(), p.val_str().to_string())).collect()
 }
 
-impl Discovery for MdnsDiscovery {
-    fn advertise(&self, ad: Advertisement) -> Result<Box<dyn AdvertisementHandle>, DiscoveryError> {
-        validate_instance_name(&ad.instance_name)?;
+impl MdnsDiscovery {
+    /// Advertises with mdns-sd itself (every platform but Apple's).
+    #[cfg_attr(target_vendor = "apple", allow(dead_code))]
+    fn advertise_mdns(&self, ad: Advertisement) -> Result<Box<dyn AdvertisementHandle>, DiscoveryError> {
         let ty = qualified_type(&ad.service_type);
         let host = format!("{}.{DOMAIN}", host_label(&ad.instance_name));
         let props: Vec<(&str, &str)> = ad.txt.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -161,6 +162,19 @@ impl Discovery for MdnsDiscovery {
         let fullname = info.get_fullname().to_string();
         self.daemon.register(info).map_err(backend)?;
         Ok(Box::new(MdnsAdvertisement { daemon: self.daemon.clone(), fullname, instance_name: ad.instance_name }))
+    }
+}
+
+impl Discovery for MdnsDiscovery {
+    fn advertise(&self, ad: Advertisement) -> Result<Box<dyn AdvertisementHandle>, DiscoveryError> {
+        validate_instance_name(&ad.instance_name)?;
+        // On Apple platforms the system daemon must own the record, or
+        // browsers on this machine (the Mac sender) never see it: mdns-sd
+        // answers the local daemon over loopback only.
+        #[cfg(target_vendor = "apple")]
+        return Ok(Box::new(crate::dnssd_backend::advertise(&ad)?));
+        #[cfg(not(target_vendor = "apple"))]
+        self.advertise_mdns(ad)
     }
 
     /// Events arrive on a forwarding thread. When the returned receiver is

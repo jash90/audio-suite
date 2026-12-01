@@ -359,7 +359,15 @@ fn status_line(
     let mac = match (&state.mac, state.connected) {
         (Some(name), true) => {
             let streaming = state.status.as_ref().is_some_and(|s| s.streaming_to_you);
-            format!("{name}{}", if streaming { " (streaming here)" } else { "" })
+            let detail = state.status.as_ref().map_or(String::new(), |s| {
+                format!(
+                    "{}{}{}",
+                    if s.audio_playing { " playing" } else { " idle" },
+                    if s.output_is_ours { "" } else { " output-not-bridge" },
+                    s.problem.as_deref().map_or(String::new(), |p| format!(" problem: {p}"))
+                )
+            });
+            format!("{name}{}{detail}", if streaming { " (streaming here)" } else { "" })
         }
         (Some(name), false) => format!("{name} (connecting)"),
         (None, _) => "-".to_owned(),

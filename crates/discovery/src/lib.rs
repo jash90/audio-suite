@@ -4,6 +4,8 @@
 //! `_macaudiosrc._tcp` (see `docs/protocol.md`, section 6). Backends live
 //! behind features (`mdns`), so the trait compiles on every target.
 
+#[cfg(all(feature = "mdns", target_vendor = "apple"))]
+mod dnssd_backend;
 #[cfg(feature = "mdns")]
 mod mdns_backend;
 #[cfg(feature = "mdns")]
