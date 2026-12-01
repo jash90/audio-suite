@@ -1,0 +1,68 @@
+# CI plan from docs/architecture.md section 4. The repository has no remote
+# yet, so this file is not exercised; it is the agreed job layout.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 3 * * 1" # weekly long fuzz run
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  core:
+    name: core (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  compat:
+    # Swift BridgeCore golden data, both directions. Needs the sibling
+    # mac-audio-bridge checkout at the commit the fixture was generated from.
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: audio-suite
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.MAC_AUDIO_BRIDGE_REPOSITORY }}
+          ref: 7fa376c
+          path: mac-audio-bridge
+      - uses: dtolnay/rust-toolchain@stable
+      - run: audio-suite/scripts/compat-check.sh
+
+  targets:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-linux-android,x86_64-unknown-linux-gnu,x86_64-pc-windows-msvc
+      - uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+      - run: scripts/check-targets.sh
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo install cargo-fuzz --locked
+      - name: control frame decoder
+        working-directory: crates/bridge-proto
+        # 60 s on every push, 10 min on the weekly schedule.
+        run: cargo +nightly fuzz run control_frames -- -max_total_time=${{ github.event_name == 'schedule' && 600 || 60 }}

@@ -2,7 +2,7 @@
 //! `BridgeCore` package (mac-audio-bridge, `Packages/BridgeCore` @ 7fa376c).
 //!
 //! - `keepalive`: the receiver's 16-byte "MABK" liveness datagram.
-//! - `mic`: the phone → Mac mic datagram (version 5).
+//! - `mic`: the phone → Mac mic datagram (version 5), mic packer, demand, resampler and frame reader.
 //! - `quality`: LAN / Internet quality ladders, stream encoding and path.
 //! - `control`, `media`: control-protocol envelopes (version 5) and the
 //!   now-playing / media-command types they carry.

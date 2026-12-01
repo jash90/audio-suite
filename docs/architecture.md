@@ -41,7 +41,7 @@ UDP socket thread                    audio device callback (OS thread)
 |---|---|---|---|
 | `bridge-core` | **done** | AudioFormat, AudioPacket/AudioDatagram v6, RedundancyPacker, DelayHistogram, JitterBuffer, SPSC ring | none |
 | `bridge-opus` | **done** | vendored libopus 1.5.2 built by `cc`, handwritten FFI, safe Encoder/Decoder | C compiler for target |
-| `bridge-proto` | next | ControlProtocol v5 (envelopes, framing decoder), MicDatagram v5, keepalive, trust rule, quality ladders, NowPlaying | `serde`, `serde_json` |
+| `bridge-proto` | **done (M1)** | ControlProtocol v5 (envelopes, Swift-exact JSON, framing decoder, fuzzed), media control and NowPlaying, MicDatagram v5 + packer + frame reader, keepalive, trust rule, quality ladders and data rate, receiver selection/liveness, source arbiter, path failover, Tailscale status parser | `serde`, `serde_json`, `unicode-segmentation` |
 | `bridge-engine` | | sender and receiver pipelines (threads, sockets, encoder/decoder, packer, playout clock, path failover, source arbitration), all behind traits | `socket2` |
 | `audio-io` | | traits `AudioSink`, `AudioSource`, `SystemCapture`; default-device playback/capture via `cpal`; feature-gated backends: `macos-tap` (objc2 + CATapDescription), `wasapi-loopback` / `wasapi-process-loopback` (`windows` crate), `pipewire` (`pipewire-rs`), `aaudio` (through cpal/oboe) | per backend |
 | `discovery` | | trait `Discovery`; `mdns-sd` backend (desktop, Android with multicast lock); on Apple a **foreign trait implemented in Swift** with Network.framework | `mdns-sd` |
@@ -103,7 +103,7 @@ Revisit the decision if:
 
 | Target | Toolchain | Artefact | Status here |
 |---|---|---|---|
-| macOS arm64/x86_64 | Rust + Apple clang | static lib → XCFramework slice; `uniffi-bindgen` Swift | arm64 **built and tested** (`cargo test`: 70 pass). x86_64 not built [Certain] |
+| macOS arm64/x86_64 | Rust + Apple clang | static lib → XCFramework slice; `uniffi-bindgen` Swift | arm64 **built and tested** (`cargo test`: 207 pass, 70 before M1). x86_64 not built [Certain] |
 | iOS arm64 (+ sim) | Rust `aarch64-apple-ios`, `aarch64-apple-ios-sim`; **needs full Xcode** for the iphoneos SDK | XCFramework | `bridge-core` `cargo check` **passes**. `bridge-opus` **fails: no iphoneos SDK** (only Command Line Tools installed) [Certain] |
 | Android arm64 (+ armv7, x86_64) | Rust + NDK r27 clang (`cargo-ndk` later) | `.so` per ABI + UniFFI Kotlin | `bridge-core` check passes. Whole workspace **compiles and links** for `aarch64-linux-android` (test binaries are ARM64 ELF). **Not executed** (no device run) [Certain] |
 | Windows x64/arm64 | MSVC; `cc` builds libopus with cl.exe | Tauri bundle (MSI/NSIS) | `bridge-core` check passes. `bridge-opus` **not checked** (needs MSVC or cross toolchain) [Certain] |

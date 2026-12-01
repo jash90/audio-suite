@@ -3,6 +3,7 @@
 //! `ReceiverService.swift`). Time (`now`, seconds on a monotonic clock) is
 //! passed in by the caller.
 
+use unicode_segmentation::UnicodeSegmentation;
 use std::collections::BTreeSet;
 
 use crate::quality::DEFAULT_LIVENESS_TIMEOUT;
@@ -463,8 +464,10 @@ impl ReceiverService {
             base = Self::FALLBACK_DEVICE_NAME.to_owned();
         }
         let budget = Self::MAX_NAME_BYTES as isize - suffix.len() as isize - 1;
+        // Swift `String.removeLast()` drops a whole grapheme cluster.
         while base.len() as isize > budget && !base.is_empty() {
-            base.pop();
+            let last = base.grapheme_indices(true).next_back().map_or(0, |(index, _)| index);
+            base.truncate(last);
         }
         let mut base = trim_whitespaces(&base).to_owned();
         if base.is_empty() {

@@ -7,19 +7,20 @@ This document is extracted from the Swift code of mac-audio-bridge at commit
 Where the code and the original brief disagree, the code wins. The
 differences are listed in [Discrepancies](#discrepancies).
 
-Rust status:
+Rust status: **everything in this document is implemented in Rust** and
+checked against Swift in both directions by `scripts/compat-check.sh` (one
+fixture, `crates/bridge-core/tests/fixtures/swift_golden.json`):
 
-- **Implemented** in `crates/bridge-core` and checked against Swift by
-  `scripts/compat-check.sh`:
-  - the audio format (section 1)
-  - the playback datagram and redundancy packer (section 2)
-  - the jitter buffer (section 7)
-- **Specified here, not implemented in Rust yet:**
-  - the quality ladders
-  - the keepalive (section 3)
-  - the mic datagram (section 4)
-  - the control protocol (section 5)
-  - discovery (section 6)
+- `crates/bridge-core`: the audio format (section 1), the playback datagram
+  and redundancy packer (section 2), the jitter buffer (section 7).
+- `crates/bridge-proto` (M1): the quality ladders, stream encoding and data
+  rate (section 2), the keepalive (section 3), the mic datagram and mic packer
+  (section 4), the control protocol and frame decoder (section 5), the trust
+  rule, receiver naming and TXT checks (sections 5 and 6), plus the pure
+  state machines `ReceiverSelection`, `ReceiverLiveness`, `SourceArbiter`,
+  `PathFailover` and the `tailscale status --json` parser. Sockets, Bonjour
+  and the interface list (`InterfaceAddresses`) are platform code and are not
+  in this crate.
 
 All integers are big-endian.
 
@@ -94,7 +95,8 @@ traces cover all three (`packerTraces` in the fixture).
 
 ## 3. Receiver keepalive (receiver → Mac)
 
-Sent on the audio path every 20 ms; it is the sender's liveness signal.
+Sent on the audio path every 20 ms on the LAN profile and every 200 ms on
+WAN (`StreamProfile.keepaliveInterval`); it is the sender's liveness signal.
 
 ```
 0  4  "MABK" = 4D 41 42 4B
@@ -102,7 +104,9 @@ Sent on the audio path every 20 ms; it is the sender's liveness signal.
 5 11  zero
 ```
 
-Exactly 16 bytes. Anything else is not a keepalive.
+Exactly 16 bytes starting with "MABK"; anything else is not a keepalive. The
+decoder checks only the length and the magic: bytes 5–15 are not checked and
+every bit of the flags byte is kept.
 
 ## 4. Mic datagram (`MicDatagram`, version 5, phone → Mac)
 
@@ -123,17 +127,55 @@ offset size field
 
 Opus voice runs at 40 kbit/s on LAN and 32 kbit/s on WAN (`MicFormat`). The
 Mac separates the two directions by the version byte (6 vs 5), and
-keepalives by size and magic. **Not ported to Rust yet.**
+keepalives by size and magic.
+
+Differences from the playback datagram:
+
+- The entry length is a plain 16-bit field. It has no slot, reserved or
+  low-rate bits, so a v5 decoder must not mask it.
+- PCM16 mic payloads are mono little-endian, 960 B per 10 ms.
+- `muted` is a datagram flag only. `packets()` passes on only the
+  discontinuity, and only to the oldest primary.
+- Decoding checks, in order: too short, magic, version, stream id (a wrong
+  id is `malformedEntries`), codec, then entries. Samples per frame must be
+  above 0 (it is not pinned to 480), and reserved byte 23 is not checked.
+  Zero entries, repeated offsets, truncated entries and trailing bytes are
+  rejected.
+- Packer layout (`MicPacker`): LAN sends one frame with copies at offsets 1,
+  2 and 3. WAN sends two frames per datagram with copies at offsets 2 to 5.
+  Copies stop at the 1200 B limit.
 
 ## 5. Control protocol (TCP, phone → Mac and back)
 
 **Framing:** a `u32` payload length (1…65 536), then a UTF-8 JSON envelope
-`{"v": <int>, "type": "<name>", …fields}`. Keys are encoded sorted.
+`{"v": <int>, "type": "<name>", …fields}`.
+
+**JSON encoding** (Swift `JSONEncoder` with `.sortedKeys` and nothing else).
+Byte equality needs all of the following, and the Rust encoder matches every
+message in the golden fixture byte for byte:
+
+- Keys are sorted at every nesting level.
+- The output is compact.
+- A nil optional is left out, never written as `null`.
+- `/` is escaped as `\/`. Non-ASCII text is written as raw UTF-8.
+- Numbers use Swift's `description` with no trailing `.0`, so `volume` 1
+  is `1` and 0.7 is `0.7`. `volume` is a 32-bit Float.
+- `artwork` is padded standard base64.
+- A non-finite float makes encoding fail. Swift then sends an empty payload,
+  which the peer treats as a fatal zero-length frame.
 
 - A frame that is too large, or has zero length, is fatal: close the
   connection.
 - A malformed frame is skipped; the length prefix keeps the stream in step.
 - A `v` outside `1...5` gives `versionMismatch`: tell the peer to update.
+  `v` is read before the rest of the envelope, so the mismatch is reported
+  even when the rest is invalid.
+- When a fatal error is thrown, any payloads already completed in the same
+  `append` call are lost too.
+- The decoder enforces the gating as well. Under `v < 4`, `micState`,
+  `micStart` and `micStop` are malformed. Under `v < 5`,
+  `setInternetQuality` is malformed. `setVolume` rejects a non-finite value
+  and clamps the rest to 0…1.
 
 **Envelope version:** `v` is the version that **introduced the message**
 (`ControlMessage.requiredVersion`), not the sender's newest version. Version-1
@@ -151,7 +193,7 @@ messages always go out as `v: 1`, so old Macs keep working.
 | `status` | Mac→phone | 1 | `status`: SourceStatus (on change and every 2 s) |
 | `claim` | Mac→phone | 1 | — (the Mac's user picked our output; the phone makes this Mac active and releases the others) |
 | `media` | phone→Mac | 2 | `media`: play / pause / togglePlayPause / nextTrack / previousTrack |
-| `nowPlaying` | Mac→phone | 2 | `nowPlaying`: {title, artist?, album?, app?, isPlaying, duration?, elapsed?, artwork? (JPEG ≤ 24 KiB, base64), canControl} or null |
+| `nowPlaying` | Mac→phone | 2 | `nowPlaying`: {title, artist?, album?, app?, isPlaying, duration?, elapsed?, artwork? (JPEG ≤ 24 KiB, base64), canControl}; nothing playing = key absent (Swift never writes `null`, but accepts it) |
 | `micState` | phone→Mac | 4 | `mic`: {armed, sending, muted, problem?} |
 | `micStart` / `micStop` | Mac→phone | 4 | — |
 | `setInternetQuality` | phone→Mac | 5 | `internetQuality`: high / standard / saver / floor |
@@ -173,10 +215,21 @@ messages always go out as `v: 1`, so old Macs keep working.
 - A Mac sends `micStart` / `micStop` only to a phone that has sent
   `micState`.
 
-**Trust:** the Mac accepts control connections only from loopback/link-local
-or private LAN addresses, or from Tailscale CGNAT `100.64.0.0/10` and
-`fd7a:115c:a1e0::/48` (`NetworkAddress.swift`). There is no authentication
-beyond that.
+**Trust:** `NetworkAddress.isTrustedForControl` accepts these addresses and
+refuses everything else (`NetworkAddress.swift`):
+
+- loopback: all of 127/8, and `::1`
+- link-local: 169.254/16 and fe80::/10
+- private LAN: RFC 1918, and every IPv6 unique-local address in fc00::/7.
+  This includes fd7a:… addresses outside the Tailscale /48.
+- tailnet: all of `100.64.0.0/10` (which carriers also use for CGNAT) and
+  `fd7a:115c:a1e0::/48`
+
+IPv4-mapped IPv6 (`::ffff:a.b.c.d`) is classified by its IPv4 part. Text
+addresses may be bracketed and may carry a zone (`%en0`), which is dropped.
+A host name is not an address and is refused. There is no authentication
+beyond this rule. Where the Mac app enforces it is app code, outside
+BridgeCore.
 
 ## 6. Discovery
 
@@ -186,9 +239,15 @@ beyond that.
 | `_macaudiosrc._tcp.local.` | sender (Mac), control listener | TCP, tries 49001 first | `v=2`, `id=<sourceID>` |
 
 A missing TXT version is accepted (the TXT can arrive after the service). A
-present one must match exactly. Receiver names are the device name plus a
-persistent 4-character suffix from `23456789ABCDEFGHJKMNPQRSTUVWXYZ`, at most
-63 UTF-8 bytes. In Internet mode the phone connects to the Mac by tailnet
+present one must match exactly.
+
+Receiver names have the form `<device name> <suffix>`, at most 63 UTF-8
+bytes:
+
+- The suffix is persistent and has 4 characters from
+  `23456789ABCDEFGHJKMNPQRSTUVWXYZ`.
+- To fit, only the device name is shortened, by whole grapheme clusters.
+- An empty or whitespace-only device name becomes `iPhone`. In Internet mode the phone connects to the Mac by tailnet
 address on port 49001 without Bonjour.
 
 ## 7. Jitter buffer (behaviour the receiver must keep)
@@ -226,8 +285,21 @@ bounds and slack.
 | Source tag | 4 ids | exact |
 | Opus | 8 frames at 192 kbit/s: Rust encodes Swift's PCM, decodes Swift's packets | **bit-exact only on arm64 macOS** with the same Apple clang. libopus float code is not bit-reproducible across compilers or CPUs, so other targets check CBR size and decoded PCM within 1e-3. |
 
-Not covered: the control protocol, mic datagrams, keepalive (trivial),
-`StreamFrameEncoder`, PCM resampling and the Swift `JitterBufferSimulationTests`
+Since M1 the table also covers bridge-proto (the `proto` section of the
+fixture, `crates/bridge-proto/tests/swift_proto_compat.rs` and `SwiftGolden
+verify-proto`):
+
+| Area | Check | Exactness |
+|---|---|---|
+| Control messages | 36 messages covering all 15 types, both directions, floats included | byte-exact |
+| Control rejections | 11 invalid payloads | same error |
+| Keepalive | 6 Swift cases + 3 Rust ones | exact |
+| Mic packer + datagram | 4 Swift packer traces (22 datagrams) + 19 Rust datagrams decoded by Swift | byte-exact |
+| Quality ladders, encodings, profile presets, mic jitter preset | every case and mode | exact (Doubles as bit patterns) |
+| Data-rate estimate | 12 encodings × 2 profiles × 5 paths | bit-exact |
+| Profile decision, path classification | all inputs | exact |
+
+Not covered: `StreamFrameEncoder`, PCM resampling and the Swift `JitterBufferSimulationTests`
 / `RedundancyAndCrackleTests` (13 tests, not ported).
 
 ## Discrepancies

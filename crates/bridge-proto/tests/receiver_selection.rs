@@ -322,3 +322,18 @@ fn only_protocol_version_4_or_a_not_yet_known_txt_is_compatible() {
     assert!(!ReceiverService::is_compatible(Some("3"))); // one primary per datagram, no profile
     assert!(!ReceiverService::is_compatible(Some("5")));
 }
+
+/// Rust-only: the name is shortened by whole grapheme clusters, like Swift's
+/// `String.removeLast()`, so a flag emoji or a combining accent at the cut is
+/// never split.
+#[test]
+fn trimming_never_splits_a_grapheme_cluster() {
+    use bridge_proto::selection::ReceiverService;
+    // 56 ASCII bytes + a family emoji (25 bytes, one cluster): only 58 bytes
+    // fit before " ABCD", so the whole cluster goes.
+    let family = "👨\u{200D}👩\u{200D}👧\u{200D}👦";
+    let name = ReceiverService::service_name(&format!("{}{family}", "a".repeat(56)), "ABCD");
+    assert_eq!(name, format!("{} ABCD", "a".repeat(56)));
+    let accented = ReceiverService::service_name(&format!("{}e\u{301}", "b".repeat(57)), "ABCD");
+    assert_eq!(accented, format!("{} ABCD", "b".repeat(57)));
+}
