@@ -1,28 +1,28 @@
-//! Realtime-safe rendering from the stereo ring into a device buffer.
+//! Realtime-safe rendering from a [`RenderSource`] into a device buffer.
 //!
 //! Pure code (no backend types), so it is tested on every target. The caller
-//! owns a preallocated stereo scratch buffer; nothing here allocates or locks.
+//! owns a preallocated stereo scratch buffer; nothing here allocates.
 
 use std::sync::atomic::Ordering;
 
-use crate::{SpscConsumer, StreamCounters};
+use crate::{RenderSource, StreamCounters};
 
 /// Frames of stereo scratch a backend should preallocate. Device buffers
 /// larger than this are rendered in several chunks.
 pub const SCRATCH_FRAMES: usize = 4096;
 
-/// Fills `out` (interleaved, `channels` per frame) from the stereo `ring`.
+/// Fills `out` (interleaved, `channels` per frame) from the stereo `source`.
 ///
 /// Mapping: 1 channel gets `(L + R) / 2`; 2 or more get `L`, `R` on the
-/// first two channels and silence on the rest. Frames the ring cannot supply
-/// are silence and are added to `counters.underrun_frames`. Also bumps
-/// `callbacks` and `frames_played`.
+/// first two channels and silence on the rest. Frames the source does not
+/// supply are silence and are added to `counters.underrun_frames`. Also bumps
+/// `callbacks`, `frames_played` and `last_callback_frames`.
 ///
 /// `scratch` must hold at least 2 samples; [`SCRATCH_FRAMES`] * 2 is typical.
-pub fn render_stereo<T: Copy>(
+pub fn render_stereo<T: Copy, S: RenderSource + ?Sized>(
     out: &mut [T],
     channels: usize,
-    ring: &mut SpscConsumer,
+    source: &mut S,
     scratch: &mut [f32],
     counters: &StreamCounters,
     convert: impl Fn(f32) -> T,
@@ -38,10 +38,7 @@ pub fn render_stereo<T: Copy>(
 
     for frames in out[..total_frames * channels].chunks_mut(chunk_frames * channels) {
         let wanted_frames = frames.len() / channels;
-        // Read whole stereo frames only, so a half-written frame never
-        // shifts left and right.
-        let readable_frames = (ring.available_to_read() / 2).min(wanted_frames);
-        let got = ring.read(&mut scratch[..readable_frames * 2]) / 2;
+        let got = source.render(&mut scratch[..wanted_frames * 2]).min(wanted_frames);
 
         for (i, frame) in frames.chunks_exact_mut(channels).enumerate() {
             if i < got {
@@ -70,6 +67,7 @@ pub fn render_stereo<T: Copy>(
     }
 
     counters.frames_played.fetch_add(total_frames as u64, Ordering::Relaxed);
+    counters.last_callback_frames.store(total_frames as u64, Ordering::Relaxed);
     if missing > 0 {
         counters.underrun_frames.fetch_add(missing as u64, Ordering::Relaxed);
     }
@@ -132,6 +130,56 @@ mod tests {
         let (out, c) = run(2, 10, &samples, 3);
         assert_eq!(out, samples);
         assert_eq!(c.snapshot().underrun_frames, 0);
+    }
+
+    /// A source that always fills everything (like the playout reader).
+    struct Ramp(f32);
+
+    impl RenderSource for Ramp {
+        fn prepare(&mut self, _config: &crate::DeviceConfig) {}
+
+        fn render(&mut self, out: &mut [f32]) -> usize {
+            for s in out.iter_mut() {
+                *s = self.0;
+                self.0 += 1.0;
+            }
+            out.len() / 2
+        }
+    }
+
+    #[test]
+    fn full_source_is_pulled_once_per_chunk_without_underruns() {
+        let counters = StreamCounters::default();
+        let mut out = vec![0.0f32; 10 * 2];
+        let mut scratch = vec![0.0f32; 4 * 2];
+        let mut source = Ramp(0.0);
+        render_stereo(&mut out, 2, &mut source, &mut scratch, &counters, |x| x);
+        assert_eq!(out, (0..20).map(|i| i as f32).collect::<Vec<_>>());
+        let s = counters.snapshot();
+        assert_eq!((s.frames_played, s.underrun_frames), (10, 0));
+        assert_eq!(counters.last_callback_frames.load(Ordering::Relaxed), 10);
+    }
+
+    #[test]
+    fn timing_window_is_taken_and_reset() {
+        use std::time::Duration;
+        let counters = StreamCounters::default();
+        counters.record_timing(Duration::from_micros(300), None);
+        counters.record_timing(Duration::from_micros(100), Some(Duration::from_millis(5)));
+        let window = counters.take_timing();
+        assert_eq!(window.max_render, Duration::from_micros(300));
+        assert_eq!(window.max_gap, Duration::from_millis(5));
+        assert_eq!(counters.take_timing(), crate::CallbackTiming::default());
+        assert_eq!(counters.timing().max_gap, Duration::from_millis(5));
+    }
+
+    #[test]
+    fn bridge_virtual_devices_are_recognised() {
+        assert!(crate::is_bridge_virtual_device("iPhone (Mac Audio Bridge)"));
+        assert!(crate::is_bridge_virtual_device("iPhone Mic (Mac Audio Bridge)"));
+        assert!(!crate::is_bridge_virtual_device("MacBook Pro Speakers"));
+        assert!(crate::is_bridge_virtual_device("Mac Audio Bridge Mic Feed"));
+        assert!(!crate::is_bridge_virtual_device("Background Music"));
     }
 
     #[test]

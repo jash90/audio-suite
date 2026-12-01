@@ -1,17 +1,18 @@
-//! `PlayoutPump::step` allocates nothing after construction, with and
-//! without resampling, through losses and concealment. A counting global
-//! allocator; this file holds a single test so no other test thread
-//! allocates meanwhile, and only the `step` calls are counted.
+//! The device callback's playout (`render_stereo` over a `PlayoutRenderer`)
+//! allocates nothing after construction, with and without resampling,
+//! through losses and concealment. A counting global allocator; this file
+//! holds a single test so no other test thread allocates meanwhile, and only
+//! the callbacks are counted.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use audio_io::render::render_stereo;
-use audio_io::StreamCounters;
+use audio_io::render::{render_stereo, SCRATCH_FRAMES};
+use audio_io::{DeviceConfig, RenderSource, StreamCounters};
 use bridge_core::sim::LossScenario;
-use bridge_core::{spsc_ring, AudioDatagram, JitterBuffer, JitterBufferConfig, JitterLatencyMode};
-use bridge_engine::{PlayoutPump, PumpConfig};
+use bridge_core::{AudioDatagram, JitterBuffer, JitterBufferConfig, JitterLatencyMode, PlayoutReaderShared};
+use bridge_engine::{jitter_source, PlayoutRenderer, PlayoutShared};
 
 struct Counting;
 
@@ -47,23 +48,26 @@ fn run(rate: u32) -> u64 {
     arrivals.sort_by(|a, b| a.1.total_cmp(&b.1));
     let buffer = Arc::new(JitterBuffer::new(JitterBufferConfig::latency(JitterLatencyMode::Balanced)));
     let counters = Arc::new(StreamCounters::default());
-    let (producer, mut consumer) = spsc_ring(PumpConfig::default().ring_capacity_samples);
-    let source = {
-        let buffer = Arc::clone(&buffer);
-        move |p: &mut [u8], s: &mut [u8]| buffer.pop_into(p, s)
-    };
+    let shared = Arc::new(PlayoutShared::default());
     // The first lock of a std Mutex may allocate its pthread mutex lazily
-    // (macOS); take the jitter buffer's once before the pump does.
+    // (macOS); take the jitter buffer's once before the callback does, as
+    // `ReceiverPlayout` does.
     let _ = buffer.stats();
-    let mut pump = PlayoutPump::new(source, None, producer, Arc::clone(&counters), rate, PumpConfig::default());
-    let callback = (rate / 100) as usize;
+    let mut renderer = PlayoutRenderer::new(
+        jitter_source(Arc::clone(&buffer), Arc::clone(&shared)),
+        None,
+        Arc::clone(&shared),
+        Arc::new(PlayoutReaderShared::default()),
+    );
+    renderer.prepare(&DeviceConfig { name: "test".into(), sample_rate: rate, channels: 2 });
+    let callback = (rate / 200) as usize;
     let mut out = vec![0.0f32; callback * 2];
-    let mut scratch = vec![0.0f32; callback * 2];
+    let mut scratch = vec![0.0f32; SCRATCH_FRAMES * 2];
     let mut next = 0;
-    let mut units = 0u64;
-    // 2.5 ms per iteration: a callback every 4th, the pump every one.
-    for tick in 0..(scenario.seconds / 0.0025) as usize {
-        let now = tick as f64 * 0.0025;
+    // 5 ms device callbacks (`rate / 200` frames), packets in between.
+    let ticks = (scenario.seconds / 0.005) as usize;
+    for tick in 0..ticks {
+        let now = tick as f64 * 0.005;
         while next < arrivals.len() && arrivals[next].1 <= now {
             if let Ok(datagram) = AudioDatagram::decode(&arrivals[next].0) {
                 for packet in datagram.packets() {
@@ -73,22 +77,22 @@ fn run(rate: u32) -> u64 {
             next += 1;
         }
         COUNTING.store(true, Ordering::SeqCst);
-        while pump.step() {
-            units += 1;
-        }
+        render_stereo(&mut out, 2, &mut renderer, &mut scratch, &counters, |x| x);
         COUNTING.store(false, Ordering::SeqCst);
-        if tick % 4 == 3 {
-            render_stereo(&mut out, 2, &mut consumer, &mut scratch, &counters, |x| x);
-        }
     }
-    units
+    assert_eq!(counters.underrun_frames.load(Ordering::Relaxed), 0);
+    shared.pops()
 }
 
 #[test]
-fn pump_step_does_not_allocate() {
+fn render_callback_does_not_allocate() {
     let passthrough = run(48_000);
-    let resampled = run(44_100);
+    let downsampled = run(44_100);
+    let upsampled = run(96_000);
     let allocations = ALLOCATIONS.load(Ordering::SeqCst);
-    assert!(passthrough > 2_000 && resampled > 2_000, "{passthrough} / {resampled} units");
-    assert_eq!(allocations, 0, "allocations inside PlayoutPump::step");
+    assert!(
+        passthrough > 2_000 && downsampled > 2_000 && upsampled > 2_000,
+        "{passthrough} / {downsampled} / {upsampled} pops"
+    );
+    assert_eq!(allocations, 0, "allocations inside the render callback");
 }

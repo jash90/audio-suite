@@ -42,3 +42,28 @@ fn resamples_48k_to_44k1_per_channel() {
     // The 44.1 kHz sine's own largest step (sine_max_step is at 48 kHz).
     assert!(worst <= sine_max_step(1000.0, 0.5) * 48_000.0 / 44_100.0 * 1.01);
 }
+
+/// `input_needed(n)` input samples always yield at least `n` outputs, and
+/// one input fewer would not have (exact demand for a pull-driven render
+/// callback), down- and upsampling, across many blocks.
+#[test]
+fn input_needed_is_the_exact_demand_for_an_output_block() {
+    for output_rate in [44_100.0, 22_050.0, 8_000.0, 88_200.0, 96_000.0, 192_000.0] {
+        let mut resampler = LinearResampler::with_output_rate(48_000.0, output_rate);
+        let input: Vec<f32> = (0..8192).map(|i| (i as f32 * 0.01).sin()).collect();
+        let mut output = vec![0f32; resampler.max_output(input.len())];
+        for (block, wanted) in [1usize, 7, 256, 441, 512, 3, 1024, 240].iter().cycle().take(400).enumerate() {
+            let needed = resampler.input_needed(*wanted);
+            assert!(needed <= input.len());
+            if needed > 1 {
+                let mut probe = resampler.clone();
+                let fewer = probe.process(&input[..needed - 1], &mut output);
+                assert!(fewer < *wanted, "{output_rate}: block {block} one input fewer still gave {fewer} >= {wanted}");
+            }
+            let produced = resampler.process(&input[..needed], &mut output);
+            assert!(produced >= *wanted, "{output_rate}: block {block} gave {produced} < {wanted}");
+            let surplus = if output_rate > 48_000.0 { (output_rate / 48_000.0).ceil() as usize } else { 0 };
+            assert!(produced <= wanted + surplus, "{output_rate}: block {block} gave {produced} for {wanted}");
+        }
+    }
+}

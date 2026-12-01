@@ -15,7 +15,15 @@ pub fn devices() -> Result<(), String> {
     }
     for name in names {
         let mark = if default.as_deref() == Some(name.as_str()) { "*" } else { " " };
-        println!("{mark} {name}");
+        let note = if audio_io::is_bridge_virtual_device(&name) {
+            "  (Mac Audio Bridge virtual device: never played to)"
+        } else {
+            ""
+        };
+        println!("{mark} {name}{note}");
+    }
+    if let Some(fallback) = audio_io::fallback_output_device_name() {
+        println!("while the default is a Mac Audio Bridge device, `suite receive` plays to \"{fallback}\"");
     }
     Ok(())
 }

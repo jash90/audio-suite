@@ -1,6 +1,7 @@
 //! `suite receive`: this computer as a receiver in the Mac's menu.
 //!
-//! UDP receiver → jitter buffer → playout pump → cpal output, advertised as
+//! UDP receiver → jitter buffer → playout renderer in the cpal output
+//! callback, advertised as
 //! `_macaudiobridge._udp` under the bridge-proto receiver name, with a
 //! control connection to a Mac. Like the iOS app, the receiver only says
 //! `hello` on its own: the Mac's menu choice decides whether it streams here.
@@ -133,13 +134,19 @@ pub fn run(options: ReceiveOptions) -> Result<(), String> {
     let device = options.device.clone();
     let follow_default = device.is_none();
     if let Some(name) = &device {
+        if audio_io::is_bridge_virtual_device(name) {
+            return Err(format!(
+                "output device \"{name}\" is Mac Audio Bridge's own virtual device: what plays there goes back \
+                 into the bridge, a loop with no sound. Pick a real output (see `suite list --devices`)"
+            ));
+        }
         let probe = CpalSink::named(name.clone());
         probe.config().map_err(|e| format!("output device \"{name}\": {e} (see `suite list --devices`)"))?;
     }
     let playout = Arc::new(
         ReceiverPlayout::start(
             Arc::clone(&buffer),
-            OpusPlayoutDecoder::boxed(),
+            Box::new(OpusPlayoutDecoder::boxed),
             move || match device {
                 Some(name) => CpalSink::named(name),
                 None => CpalSink::default_output(),
@@ -172,6 +179,11 @@ pub fn run(options: ReceiveOptions) -> Result<(), String> {
         device_status.as_ref().map_or(0, |d| d.sample_rate),
         if follow_default { " (following the default output)" } else { "" },
     );
+    if follow_default {
+        if let Some(default) = audio_io::default_output_device_name().filter(|n| audio_io::is_bridge_virtual_device(n)) {
+            println!("{}", virtual_default_note(&default, device_status.as_ref().map(|d| d.name.as_str())));
+        }
+    }
     if let Some(path) = &identity.path {
         println!("identity: {}", path.display());
     }
@@ -289,6 +301,16 @@ pub fn run(options: ReceiveOptions) -> Result<(), String> {
     Ok(())
 }
 
+/// Why the receiver does not play to the system default output.
+fn virtual_default_note(default: &str, playing_to: Option<&str>) -> String {
+    format!(
+        "note: the default output \"{default}\" is Mac Audio Bridge's own virtual device (playing there would loop \
+         the stream back into the bridge); playing to \"{}\" instead, and following the default again once it is a \
+         real output. Pick one with --device",
+        playing_to.unwrap_or("-")
+    )
+}
+
 fn source_matches(choice: &SourceChoice, instance: &ServiceInstance) -> bool {
     match choice {
         SourceChoice::FirstFound => true,
@@ -385,15 +407,23 @@ fn status_line(
         .stream()
         .map_or("-".to_owned(), |s| format!("{:?}/{}ms", s.codec, s.frame_slots * frame_ms).to_lowercase());
     let status = playout.status();
-    let output = status.device.as_ref().map_or("down".to_owned(), |d| format!("{} Hz", d.sample_rate));
+    let output = status
+        .device
+        .as_ref()
+        .map_or("down".to_owned(), |d| format!("\"{}\" {} Hz", d.name, d.sample_rate));
+    let latency = playout.latency(jitter.depth_frames);
     format!(
-        "mac {mac} | sender {sender} {} {codec} | jitter target {} ms depth {} ms | ring {:.1}/{:.1} ms | output {output} \
-         underrun frames {} errors {} restarts {} | jb underruns {} lost {} concealed {}{}",
+        "mac {mac} | sender {sender} {} {codec} | jitter target {} ms depth {} ms | latency {:.0} ms (buffer {:.0} + \
+         output {:.1}) | output {output} buffer {:.1} ms xruns {} underrun frames {} errors {} restarts {} | jb \
+         underruns {} lost {} concealed {}{}",
         profile_name(receiver.profile()),
         jitter.target_frames * frame_ms,
         jitter.depth_frames * frame_ms,
-        playout.pump().ring_fill_ms(),
-        playout.pump().target_ms(),
+        latency.total_ms(),
+        latency.buffer_ms,
+        latency.output_ms + latency.carry_ms,
+        latency.io_buffer_ms,
+        device.xruns,
         device.underrun_frames,
         device.errors,
         status.restarts,
@@ -417,5 +447,12 @@ mod tests {
         );
         assert!(matches!(parse_source("Bart's MacBook Pro"), SourceChoice::Named(_)));
         assert!(matches!(parse_source("fe80::1"), SourceChoice::Named(_)));
+    }
+
+    #[test]
+    fn virtual_default_note_names_both_devices() {
+        let note = virtual_default_note("iPhone (Mac Audio Bridge)", Some("MacBook Pro Speakers"));
+        assert!(note.contains("\"iPhone (Mac Audio Bridge)\""));
+        assert!(note.contains("playing to \"MacBook Pro Speakers\""));
     }
 }

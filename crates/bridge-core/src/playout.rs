@@ -296,11 +296,18 @@ where
     /// A reader pulling slots from `source`. Without a decoder (`None`),
     /// Opus frames are concealed.
     pub fn new(source: S, decoder: Option<Box<dyn PlayoutDecoder>>) -> Self {
+        Self::with_shared(source, decoder, Arc::new(PlayoutReaderShared::default()))
+    }
+
+    /// A reader that reports into existing `shared` readouts, so a reader
+    /// rebuilt after its owner lost the old one keeps counting where the old
+    /// one stopped.
+    pub fn with_shared(source: S, decoder: Option<Box<dyn PlayoutDecoder>>, shared: Arc<PlayoutReaderShared>) -> Self {
         let zeros = |n: usize| vec![0f32; n].into_boxed_slice();
         Self {
             source,
             decoder,
-            shared: Arc::new(PlayoutReaderShared::default()),
+            shared,
             current: zeros(SLOT_SAMPLES),
             skipped_frame: zeros(SLOT_SAMPLES),
             scratch: zeros(SLOT_SAMPLES),

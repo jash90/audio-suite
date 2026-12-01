@@ -1,8 +1,9 @@
 //! End to end on loopback: a fake sender streams real Opus datagrams to a
-//! `UdpReceiver`; the jitter buffer feeds the playout thread
-//! (`ReceiverPlayout`: pump + supervisor) and a device thread that consumes
-//! the ring in real time. Audio must arrive non-silent with no ring
-//! underruns, and keepalives must come back to the sender.
+//! `UdpReceiver`, then switches to PCM16 mid-stream (a quality change from
+//! the Mac's menu); the jitter buffer feeds `ReceiverPlayout` (supervisor +
+//! renderer) and a device thread that pulls the renderer in real time.
+//! Audio must arrive non-silent with no device underruns, the codec switch
+//! must be crossfaded, and keepalives must come back to the sender.
 
 mod support;
 
@@ -12,6 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use audio_io::{Clock, SystemClock};
+use bridge_core::sim::pcm16_payload;
 use bridge_core::{AudioCodec, AudioDatagram, AudioPacket, JitterBuffer, JitterBufferConfig, JitterLatencyMode};
 use bridge_engine::{OpusPlayoutDecoder, PlayoutOptions, ReceiverPlayout, UdpReceiver, UdpReceiverConfig};
 use bridge_proto::keepalive::ReceiverKeepalive;
@@ -44,8 +46,8 @@ fn opus_stream_plays_through_the_pipeline_and_keepalives_return() {
     let sink_meter = Arc::clone(&meter);
     let playout = ReceiverPlayout::start(
         Arc::clone(&buffer),
-        OpusPlayoutDecoder::boxed(),
-        move || ThreadedSink::new(48_000, 480, sink_meter),
+        Box::new(OpusPlayoutDecoder::boxed),
+        move || ThreadedSink::new(48_000, 240, sink_meter),
         None,
         Arc::clone(&clock),
         PlayoutOptions::default(),
@@ -60,8 +62,14 @@ fn opus_stream_plays_through_the_pipeline_and_keepalives_return() {
     let mut incoming = [0u8; 64];
     let start = Instant::now();
     for sequence in 0..400u32 {
-        let payload = encoder.encode(&sine_frame(sequence as usize)).unwrap().to_vec();
-        let packet = AudioPacket::new(AudioCodec::Opus, sequence, u64::from(sequence) * 240, payload);
+        let frame = sine_frame(sequence as usize);
+        let packet = if sequence < 240 {
+            let payload = encoder.encode(&frame).unwrap().to_vec();
+            AudioPacket::new(AudioCodec::Opus, sequence, u64::from(sequence) * 240, payload)
+        } else {
+            let samples: Vec<i16> = frame.iter().map(|v| (v * 32767.0) as i16).collect();
+            AudioPacket::new(AudioCodec::Pcm16, sequence, u64::from(sequence) * 240, pcm16_payload(&samples))
+        };
         sender.send_to(&AudioDatagram::with_primary(&packet, &[], TAG).encoded(), target).unwrap();
         while let Ok((length, _)) = sender.recv_from(&mut incoming) {
             if ReceiverKeepalive::decode(&incoming[..length]).is_some() {
@@ -78,17 +86,18 @@ fn opus_stream_plays_through_the_pipeline_and_keepalives_return() {
     let stats = buffer.stats();
     let device = playout.counters().snapshot();
     let concealment = playout.reader().stats();
+    let latency = playout.latency(stats.depth_frames);
     println!(
-        "callback {} received {} played {} keepalives {keepalives} peak {:.3} loud frames {} ring {:.1} ms (target {:.1} ms) \
-         device {:?} concealment {:?}",
-        playout.pump().callback_frames(),
+        "received {} played {} keepalives {keepalives} peak {:.3} loud frames {} latency {:?} \
+         device {:?} timing {:?} max pop {:?} concealment {:?}",
         stats.received,
         stats.played,
         meter.peak(),
         meter.loud_frames.load(Ordering::Relaxed),
-        playout.pump().ring_fill_ms(),
-        playout.pump().target_ms(),
+        latency,
         device,
+        playout.counters().timing(),
+        playout.playout().max_pop(),
         concealment,
     );
     assert_eq!(stats.received, 400);
@@ -97,8 +106,10 @@ fn opus_stream_plays_through_the_pipeline_and_keepalives_return() {
     assert!(meter.peak() > 0.3, "peak {}", meter.peak());
     // ~2 s of a 0.5 sine, minus start-up and the tail.
     assert!(meter.loud_frames.load(Ordering::Relaxed) > 48_000, "too little audio");
-    assert_eq!(playout.reader().stream().map(|s| s.codec), Some(AudioCodec::Opus));
-    assert_eq!(device.underrun_frames, 0, "ring underruns");
+    assert_eq!(playout.reader().stream().map(|s| s.codec), Some(AudioCodec::Pcm16));
+    assert!(concealment.crossfades >= 1, "the codec switch was not crossfaded: {concealment:?}");
+    assert_eq!(device.underrun_frames, 0, "device underruns");
+    assert_eq!(latency.carry_ms, 0.0, "48 kHz plays without resampling");
     assert_eq!(device.errors, 0);
     assert_eq!(playout.status().restarts, 0);
     playout.stop();

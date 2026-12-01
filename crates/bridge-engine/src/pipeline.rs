@@ -1,26 +1,31 @@
-//! The receiver's playout pipeline: jitter buffer → `PcmFrameReader` →
-//! (48 kHz → device rate) → stereo ring → output device, plus the sink
-//! supervision of Swift `PlaybackController.supervise()`.
+//! The receiver's playout pipeline: jitter buffer → `PcmFrameReader` (Opus
+//! decode, concealment) → (48 kHz → device rate) → output device, all inside
+//! the device callback, plus the sink supervision of Swift
+//! `PlaybackController.supervise()`.
 //!
-//! iOS reads the playout reader inside the render callback. A desktop sink
-//! (cpal) owns its callback, so here a [`PlayoutPump`] pulls the reader in
-//! 5 ms units on an ordinary thread and writes into the SPSC ring the sink's
-//! callback reads. The ring adds latency iOS does not have, so the pump keeps
-//! it small and follows the device clock instead of a timer:
+//! Like iOS (`AudioOutput.swift`, which reads `PCMFrameReader` in the render
+//! block of an `AVAudioSourceNode`), the device callback pulls the reader
+//! directly through [`PlayoutRenderer`], an [`audio_io::RenderSource`]. There
+//! is no ring and no thread in between, so nothing adds latency beyond the
+//! jitter buffer and the device buffer, and an OS that wakes some thread
+//! late cannot starve the device:
 //!
-//! - the pump produces only while the ring holds less than its target,
-//!   `callback + max(lead_units × 5 ms, wake slack + 5 ms)` frames at the
-//!   device rate, where `callback` is the largest device callback seen
-//!   (from [`StreamCounters`]) and `wake slack` the largest observed gap
-//!   between pump wakes (2 ms on macOS, up to a scheduler tick elsewhere);
-//! - the thread wakes every ~2 ms and tops the ring up. The reader is
-//!   therefore drained at exactly the device's rate: a device that runs a
-//!   few hundred ppm off the sender only moves the jitter-buffer depth,
-//!   which the buffer's latency trim and target estimator already handle.
+//! - at 48 kHz the reader fills the device buffer directly;
+//! - at another device rate the renderer reads exactly the input frames one
+//!   callback needs (`LinearResampler::input_needed`) and carries at most a
+//!   couple of surplus frames (upsampling) to the next callback;
+//! - the reader is drained at exactly the device's rate: a device a few
+//!   hundred ppm off the sender only moves the jitter-buffer depth, which the
+//!   buffer's latency trim and target estimator already handle.
 //!
-//! [`PlayoutPump`] and [`SinkSupervisor`] are steppable structs without
-//! threads or clocks of their own, so tests drive them on a virtual clock;
-//! [`ReceiverPlayout`] is the thin thread around them.
+//! The only synchronization the callback meets is the jitter buffer's state
+//! lock inside `JitterBuffer::pop_into` (a slot copy, once per 5 ms of
+//! audio), shared with the UDP thread's `insert`. Opus decoding runs after
+//! the lock is released. [`PlayoutShared`] records the longest wait for it.
+//!
+//! [`PlayoutRenderer`] and [`SinkSupervisor`] own no threads or clocks, so
+//! tests drive them on a virtual clock; [`ReceiverPlayout`] is the thin thread
+//! around the supervisor.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -29,102 +34,63 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use audio_io::{AudioError, AudioSink, Clock, DeviceConfig, StreamCounters};
+use audio_io::{AudioError, AudioSink, Clock, DeviceConfig, RenderSource, StreamCounters};
 use bridge_core::{
-    spsc_ring, AudioCodec, AudioFormat, JitterBuffer, LinearResampler, PcmFrameReader, PlaybackWatchdog,
-    PlaybackWatchdogConfig, PlayoutDecoder, PlayoutReaderShared, PlayoutSlot, SpscConsumer, SpscProducer, StallReason,
-    WatchdogVerdict,
+    AudioCodec, AudioFormat, JitterBuffer, LinearResampler, PcmFrameReader, PlaybackWatchdog, PlaybackWatchdogConfig,
+    PlayoutDecoder, PlayoutReaderShared, PlayoutSlot, StallReason, WatchdogVerdict,
 };
 use serde_json::Value;
 
 use crate::stats::StatsLine;
 
-/// Sample frames of one pump unit at 48 kHz (5 ms).
-pub const UNIT_FRAMES: usize = AudioFormat::SAMPLES_PER_FRAME;
-const UNIT_SAMPLES: usize = UNIT_FRAMES * AudioFormat::CHANNEL_COUNT;
 const SOURCE_RATE: f64 = AudioFormat::SAMPLE_RATE;
-/// Highest device rate the pump's preallocated buffers cover.
+/// Highest device rate the renderer's preallocated buffers cover.
 pub const MAX_DEVICE_RATE: u32 = 384_000;
-/// Most 5 ms units one `step` loop of the thread produces before sleeping.
-const MAX_UNITS_PER_WAKE: usize = 64;
+/// Lowest device rate the renderer resamples to.
+pub const MIN_DEVICE_RATE: u32 = 8_000;
+/// Most 48 kHz input frames one resampling step reads (larger callbacks
+/// loop).
+const MAX_CHUNK_INPUT_FRAMES: usize = 1024;
 
-/// Settings of a [`PlayoutPump`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PumpConfig {
-    /// 5 ms units kept in the ring on top of one device callback.
-    pub lead_units: usize,
-    /// Device callback size (frames) assumed until one has been observed.
-    pub callback_frames_hint: usize,
-    /// Ring capacity in samples (a bound, not the latency).
-    pub ring_capacity_samples: usize,
-}
-
-impl Default for PumpConfig {
-    fn default() -> Self {
-        Self { lead_units: 2, callback_frames_hint: 1024, ring_capacity_samples: 1 << 16 }
-    }
-}
-
-/// Readouts of a pump, shared with other threads (relaxed atomics).
+/// Readouts of a renderer, shared with other threads (relaxed atomics).
 #[derive(Debug)]
-pub struct PumpShared {
-    ring_fill_frames: AtomicUsize,
-    target_frames: AtomicUsize,
-    callback_frames: AtomicUsize,
+pub struct PlayoutShared {
     device_rate: AtomicU32,
-    units: AtomicU64,
     gain_bits: AtomicU32,
+    carry_frames: AtomicUsize,
+    /// Longest `JitterBuffer::pop_into` (lock wait + slot copy) in ns: since
+    /// the last `take_max_pop`, and since creation.
+    window_max_pop_ns: AtomicU64,
+    max_pop_ns: AtomicU64,
+    pops: AtomicU64,
 }
 
-impl Default for PumpShared {
+impl Default for PlayoutShared {
     fn default() -> Self {
         Self {
-            ring_fill_frames: AtomicUsize::new(0),
-            target_frames: AtomicUsize::new(0),
-            callback_frames: AtomicUsize::new(0),
             device_rate: AtomicU32::new(AudioFormat::SAMPLE_RATE as u32),
-            units: AtomicU64::new(0),
             gain_bits: AtomicU32::new(1.0f32.to_bits()),
+            carry_frames: AtomicUsize::new(0),
+            window_max_pop_ns: AtomicU64::new(0),
+            max_pop_ns: AtomicU64::new(0),
+            pops: AtomicU64::new(0),
         }
     }
 }
 
-impl PumpShared {
-    fn frames_to_ms(&self, frames: usize) -> f64 {
-        frames as f64 * 1000.0 / f64::from(self.device_rate().max(1))
-    }
-
-    /// Stereo frames in the ring after the pump's last look.
-    pub fn ring_fill_frames(&self) -> usize {
-        self.ring_fill_frames.load(Ordering::Relaxed)
-    }
-
-    /// The ring fill in milliseconds at the device rate: the latency the
-    /// ring adds on top of the jitter buffer and the device.
-    pub fn ring_fill_ms(&self) -> f64 {
-        self.frames_to_ms(self.ring_fill_frames())
-    }
-
-    /// Fill the pump tops the ring up to, in milliseconds.
-    pub fn target_ms(&self) -> f64 {
-        self.frames_to_ms(self.target_frames.load(Ordering::Relaxed))
-    }
-
-    /// Device callback size the target is built on (frames).
-    pub fn callback_frames(&self) -> usize {
-        self.callback_frames.load(Ordering::Relaxed)
-    }
-
+impl PlayoutShared {
+    /// The device rate the renderer was last prepared for.
     pub fn device_rate(&self) -> u32 {
         self.device_rate.load(Ordering::Relaxed)
     }
 
-    /// 5 ms units pulled from the reader since creation.
-    pub fn units_produced(&self) -> u64 {
-        self.units.load(Ordering::Relaxed)
+    /// Resampled frames carried to the next callback (at most a few, only
+    /// when upsampling): latency on top of the jitter buffer and the device.
+    pub fn carry_frames(&self) -> usize {
+        self.carry_frames.load(Ordering::Relaxed)
     }
 
-    /// Local playback gain (0…1), applied before the ring.
+    /// Local playback gain (0…1), applied in the callback.
     pub fn set_gain(&self, gain: f32) {
         self.gain_bits.store(gain.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
@@ -132,109 +98,124 @@ impl PumpShared {
     pub fn gain(&self) -> f32 {
         f32::from_bits(self.gain_bits.load(Ordering::Relaxed))
     }
+
+    /// Jitter-buffer pops served since creation.
+    pub fn pops(&self) -> u64 {
+        self.pops.load(Ordering::Relaxed)
+    }
+
+    fn record_pop(&self, elapsed: Duration) {
+        let ns = elapsed.as_nanos() as u64;
+        self.window_max_pop_ns.fetch_max(ns, Ordering::Relaxed);
+        self.max_pop_ns.fetch_max(ns, Ordering::Relaxed);
+        self.pops.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Longest pop (lock wait + slot copy) since the previous call; starts a
+    /// new window. Meant for one reader (the stats log).
+    pub fn take_max_pop(&self) -> Duration {
+        Duration::from_nanos(self.window_max_pop_ns.swap(0, Ordering::Relaxed))
+    }
+
+    /// Longest pop since creation.
+    pub fn max_pop(&self) -> Duration {
+        Duration::from_nanos(self.max_pop_ns.load(Ordering::Relaxed))
+    }
 }
 
-/// Pulls the playout reader in 5 ms units, resamples 48 kHz to the device
-/// rate when they differ, and writes interleaved stereo into the ring the
-/// sink reads, keeping the ring near its target fill (see the module docs).
+/// The reader's slot source over `buffer`: `JitterBuffer::pop_into`, timed
+/// into `shared` (`Instant::now` is a clock read without a syscall on the
+/// desktop targets).
+pub fn jitter_source(
+    buffer: Arc<JitterBuffer>,
+    shared: Arc<PlayoutShared>,
+) -> impl FnMut(&mut [u8], &mut [u8]) -> PlayoutSlot + Send + 'static {
+    move |payload: &mut [u8], skipped: &mut [u8]| {
+        let started = Instant::now();
+        let slot = buffer.pop_into(payload, skipped);
+        shared.record_pop(started.elapsed());
+        slot
+    }
+}
+
+/// The device callback's playout: pulls the playout reader, resamples 48 kHz
+/// to the device rate when they differ, applies the local gain, and fills the
+/// device buffer (see the module docs).
 ///
-/// `step` allocates nothing, takes no locks of its own (the reader's source,
-/// `JitterBuffer::pop_into`, takes the buffer's short lock) and makes no
-/// syscalls; every buffer is sized at construction for rates up to
+/// `render` allocates nothing, takes no locks of its own (the reader's
+/// source, `JitterBuffer::pop_into`, takes the buffer's short lock) and makes
+/// no syscalls; every buffer is sized at construction for rates up to
 /// [`MAX_DEVICE_RATE`].
-pub struct PlayoutPump<S> {
+pub struct PlayoutRenderer<S> {
     reader: PcmFrameReader<S>,
-    producer: SpscProducer,
-    counters: Arc<StreamCounters>,
-    shared: Arc<PumpShared>,
-    config: PumpConfig,
+    shared: Arc<PlayoutShared>,
     device_rate: u32,
-    /// Device frames one 5 ms unit becomes (rounded up).
-    unit_device_frames: usize,
     left: LinearResampler,
     right: LinearResampler,
-    slot: Box<[f32]>,
+    input: Box<[f32]>,
     left_in: Box<[f32]>,
     right_in: Box<[f32]>,
     left_out: Box<[f32]>,
     right_out: Box<[f32]>,
-    out: Box<[f32]>,
-    observed_callback_frames: Option<usize>,
-    last_callbacks: u64,
-    last_frames_played: u64,
-    wake_slack_frames: usize,
+    /// Interleaved resampled frames produced beyond the last callback.
+    carry: Box<[f32]>,
+    carry_frames: usize,
 }
 
-fn max_unit_output_frames() -> usize {
-    LinearResampler::with_output_rate(SOURCE_RATE, f64::from(MAX_DEVICE_RATE)).max_output(UNIT_FRAMES)
+fn max_chunk_output_frames() -> usize {
+    LinearResampler::with_output_rate(SOURCE_RATE, f64::from(MAX_DEVICE_RATE)).max_output(MAX_CHUNK_INPUT_FRAMES)
 }
 
-impl<S> PlayoutPump<S>
+impl<S> PlayoutRenderer<S>
 where
     S: FnMut(&mut [u8], &mut [u8]) -> PlayoutSlot,
 {
-    /// A pump reading slots from `source` (normally
-    /// `JitterBuffer::pop_into`) into `producer` for a device at
-    /// `device_rate`. `counters` are the sink's: the pump reads the callback
-    /// size from them.
+    /// A renderer reading slots from `source` (normally [`jitter_source`]),
+    /// reporting into `shared` and the reader readouts `reader_shared`, for a
+    /// device at 48 kHz until [`RenderSource::prepare`] says otherwise.
     pub fn new(
         source: S,
         decoder: Option<Box<dyn PlayoutDecoder>>,
-        producer: SpscProducer,
-        counters: Arc<StreamCounters>,
-        device_rate: u32,
-        config: PumpConfig,
+        shared: Arc<PlayoutShared>,
+        reader_shared: Arc<PlayoutReaderShared>,
     ) -> Self {
-        let max_out = max_unit_output_frames();
+        let max_out = max_chunk_output_frames();
         let zeros = |n: usize| vec![0f32; n].into_boxed_slice();
-        let mut pump = Self {
-            reader: PcmFrameReader::new(source, decoder),
-            producer,
-            counters,
-            shared: Arc::new(PumpShared::default()),
-            config,
+        let mut renderer = Self {
+            reader: PcmFrameReader::with_shared(source, decoder, reader_shared),
+            shared,
             device_rate: 0,
-            unit_device_frames: UNIT_FRAMES,
             left: LinearResampler::new(SOURCE_RATE),
             right: LinearResampler::new(SOURCE_RATE),
-            slot: zeros(UNIT_SAMPLES),
-            left_in: zeros(UNIT_FRAMES),
-            right_in: zeros(UNIT_FRAMES),
+            input: zeros(MAX_CHUNK_INPUT_FRAMES * 2),
+            left_in: zeros(MAX_CHUNK_INPUT_FRAMES),
+            right_in: zeros(MAX_CHUNK_INPUT_FRAMES),
             left_out: zeros(max_out),
             right_out: zeros(max_out),
-            out: zeros(max_out * 2),
-            observed_callback_frames: None,
-            last_callbacks: 0,
-            last_frames_played: 0,
-            wake_slack_frames: 0,
+            carry: zeros(max_out * 2),
+            carry_frames: 0,
         };
-        pump.set_device_rate(device_rate);
-        pump
+        renderer.set_device_rate(AudioFormat::SAMPLE_RATE as u32);
+        renderer
     }
 
     /// Switches to a device running at `rate` (clamped to
-    /// 8 kHz…[`MAX_DEVICE_RATE`]): new resamplers and a fresh callback-size
-    /// estimate. Samples already in the ring keep the old rate; a restart
-    /// resets the ring before calling this.
+    /// [`MIN_DEVICE_RATE`]…[`MAX_DEVICE_RATE`]): new resamplers, no carry.
     pub fn set_device_rate(&mut self, rate: u32) {
-        let rate = rate.clamp(8_000, MAX_DEVICE_RATE);
+        let rate = rate.clamp(MIN_DEVICE_RATE, MAX_DEVICE_RATE);
         self.device_rate = rate;
         self.left = LinearResampler::with_output_rate(SOURCE_RATE, f64::from(rate));
         self.right = LinearResampler::with_output_rate(SOURCE_RATE, f64::from(rate));
-        self.unit_device_frames = (UNIT_FRAMES as u64 * u64::from(rate)).div_ceil(SOURCE_RATE as u64) as usize;
-        self.observed_callback_frames = None;
-        self.last_callbacks = self.counters.callbacks.load(Ordering::Relaxed);
-        self.last_frames_played = self.counters.frames_played.load(Ordering::Relaxed);
+        self.carry_frames = 0;
         self.shared.device_rate.store(rate, Ordering::Relaxed);
-        self.publish();
+        self.shared.carry_frames.store(0, Ordering::Relaxed);
     }
 
     pub fn device_rate(&self) -> u32 {
         self.device_rate
     }
 
-    /// Readouts for other threads.
-    pub fn shared(&self) -> Arc<PumpShared> {
+    pub fn shared(&self) -> Arc<PlayoutShared> {
         Arc::clone(&self.shared)
     }
 
@@ -243,97 +224,9 @@ where
         self.reader.shared()
     }
 
-    /// Largest gap between two pump wakes the target must cover (frames at
-    /// the device rate). Set by the thread from measured wake times.
-    pub fn set_wake_slack_frames(&mut self, frames: usize) {
-        self.wake_slack_frames = frames;
-    }
-
-    /// The device callback size the target is built on.
-    pub fn callback_frames(&self) -> usize {
-        self.observed_callback_frames.unwrap_or(self.config.callback_frames_hint)
-    }
-
-    /// The fill (stereo frames at the device rate) the pump tops up to.
-    pub fn target_frames(&self) -> usize {
-        let lead =
-            (self.config.lead_units * self.unit_device_frames).max(self.wake_slack_frames + self.unit_device_frames);
-        self.callback_frames() + lead
-    }
-
-    /// Stereo frames in the ring.
-    pub fn ring_fill_frames(&self) -> usize {
-        self.producer.available_to_read() / 2
-    }
-
-    fn publish(&self) {
-        self.shared.ring_fill_frames.store(self.ring_fill_frames(), Ordering::Relaxed);
-        self.shared.target_frames.store(self.target_frames(), Ordering::Relaxed);
-        self.shared.callback_frames.store(self.callback_frames(), Ordering::Relaxed);
-    }
-
-    /// Learns the device callback size from the sink's counters (average
-    /// frames per callback since the last look; the largest seen wins).
-    fn observe_callbacks(&mut self) {
-        let callbacks = self.counters.callbacks.load(Ordering::Relaxed);
-        let frames = self.counters.frames_played.load(Ordering::Relaxed);
-        if callbacks > self.last_callbacks && frames >= self.last_frames_played {
-            let per_callback = (frames - self.last_frames_played).div_ceil(callbacks - self.last_callbacks) as usize;
-            if per_callback > 0 {
-                self.observed_callback_frames = Some(self.observed_callback_frames.unwrap_or(0).max(per_callback));
-            }
-        }
-        self.last_callbacks = callbacks;
-        self.last_frames_played = frames;
-    }
-
-    /// Produces one 5 ms unit when the ring is below its target; returns
-    /// whether it did. Call repeatedly until it returns false.
-    pub fn step(&mut self) -> bool {
-        self.observe_callbacks();
-        let fill = self.ring_fill_frames();
-        let room_needed = (self.unit_device_frames + 2) * 2;
-        if fill >= self.target_frames() || self.producer.available_to_write() < room_needed {
-            self.publish();
-            return false;
-        }
-        self.reader.read(&mut self.slot);
-        let gain = self.shared.gain();
-        if gain != 1.0 {
-            for sample in self.slot.iter_mut() {
-                *sample *= gain;
-            }
-        }
-        let frames = if self.left.is_passthrough() {
-            self.out[..UNIT_SAMPLES].copy_from_slice(&self.slot);
-            UNIT_FRAMES
-        } else {
-            for (i, pair) in self.slot.chunks_exact(2).enumerate() {
-                self.left_in[i] = pair[0];
-                self.right_in[i] = pair[1];
-            }
-            let l = self.left.process(&self.left_in, &mut self.left_out);
-            let r = self.right.process(&self.right_in, &mut self.right_out);
-            let n = l.min(r);
-            for i in 0..n {
-                self.out[2 * i] = self.left_out[i];
-                self.out[2 * i + 1] = self.right_out[i];
-            }
-            n
-        };
-        self.producer.write(&self.out[..frames * 2]);
-        self.shared.units.fetch_add(1, Ordering::Relaxed);
-        self.publish();
-        true
-    }
-
-    /// Steps until the ring reaches its target; returns the units produced.
-    pub fn prime(&mut self) -> usize {
-        let mut units = 0;
-        while self.step() {
-            units += 1;
-        }
-        units
+    /// Resampled frames carried to the next callback.
+    pub fn carry_frames(&self) -> usize {
+        self.carry_frames
     }
 
     /// Re-arms the reader for a fresh run (Swift `RenderContext.restart`):
@@ -343,17 +236,81 @@ where
         self.reader.reset();
         self.left.reset(None);
         self.right.reset(None);
+        self.carry_frames = 0;
+        self.shared.carry_frames.store(0, Ordering::Relaxed);
     }
 
-    /// Replaces the ring (when a sink lost the old one) and returns the new
-    /// consumer. Allocates; not for the step path.
-    pub fn replace_ring(&mut self) -> SpscConsumer {
-        let (producer, consumer) = spsc_ring(self.config.ring_capacity_samples);
-        self.producer = producer;
-        self.publish();
-        consumer
+    /// Fills `out` (interleaved stereo at the device rate) completely.
+    pub fn fill(&mut self, out: &mut [f32]) {
+        let frames = out.len() / 2;
+        let mut written = 0;
+        if self.carry_frames > 0 {
+            let take = self.carry_frames.min(frames);
+            out[..take * 2].copy_from_slice(&self.carry[..take * 2]);
+            self.carry.copy_within(take * 2..self.carry_frames * 2, 0);
+            self.carry_frames -= take;
+            written = take;
+        }
+        if self.left.is_passthrough() {
+            self.reader.read(&mut out[written * 2..frames * 2]);
+        } else {
+            while written < frames {
+                let wanted = frames - written;
+                let input = self.left.input_needed(wanted).clamp(1, MAX_CHUNK_INPUT_FRAMES);
+                self.reader.read(&mut self.input[..input * 2]);
+                for (i, pair) in self.input[..input * 2].chunks_exact(2).enumerate() {
+                    self.left_in[i] = pair[0];
+                    self.right_in[i] = pair[1];
+                }
+                // `left_out` holds `max_output` of the chunk, so `process`
+                // always consumes the whole input.
+                let l = self.left.process(&self.left_in[..input], &mut self.left_out);
+                let r = self.right.process(&self.right_in[..input], &mut self.right_out);
+                let produced = l.min(r);
+                let used = produced.min(wanted);
+                for i in 0..used {
+                    out[2 * (written + i)] = self.left_out[i];
+                    out[2 * (written + i) + 1] = self.right_out[i];
+                }
+                for i in used..produced {
+                    let k = self.carry_frames;
+                    self.carry[2 * k] = self.left_out[i];
+                    self.carry[2 * k + 1] = self.right_out[i];
+                    self.carry_frames += 1;
+                }
+                written += used;
+            }
+        }
+        let gain = self.shared.gain();
+        if gain != 1.0 {
+            for sample in out[..frames * 2].iter_mut() {
+                *sample *= gain;
+            }
+        }
+        self.shared.carry_frames.store(self.carry_frames, Ordering::Relaxed);
     }
 }
+
+impl<S> RenderSource for PlayoutRenderer<S>
+where
+    S: FnMut(&mut [u8], &mut [u8]) -> PlayoutSlot + Send,
+{
+    /// A new stream: matches the device rate and re-arms the reader.
+    fn prepare(&mut self, config: &DeviceConfig) {
+        if config.sample_rate != self.device_rate {
+            self.set_device_rate(config.sample_rate);
+        }
+        self.reset_reader();
+    }
+
+    fn render(&mut self, out: &mut [f32]) -> usize {
+        self.fill(out);
+        out.len() / 2
+    }
+}
+
+/// Builds a fresh render source when a sink lost the previous one.
+pub type SourceFactory = Box<dyn FnMut() -> Box<dyn RenderSource> + Send>;
 
 /// Why the supervisor restarted the sink.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,7 +342,9 @@ impl RestartReason {
 pub struct SupervisorConfig {
     pub watchdog: PlaybackWatchdogConfig,
     /// Restart when the system default output changes (only when no device
-    /// was named).
+    /// was named). A switch to a bridge virtual device
+    /// (`audio_io::is_bridge_virtual_device`) is not followed: the sink keeps
+    /// its output.
     pub follow_default_device: bool,
     /// Spacing of error / failed-start restarts; doubles while the device
     /// does not call back between restarts, up to `max_retry_seconds`.
@@ -404,43 +363,46 @@ impl Default for SupervisorConfig {
     }
 }
 
-/// Owns the output sink and restarts it (stop → start with the same ring)
-/// when the [`PlaybackWatchdog`] reports a stall, when the stream reports a
-/// fatal error, or when the default output changes. Pure decisions over an
-/// injected time (`now`, seconds) like the watchdog itself; the caller
-/// drives it every ~250 ms.
+/// Owns the output sink and restarts it (stop → start with the same render
+/// source) when the [`PlaybackWatchdog`] reports a stall, when the stream
+/// reports a fatal error, or when the default output changes. Pure decisions
+/// over an injected time (`now`, seconds) like the watchdog itself; the
+/// caller drives it every ~250 ms.
 pub struct SinkSupervisor<K> {
     sink: K,
     counters: Arc<StreamCounters>,
     watchdog: PlaybackWatchdog,
     config: SupervisorConfig,
+    rebuild: SourceFactory,
     running: Option<DeviceConfig>,
-    /// Ring kept when `config()` failed before the sink took it.
-    spare: Option<SpscConsumer>,
     last_errors: u64,
     last_default: Option<String>,
     last_render_calls: u64,
     retry_delay: f64,
     next_attempt_at: f64,
     restarts: usize,
+    rebuilt_sources: usize,
     last_reason: Option<RestartReason>,
 }
 
 impl<K: AudioSink> SinkSupervisor<K> {
-    pub fn new(sink: K, counters: Arc<StreamCounters>, config: SupervisorConfig) -> Self {
+    /// `rebuild` makes a new render source in the rare case the sink does not
+    /// hand the old one back.
+    pub fn new(sink: K, counters: Arc<StreamCounters>, config: SupervisorConfig, rebuild: SourceFactory) -> Self {
         Self {
             sink,
             counters,
             watchdog: PlaybackWatchdog::new(config.watchdog),
             config,
+            rebuild,
             running: None,
-            spare: None,
             last_errors: 0,
             last_default: None,
             last_render_calls: 0,
             retry_delay: config.initial_retry_seconds,
             next_attempt_at: f64::NEG_INFINITY,
             restarts: 0,
+            rebuilt_sources: 0,
             last_reason: None,
         }
     }
@@ -463,66 +425,36 @@ impl<K: AudioSink> SinkSupervisor<K> {
         self.restarts
     }
 
+    /// Render sources rebuilt because the sink lost one.
+    pub fn rebuilt_sources(&self) -> usize {
+        self.rebuilt_sources
+    }
+
     pub fn last_reason(&self) -> Option<RestartReason> {
         self.last_reason
     }
 
-    /// First start: matches the pump to the device rate, primes the ring and
-    /// starts the sink. On failure the supervisor keeps the ring and
-    /// `evaluate` asks for a retry after the backoff.
-    pub fn start<S>(
-        &mut self,
-        now: f64,
-        ring: SpscConsumer,
-        pump: &mut PlayoutPump<S>,
-    ) -> Result<DeviceConfig, AudioError>
-    where
-        S: FnMut(&mut [u8], &mut [u8]) -> PlayoutSlot,
-    {
-        let result = self.launch(ring, pump);
+    /// First start: hands `source` to the sink, which prepares it for the
+    /// device format and starts rendering. On failure the sink keeps the
+    /// source and `evaluate` asks for a retry after the backoff.
+    pub fn start(&mut self, now: f64, source: Box<dyn RenderSource>) -> Result<DeviceConfig, AudioError> {
+        let result = self.launch(source);
         if result.is_err() {
             self.schedule_retry(now);
         }
         result
     }
 
-    fn launch<S>(&mut self, mut ring: SpscConsumer, pump: &mut PlayoutPump<S>) -> Result<DeviceConfig, AudioError>
-    where
-        S: FnMut(&mut [u8], &mut [u8]) -> PlayoutSlot,
-    {
+    fn launch(&mut self, source: Box<dyn RenderSource>) -> Result<DeviceConfig, AudioError> {
         self.running = None;
-        ring.reset();
-        let config = match self.sink.config() {
-            Ok(config) => config,
-            Err(error) => {
-                self.spare = Some(ring);
-                return Err(error);
-            }
-        };
-        if config.sample_rate != pump.device_rate() {
-            pump.set_device_rate(config.sample_rate);
+        // On failure the sink parked the source; `stop` hands it back.
+        let opened = self.sink.start(source, Arc::clone(&self.counters))?;
+        self.last_errors = self.counters.errors.load(Ordering::Relaxed);
+        if self.config.follow_default_device {
+            self.last_default = Some(opened.name.clone());
         }
-        pump.reset_reader();
-        pump.prime();
-        match self.sink.start(ring, Arc::clone(&self.counters)) {
-            Ok(opened) => {
-                if opened.sample_rate != pump.device_rate() {
-                    // The device opened at another rate than it reported: the
-                    // primed units are off-rate for a few ms, the rest is not.
-                    pump.set_device_rate(opened.sample_rate);
-                }
-                self.last_errors = self.counters.errors.load(Ordering::Relaxed);
-                if self.config.follow_default_device {
-                    self.last_default = Some(opened.name.clone());
-                }
-                self.running = Some(opened.clone());
-                Ok(opened)
-            }
-            Err(error) => {
-                // The sink parked the ring; `stop` hands it back.
-                Err(error)
-            }
-        }
+        self.running = Some(opened.clone());
+        Ok(opened)
     }
 
     fn schedule_retry(&mut self, now: f64) {
@@ -540,8 +472,7 @@ impl<K: AudioSink> SinkSupervisor<K> {
         played: usize,
         default_device: Option<&str>,
     ) -> Option<RestartReason> {
-        // Progress resets the retry spacing: the device is calling back
-        // (priming after a restart moves `played` without any device).
+        // Progress resets the retry spacing: the device is calling back.
         let render_calls = self.counters.callbacks.load(Ordering::Relaxed);
         if render_calls > self.last_render_calls && self.running.is_some() {
             self.retry_delay = self.config.initial_retry_seconds;
@@ -555,7 +486,7 @@ impl<K: AudioSink> SinkSupervisor<K> {
             return gate_open.then_some(RestartReason::DeviceError);
         }
         if self.config.follow_default_device {
-            if let Some(name) = default_device {
+            if let Some(name) = default_device.filter(|name| !audio_io::is_bridge_virtual_device(name)) {
                 if self.last_default.as_deref() != Some(name) {
                     let changed = self.last_default.is_some();
                     self.last_default = Some(name.to_owned());
@@ -571,27 +502,20 @@ impl<K: AudioSink> SinkSupervisor<K> {
         }
     }
 
-    /// Restarts the sink: stop, reset the ring, re-read the device format,
-    /// re-arm the reader, prime, start. The ring is the same one unless the
-    /// sink lost it (then the pump gets a new one).
-    pub fn restart<S>(
-        &mut self,
-        now: f64,
-        reason: RestartReason,
-        pump: &mut PlayoutPump<S>,
-    ) -> Result<DeviceConfig, AudioError>
-    where
-        S: FnMut(&mut [u8], &mut [u8]) -> PlayoutSlot,
-    {
+    /// Restarts the sink: stop, take the render source back (or rebuild it),
+    /// start again; the sink re-prepares it for the device format.
+    pub fn restart(&mut self, now: f64, reason: RestartReason) -> Result<DeviceConfig, AudioError> {
         self.restarts += 1;
         self.last_reason = Some(reason);
         self.watchdog.record_restart(now);
-        let from_sink = self.sink.stop();
-        let ring = match self.spare.take().or(from_sink) {
-            Some(ring) => ring,
-            None => pump.replace_ring(),
+        let source = match self.sink.stop() {
+            Some(source) => source,
+            None => {
+                self.rebuilt_sources += 1;
+                (self.rebuild)()
+            }
         };
-        let result = self.launch(ring, pump);
+        let result = self.launch(source);
         // One backoff step per attempt; a default-output switch that worked
         // is not a failure to space out.
         if result.is_err() || reason != RestartReason::DefaultDeviceChanged {
@@ -600,21 +524,17 @@ impl<K: AudioSink> SinkSupervisor<K> {
         result
     }
 
-    /// Stops the sink and returns the ring.
-    pub fn stop(&mut self) -> Option<SpscConsumer> {
+    /// Stops the sink and returns the render source.
+    pub fn stop(&mut self) -> Option<Box<dyn RenderSource>> {
         self.running = None;
-        let from_sink = self.sink.stop();
-        self.spare.take().or(from_sink)
+        self.sink.stop()
     }
 }
 
 /// Settings of [`ReceiverPlayout`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayoutOptions {
-    pub pump: PumpConfig,
     pub supervisor: SupervisorConfig,
-    /// How often the pump thread wakes to top the ring up.
-    pub pump_interval: Duration,
     /// How often the supervisor runs (Swift: 250 ms).
     pub supervise_interval: Duration,
     /// How often the default output name is polled (when followed).
@@ -624,9 +544,7 @@ pub struct PlayoutOptions {
 impl Default for PlayoutOptions {
     fn default() -> Self {
         Self {
-            pump: PumpConfig::default(),
             supervisor: SupervisorConfig::default(),
-            pump_interval: Duration::from_millis(2),
             supervise_interval: Duration::from_millis(250),
             default_device_poll: Duration::from_secs(1),
         }
@@ -636,6 +554,9 @@ impl Default for PlayoutOptions {
 /// Returns the current default output name (e.g.
 /// `audio_io::default_output_device_name`).
 pub type DefaultDeviceProbe = Box<dyn Fn() -> Option<String> + Send>;
+
+/// Makes the reader's Opus decoder (e.g. `OpusPlayoutDecoder::boxed`).
+pub type DecoderFactory = Box<dyn Fn() -> Option<Box<dyn PlayoutDecoder>> + Send>;
 
 /// Sink state for status lines.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -648,38 +569,38 @@ pub struct PlayoutStatus {
     pub last_error: Option<String>,
 }
 
-/// The playout thread: a [`PlayoutPump`] stepped every ~2 ms and a
-/// [`SinkSupervisor`] every 250 ms, on one thread that also owns the sink
-/// (created there, so the sink type need not be `Send`). A second small
-/// thread polls the default output name so that a slow device query never
-/// delays the pump.
+/// End-to-end playout latency in the terms of the iOS receiver
+/// (`ReceiverModel.refreshStats`): `buffer` is the jitter-buffer depth plus
+/// the partially played frame, `output` what the device adds (on iOS
+/// `outputLatency + ioBufferDuration`; here the backend's
+/// callback-to-playback time, or the device buffer when it reports none),
+/// plus `carry`, the resampler surplus iOS does not have.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PlayoutLatency {
+    pub buffer_ms: f64,
+    pub io_buffer_ms: f64,
+    pub output_ms: f64,
+    pub carry_ms: f64,
+}
+
+impl PlayoutLatency {
+    pub fn total_ms(&self) -> f64 {
+        self.buffer_ms + self.output_ms + self.carry_ms
+    }
+}
+
+/// The playout thread: owns the sink (created there, so the sink type need
+/// not be `Send`) and runs the [`SinkSupervisor`] every 250 ms; the device
+/// callback renders on its own. A second small thread polls the default
+/// output name so that a slow device query never delays the supervisor.
 pub struct ReceiverPlayout {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     watcher: Option<JoinHandle<()>>,
-    pump: Arc<PumpShared>,
+    playout: Arc<PlayoutShared>,
     reader: Arc<PlayoutReaderShared>,
     counters: Arc<StreamCounters>,
     status: Arc<Mutex<PlayoutStatus>>,
-}
-
-/// Largest wake gap over the current and the previous 5 s window.
-struct WakeGaps {
-    window_start: Instant,
-    current: Duration,
-    previous: Duration,
-}
-
-impl WakeGaps {
-    fn record(&mut self, now: Instant, gap: Duration) -> Duration {
-        if now.duration_since(self.window_start) >= Duration::from_secs(5) {
-            self.previous = self.current;
-            self.current = Duration::ZERO;
-            self.window_start = now;
-        }
-        self.current = self.current.max(gap);
-        self.current.max(self.previous)
-    }
 }
 
 impl ReceiverPlayout {
@@ -689,7 +610,7 @@ impl ReceiverPlayout {
     /// the sink has started, or its start error.
     pub fn start<K, F>(
         jitter_buffer: Arc<JitterBuffer>,
-        decoder: Option<Box<dyn PlayoutDecoder>>,
+        make_decoder: DecoderFactory,
         make_sink: F,
         default_device: Option<DefaultDeviceProbe>,
         clock: Arc<dyn Clock>,
@@ -702,6 +623,8 @@ impl ReceiverPlayout {
         let stop = Arc::new(AtomicBool::new(false));
         let counters = Arc::new(StreamCounters::default());
         let status = Arc::new(Mutex::new(PlayoutStatus::default()));
+        let playout = Arc::new(PlayoutShared::default());
+        let reader = Arc::new(PlayoutReaderShared::default());
         let default_name: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let mut supervisor_config = options.supervisor;
         supervisor_config.follow_default_device = default_device.is_some();
@@ -733,26 +656,41 @@ impl ReceiverPlayout {
             None => None,
         };
 
-        type Started = Result<(Arc<PumpShared>, Arc<PlayoutReaderShared>), AudioError>;
-        let (started_tx, started_rx) = mpsc::channel::<Started>();
+        let (started_tx, started_rx) = mpsc::channel::<Result<(), AudioError>>();
         let thread = {
-            let (stop, counters, status, default_name) =
-                (Arc::clone(&stop), Arc::clone(&counters), Arc::clone(&status), Arc::clone(&default_name));
+            let (stop, counters, status, default_name, playout, reader) = (
+                Arc::clone(&stop),
+                Arc::clone(&counters),
+                Arc::clone(&status),
+                Arc::clone(&default_name),
+                Arc::clone(&playout),
+                Arc::clone(&reader),
+            );
             std::thread::Builder::new()
                 .name("playout".into())
                 .spawn(move || {
                     let sink = make_sink();
-                    let (producer, consumer) = spsc_ring(options.pump.ring_capacity_samples);
-                    let rate = sink.config().map(|c| c.sample_rate).unwrap_or(AudioFormat::SAMPLE_RATE as u32);
-                    let buffer = Arc::clone(&jitter_buffer);
-                    let source = move |payload: &mut [u8], skipped: &mut [u8]| buffer.pop_into(payload, skipped);
-                    let mut pump =
-                        PlayoutPump::new(source, decoder, producer, Arc::clone(&counters), rate, options.pump);
-                    let mut supervisor = SinkSupervisor::new(sink, counters, supervisor_config);
-                    match supervisor.start(clock.now(), consumer, &mut pump) {
+                    // The first lock of a std Mutex may allocate (macOS);
+                    // take the jitter buffer's here, not in the callback.
+                    let _ = jitter_buffer.stats();
+                    let make_source = {
+                        let buffer = Arc::clone(&jitter_buffer);
+                        move || -> Box<dyn RenderSource> {
+                            let source = jitter_source(Arc::clone(&buffer), Arc::clone(&playout));
+                            Box::new(PlayoutRenderer::new(
+                                source,
+                                make_decoder(),
+                                Arc::clone(&playout),
+                                Arc::clone(&reader),
+                            ))
+                        }
+                    };
+                    let first = make_source();
+                    let mut supervisor = SinkSupervisor::new(sink, counters, supervisor_config, Box::new(make_source));
+                    match supervisor.start(clock.now(), first) {
                         Ok(device) => {
                             status.lock().unwrap_or_else(|e| e.into_inner()).device = Some(device);
-                            let _ = started_tx.send(Ok((pump.shared(), pump.reader_shared())));
+                            let _ = started_tx.send(Ok(()));
                         }
                         Err(error) => {
                             supervisor.stop();
@@ -760,47 +698,35 @@ impl ReceiverPlayout {
                             return;
                         }
                     }
+                    let tick = Duration::from_millis(50).min(options.supervise_interval);
                     let mut next_supervise = Instant::now() + options.supervise_interval;
-                    let mut last_wake = Instant::now();
-                    let mut gaps =
-                        WakeGaps { window_start: last_wake, current: Duration::ZERO, previous: Duration::ZERO };
                     while !stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(tick);
                         let woke = Instant::now();
-                        let slack = gaps.record(woke, woke.duration_since(last_wake));
-                        last_wake = woke;
-                        let slack_frames = (slack.as_secs_f64() * f64::from(pump.device_rate())).ceil() as usize;
-                        pump.set_wake_slack_frames(slack_frames);
-                        let mut units = 0;
-                        while units < MAX_UNITS_PER_WAKE && pump.step() {
-                            units += 1;
+                        if woke < next_supervise {
+                            continue;
                         }
-                        if woke >= next_supervise {
-                            next_supervise = woke + options.supervise_interval;
-                            let stats = jitter_buffer.stats();
-                            let default = default_name.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                            let now = clock.now();
-                            if let Some(reason) =
-                                supervisor.evaluate(now, stats.received, stats.played, default.as_deref())
-                            {
-                                let result = supervisor.restart(now, reason, &mut pump);
-                                let mut status = status.lock().unwrap_or_else(|e| e.into_inner());
-                                status.restarts = supervisor.restarts();
-                                status.last_restart = Some(reason);
-                                match result {
-                                    Ok(device) => {
-                                        status.device = Some(device);
-                                        status.last_error = None;
-                                    }
-                                    Err(error) => {
-                                        status.device = None;
-                                        status.last_error = Some(error.to_string());
-                                    }
+                        next_supervise = woke + options.supervise_interval;
+                        let stats = jitter_buffer.stats();
+                        let default = default_name.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        let now = clock.now();
+                        if let Some(reason) = supervisor.evaluate(now, stats.received, stats.played, default.as_deref())
+                        {
+                            let result = supervisor.restart(now, reason);
+                            let mut status = status.lock().unwrap_or_else(|e| e.into_inner());
+                            status.restarts = supervisor.restarts();
+                            status.last_restart = Some(reason);
+                            match result {
+                                Ok(device) => {
+                                    status.device = Some(device);
+                                    status.last_error = None;
                                 }
-                                // A restart blocks for a while; not a wake gap.
-                                last_wake = Instant::now();
+                                Err(error) => {
+                                    status.device = None;
+                                    status.last_error = Some(error.to_string());
+                                }
                             }
                         }
-                        std::thread::sleep(options.pump_interval);
                     }
                     supervisor.stop();
                 })
@@ -815,7 +741,7 @@ impl ReceiverPlayout {
             }
         };
         match started_rx.recv() {
-            Ok(Ok((pump, reader))) => Ok(Self { stop, thread: Some(thread), watcher, pump, reader, counters, status }),
+            Ok(Ok(())) => Ok(Self { stop, thread: Some(thread), watcher, playout, reader, counters, status }),
             Ok(Err(error)) => {
                 joined(&stop, thread, watcher);
                 Err(error)
@@ -827,9 +753,9 @@ impl ReceiverPlayout {
         }
     }
 
-    /// Ring fill, target, device rate and callback size.
-    pub fn pump(&self) -> &Arc<PumpShared> {
-        &self.pump
+    /// Device rate, gain, resampler carry and jitter-buffer pop timing.
+    pub fn playout(&self) -> &Arc<PlayoutShared> {
+        &self.playout
     }
 
     /// Concealment counters and the stream being played.
@@ -837,8 +763,8 @@ impl ReceiverPlayout {
         &self.reader
     }
 
-    /// The sink's callback counters (underruns, errors, xruns), cumulative
-    /// across restarts.
+    /// The sink's callback counters (underruns, errors, xruns, timing),
+    /// cumulative across restarts.
     pub fn counters(&self) -> &Arc<StreamCounters> {
         &self.counters
     }
@@ -849,35 +775,59 @@ impl ReceiverPlayout {
 
     /// Local playback gain (0…1).
     pub fn set_gain(&self, gain: f32) {
-        self.pump.set_gain(gain);
+        self.playout.set_gain(gain);
     }
 
-    /// Adds the playout fields to a stats line (`extra`). Keys follow the
-    /// Swift `StatsLine` where iOS has the same field (`engineRunning`,
-    /// `engineRestarts`, `sessionSampleRate`, `ioBufferMs`, the concealment
-    /// counters, `codec`); the ring and device-callback fields are
-    /// desktop-only (`ringMs`, `ringTargetMs`, `outputDevice`,
-    /// `deviceUnderrunFrames`, `deviceErrors`, `deviceXruns`).
+    /// The latency terms for a jitter-buffer depth of `depth_frames`.
+    pub fn latency(&self, depth_frames: usize) -> PlayoutLatency {
+        let rate = f64::from(self.playout.device_rate().max(1));
+        let frame_ms = AudioFormat::FRAME_DURATION_MS as f64;
+        let io_buffer_ms = self.counters.last_callback_frames.load(Ordering::Relaxed) as f64 * 1000.0 / rate;
+        PlayoutLatency {
+            buffer_ms: (depth_frames as f64 + self.reader.partially_played_frames()) * frame_ms,
+            io_buffer_ms,
+            output_ms: self.counters.output_latency().map_or(io_buffer_ms, |d| d.as_secs_f64() * 1000.0),
+            carry_ms: self.playout.carry_frames() as f64 * 1000.0 / rate,
+        }
+    }
+
+    /// Adds the playout fields to a stats line (`extra`) and starts new
+    /// timing windows. Keys follow the Swift `StatsLine` where iOS has the
+    /// same field (`engineRunning`, `engineRestarts`, `sessionSampleRate`,
+    /// `ioBufferMs`, `outputMs`, the concealment counters, `codec`); the
+    /// rest are desktop-only: `bufferMs` / `totalLatencyMs` (the iOS UI's
+    /// buffer and total readouts), `carryMs`, `outputDevice`,
+    /// `deviceUnderrunFrames`, `deviceErrors`, `deviceXruns`, and the
+    /// per-line maxima `maxRenderMs` (callback duration), `maxCallbackGapMs`
+    /// (between callback starts) and `maxPopUs` (jitter-buffer lock + copy).
     pub fn add_stats(&self, line: &mut StatsLine) {
+        let latency = self.latency(line.depth_frames);
+        let timing = self.counters.take_timing();
+        let max_pop = self.playout.take_max_pop();
         let extra: &mut BTreeMap<String, Value> = &mut line.extra;
         let mut put = |key: &str, value: Value| {
             extra.insert(key.to_owned(), value);
         };
         let tenths = |ms: f64| Value::from((ms * 10.0).round() / 10.0);
+        let hundredths = |ms: f64| Value::from((ms * 100.0).round() / 100.0);
         let device = self.counters.snapshot();
         let concealment = self.reader.stats();
         let status = self.status();
-        let rate = f64::from(self.pump.device_rate().max(1));
         put("engineRunning", Value::from(status.device.is_some()));
         put("engineRestarts", Value::from(status.restarts));
         put("outputDevice", Value::from(status.device.as_ref().map_or("", |d| d.name.as_str())));
-        put("sessionSampleRate", Value::from(rate));
-        put("ioBufferMs", tenths(self.pump.callback_frames() as f64 * 1000.0 / rate));
-        put("ringMs", tenths(self.pump.ring_fill_ms()));
-        put("ringTargetMs", tenths(self.pump.target_ms()));
+        put("sessionSampleRate", Value::from(f64::from(self.playout.device_rate())));
+        put("ioBufferMs", tenths(latency.io_buffer_ms));
+        put("outputMs", tenths(latency.output_ms));
+        put("bufferMs", tenths(latency.buffer_ms));
+        put("carryMs", hundredths(latency.carry_ms));
+        put("totalLatencyMs", tenths(latency.total_ms()));
         put("deviceUnderrunFrames", Value::from(device.underrun_frames));
         put("deviceErrors", Value::from(device.errors));
         put("deviceXruns", Value::from(device.xruns));
+        put("maxRenderMs", hundredths(timing.max_render.as_secs_f64() * 1000.0));
+        put("maxCallbackGapMs", hundredths(timing.max_gap.as_secs_f64() * 1000.0));
+        put("maxPopUs", Value::from((max_pop.as_secs_f64() * 1e6).round()));
         put("concealedFrames", Value::from(concealment.concealed_frames));
         put("concealments", Value::from(concealment.concealments));
         put("fadeOuts", Value::from(concealment.fade_outs));
@@ -892,6 +842,7 @@ impl ReceiverPlayout {
             };
             put("codec", Value::from(codec));
             put("codecFrameMs", Value::from(stream.frame_slots * AudioFormat::FRAME_DURATION_MS));
+            put("payloadBytes", Value::from(stream.payload_bytes));
         }
     }
 

@@ -3,13 +3,16 @@
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 
 use crate::render::{render_stereo, SCRATCH_FRAMES};
-use crate::{AudioError, AudioSink, AudioSource, DeviceConfig, SpscConsumer, SpscProducer, StreamCounters};
+use crate::{
+    is_bridge_virtual_device, AudioError, AudioSink, AudioSource, DeviceConfig, RenderSource, SpscProducer,
+    StreamCounters,
+};
 
 fn backend(e: cpal::Error) -> AudioError {
     match e.kind() {
@@ -37,16 +40,107 @@ pub fn default_output_device_name() -> Option<String> {
     cpal::default_host().default_output_device().as_ref().and_then(device_name)
 }
 
-fn find_output(name: Option<&str>) -> Result<cpal::Device, AudioError> {
+/// The output a default-following sink opens while the system default is a
+/// bridge virtual device and it has no previous output to keep.
+pub fn fallback_output_device_name() -> Option<String> {
+    let outputs: Vec<cpal::Device> = cpal::default_host().output_devices().ok()?.collect();
+    fallback_output(&outputs).as_ref().and_then(device_name)
+}
+
+/// Which output a [`CpalSink`] opens.
+enum Target {
+    /// The system default output, unless it is a bridge virtual device.
+    Default,
+    /// The output with this name.
+    Named(String),
+}
+
+/// The output device to open, always as a device pinned by its id: cpal's
+/// own default-output stream (`host.default_output_device()`) follows the
+/// system default by itself, which would reroute the stream into
+/// "iPhone (Mac Audio Bridge)" the moment the Mac starts streaming, and at
+/// a sample rate the source was not prepared for. Default changes are
+/// followed by the engine's supervisor instead (a restart).
+///
+/// When the default is a bridge virtual device ([`is_bridge_virtual_device`]),
+/// the sink keeps playing to `previous` (the output it last opened) if it is
+/// still there, else to the most likely real speakers among the other
+/// outputs ([`fallback_rank`]).
+fn find_output(target: &Target, previous: Option<&str>) -> Result<cpal::Device, AudioError> {
     let host = cpal::default_host();
-    match name {
-        None => host.default_output_device().ok_or(AudioError::NoDevice),
-        Some(wanted) => host
-            .output_devices()
-            .map_err(backend)?
-            .find(|d| device_name(d).as_deref() == Some(wanted))
-            .ok_or(AudioError::NoDevice),
+    let outputs: Vec<cpal::Device> = host.output_devices().map_err(backend)?.collect();
+    let named = |wanted: &str| outputs.iter().find(|d| device_name(d).as_deref() == Some(wanted)).cloned();
+    match target {
+        Target::Named(wanted) => {
+            let device = named(wanted).ok_or(AudioError::NoDevice)?;
+            if is_bridge_device(&device) {
+                return Err(AudioError::Unsupported(format!(
+                    "\"{wanted}\" is Mac Audio Bridge's own virtual device: audio played there goes back \
+                     into the bridge (a loop with no sound)"
+                )));
+            }
+            Ok(device)
+        }
+        Target::Default => {
+            let default = host.default_output_device().ok_or(AudioError::NoDevice)?;
+            let default_name = device_name(&default).unwrap_or_default();
+            if !is_bridge_device(&default) {
+                // The enumerated twin of the default is pinned to its id;
+                // the default handle itself (a self-rerouting stream) only
+                // if the enumeration somehow lacks it.
+                let pinned = outputs.iter().find(|d| **d == default).cloned().or_else(|| named(&default_name));
+                return Ok(pinned.unwrap_or(default));
+            }
+            previous
+                .filter(|name| !is_bridge_virtual_device(name))
+                .and_then(named)
+                .filter(|d| !is_bridge_device(d))
+                .or_else(|| fallback_output(&outputs))
+                .ok_or_else(|| {
+                    AudioError::Unsupported(format!(
+                        "the default output is \"{default_name}\" (Mac Audio Bridge's virtual device) and there \
+                         is no other output to play to"
+                    ))
+                })
+        }
     }
+}
+
+/// The backend's persistent device id (the CoreAudio UID on macOS, e.g.
+/// "BuiltInSpeakerDevice").
+fn device_uid(device: &cpal::Device) -> Option<String> {
+    device.id().ok().map(|id| id.id().to_owned())
+}
+
+/// UID prefix of the Mac Audio Bridge driver's devices (`Driver.cpp`,
+/// `MicDevices.hpp`: `.Device`, `.Mic`, `.MicFeed`).
+const BRIDGE_UID_PREFIX: &str = "dev.jash90.MacAudioBridge.";
+
+/// Whether `device` belongs to the Mac Audio Bridge driver, by name or UID.
+fn is_bridge_device(device: &cpal::Device) -> bool {
+    device_name(device).is_some_and(|n| is_bridge_virtual_device(&n))
+        || device_uid(device).is_some_and(|uid| uid.starts_with(BRIDGE_UID_PREFIX))
+}
+
+/// Preference among fallback outputs (cpal reports no interface type on
+/// macOS, so this goes by CoreAudio UID): built-in speakers or headphones
+/// first, then USB and Bluetooth (UID a MAC address), then anything else
+/// (displays, virtual and aggregate devices).
+fn fallback_rank(device: &cpal::Device) -> u8 {
+    let uid = device_uid(device).unwrap_or_default();
+    let bluetooth = uid.len() >= 17 && uid.as_bytes()[2] == b'-' && uid.as_bytes()[5] == b'-';
+    if uid.starts_with("BuiltIn") {
+        0
+    } else if uid.starts_with("AppleUSBAudioEngine") || bluetooth {
+        1
+    } else {
+        2
+    }
+}
+
+/// The output to play to while the default is a bridge device.
+fn fallback_output(outputs: &[cpal::Device]) -> Option<cpal::Device> {
+    outputs.iter().filter(|d| !is_bridge_device(d)).min_by_key(|d| fallback_rank(d)).cloned()
 }
 
 /// Error callback: fatal errors go to `errors`, xruns to `xruns`. A
@@ -64,40 +158,68 @@ fn make_error_callback(counters: Arc<StreamCounters>) -> impl FnMut(cpal::Error)
     }
 }
 
-/// Owns the ring inside the realtime callback and hands it back when cpal
+/// Owns the source inside the realtime callback and hands it back when cpal
 /// drops the callback (on stream teardown, not on the realtime thread).
-struct RingSlot {
-    ring: Option<SpscConsumer>,
-    give_back: mpsc::Sender<SpscConsumer>,
+struct SourceSlot {
+    source: Option<Box<dyn RenderSource>>,
+    give_back: mpsc::Sender<Box<dyn RenderSource>>,
 }
 
-impl Drop for RingSlot {
+impl Drop for SourceSlot {
     fn drop(&mut self) {
-        if let Some(ring) = self.ring.take() {
-            let _ = self.give_back.send(ring);
+        if let Some(source) = self.source.take() {
+            let _ = self.give_back.send(source);
         }
     }
 }
 
-/// Output device through cpal. Opens the default output device, or the
-/// device whose name equals the given one.
+/// Device buffer the sink asks for by default: 5 ms, what the iOS receiver
+/// asks of `AVAudioSession` (`setPreferredIOBufferDuration(0.005)`).
+pub const PREFERRED_BUFFER: Duration = Duration::from_millis(5);
+
+/// Output device through cpal. Opens the default output device (never a
+/// bridge virtual device, see [`find_output`]), or the device whose name
+/// equals the given one, with a device buffer near [`PREFERRED_BUFFER`].
 pub struct CpalSink {
-    device_name: Option<String>,
+    target: Target,
+    preferred_buffer: Option<Duration>,
     stream: Option<cpal::Stream>,
-    ring_back: Option<mpsc::Receiver<SpscConsumer>>,
-    /// Ring kept when `start` failed before a stream owned it.
-    parked: Option<SpscConsumer>,
+    source_back: Option<mpsc::Receiver<Box<dyn RenderSource>>>,
+    /// Source kept when `start` failed before a stream owned it.
+    parked: Option<Box<dyn RenderSource>>,
+    /// Name of the output last opened (the fallback while the default is a
+    /// bridge virtual device).
+    last_opened: Option<String>,
 }
 
 impl CpalSink {
+    fn with_target(target: Target) -> Self {
+        Self {
+            target,
+            preferred_buffer: Some(PREFERRED_BUFFER),
+            stream: None,
+            source_back: None,
+            parked: None,
+            last_opened: None,
+        }
+    }
+
     /// Sink for the default output device (resolved at `config`/`start`).
     pub fn default_output() -> Self {
-        Self { device_name: None, stream: None, ring_back: None, parked: None }
+        Self::with_target(Target::Default)
     }
 
     /// Sink for the output device named `name` (see [`output_device_names`]).
     pub fn named(name: impl Into<String>) -> Self {
-        Self { device_name: Some(name.into()), stream: None, ring_back: None, parked: None }
+        Self::with_target(Target::Named(name.into()))
+    }
+
+    /// The device buffer to ask for (`None`: the backend's default). The
+    /// request is clamped to the device's range; a device that refuses it
+    /// is opened with its default buffer.
+    pub fn with_preferred_buffer(mut self, buffer: Option<Duration>) -> Self {
+        self.preferred_buffer = buffer;
+        self
     }
 
     /// Whether a stream is open.
@@ -105,37 +227,88 @@ impl CpalSink {
         self.stream.is_some()
     }
 
+    fn resolve(&self) -> Result<(cpal::Device, cpal::SupportedStreamConfig), AudioError> {
+        let device = find_output(&self.target, self.last_opened.as_deref())?;
+        let supported = device.default_output_config().map_err(backend)?;
+        Ok((device, supported))
+    }
+
+    /// The fixed buffer (frames) to request for `supported`, if any.
+    fn fixed_buffer(&self, supported: &cpal::SupportedStreamConfig) -> Option<u32> {
+        let wanted = self.preferred_buffer?;
+        let frames = (wanted.as_secs_f64() * f64::from(supported.sample_rate())).ceil() as u32;
+        match *supported.buffer_size() {
+            cpal::SupportedBufferSize::Range { min, max } if min <= max => Some(frames.clamp(min, max)),
+            _ => None,
+        }
+    }
+
     fn build<T>(
         device: &cpal::Device,
         config: cpal::StreamConfig,
-        ring: SpscConsumer,
+        source: Box<dyn RenderSource>,
         counters: Arc<StreamCounters>,
-        give_back: mpsc::Sender<SpscConsumer>,
+        give_back: mpsc::Sender<Box<dyn RenderSource>>,
     ) -> Result<cpal::Stream, cpal::Error>
     where
         T: SizedSample + FromSample<f32>,
     {
         let channels = config.channels as usize;
-        let mut slot = RingSlot { ring: Some(ring), give_back };
+        let mut slot = SourceSlot { source: Some(source), give_back };
         let mut scratch = vec![0.0f32; SCRATCH_FRAMES * 2];
         let cb_counters = counters.clone();
+        let mut previous_start: Option<Instant> = None;
         device.build_output_stream::<T, _, _>(
             config,
-            move |out: &mut [T], _info: &cpal::OutputCallbackInfo| {
-                if let Some(ring) = slot.ring.as_mut() {
-                    render_stereo(out, channels, ring, &mut scratch, &cb_counters, T::from_sample_);
+            move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
+                // `Instant::now` reads the monotonic clock without a syscall
+                // on macOS, Linux (vDSO) and Windows (QPC).
+                let started = Instant::now();
+                if let Some(source) = slot.source.as_mut() {
+                    render_stereo(out, channels, source.as_mut(), &mut scratch, &cb_counters, T::from_sample_);
                 }
+                let timestamp = info.timestamp();
+                if let Some(latency) = timestamp.playback.checked_duration_since(timestamp.callback) {
+                    cb_counters.output_latency_ns.store(latency.as_nanos() as u64, Ordering::Relaxed);
+                }
+                let gap = previous_start.map(|previous| started.duration_since(previous));
+                previous_start = Some(started);
+                cb_counters.record_timing(started.elapsed(), gap);
             },
             make_error_callback(counters),
             None,
         )
     }
+
+    fn build_any(
+        device: &cpal::Device,
+        format: SampleFormat,
+        config: cpal::StreamConfig,
+        source: Box<dyn RenderSource>,
+        counters: Arc<StreamCounters>,
+        give_back: mpsc::Sender<Box<dyn RenderSource>>,
+    ) -> Result<cpal::Stream, AudioError> {
+        let built = match format {
+            SampleFormat::F32 => Self::build::<f32>(device, config, source, counters, give_back),
+            SampleFormat::F64 => Self::build::<f64>(device, config, source, counters, give_back),
+            SampleFormat::I16 => Self::build::<i16>(device, config, source, counters, give_back),
+            SampleFormat::I32 => Self::build::<i32>(device, config, source, counters, give_back),
+            SampleFormat::U16 => Self::build::<u16>(device, config, source, counters, give_back),
+            SampleFormat::I8 => Self::build::<i8>(device, config, source, counters, give_back),
+            SampleFormat::U8 => Self::build::<u8>(device, config, source, counters, give_back),
+            other => {
+                // Hand the source back through the channel like a failed build.
+                drop(SourceSlot { source: Some(source), give_back });
+                return Err(AudioError::Unsupported(format!("sample format {other:?}")));
+            }
+        };
+        built.map_err(backend)
+    }
 }
 
 impl AudioSink for CpalSink {
     fn config(&self) -> Result<DeviceConfig, AudioError> {
-        let device = find_output(self.device_name.as_deref())?;
-        let supported = device.default_output_config().map_err(backend)?;
+        let (device, supported) = self.resolve()?;
         Ok(DeviceConfig {
             name: device_name(&device).unwrap_or_default(),
             sample_rate: supported.sample_rate(),
@@ -143,57 +316,62 @@ impl AudioSink for CpalSink {
         })
     }
 
-    fn start(&mut self, ring: SpscConsumer, counters: Arc<StreamCounters>) -> Result<DeviceConfig, AudioError> {
+    fn start(
+        &mut self,
+        mut source: Box<dyn RenderSource>,
+        counters: Arc<StreamCounters>,
+    ) -> Result<DeviceConfig, AudioError> {
         if self.stream.is_some() {
+            self.parked = Some(source);
             return Err(AudioError::Backend("sink already started".into()));
         }
-        // Every early failure parks the ring so `stop` can hand it back.
-        let opened = find_output(self.device_name.as_deref())
-            .and_then(|d| d.default_output_config().map_err(backend).map(|c| (d, c)));
-        let (device, supported) = match opened {
+        // Every early failure parks the source so `stop` can hand it back.
+        let (device, supported) = match self.resolve() {
             Ok(v) => v,
             Err(e) => {
-                self.parked = Some(ring);
+                self.parked = Some(source);
                 return Err(e);
             }
         };
         let format = supported.sample_format();
-        let config = supported.config();
+        let mut config = supported.config();
         let info = DeviceConfig {
             name: device_name(&device).unwrap_or_default(),
             sample_rate: config.sample_rate,
             channels: config.channels,
         };
+        source.prepare(&info);
         let (tx, rx) = mpsc::channel();
-        let built = match format {
-            SampleFormat::F32 => Self::build::<f32>(&device, config, ring, counters, tx),
-            SampleFormat::F64 => Self::build::<f64>(&device, config, ring, counters, tx),
-            SampleFormat::I16 => Self::build::<i16>(&device, config, ring, counters, tx),
-            SampleFormat::I32 => Self::build::<i32>(&device, config, ring, counters, tx),
-            SampleFormat::U16 => Self::build::<u16>(&device, config, ring, counters, tx),
-            SampleFormat::I8 => Self::build::<i8>(&device, config, ring, counters, tx),
-            SampleFormat::U8 => Self::build::<u8>(&device, config, ring, counters, tx),
-            other => {
-                self.parked = Some(ring);
-                return Err(AudioError::Unsupported(format!("sample format {other:?}")));
+        let fixed = self.fixed_buffer(&supported);
+        if let Some(frames) = fixed {
+            config.buffer_size = cpal::BufferSize::Fixed(frames);
+        }
+        let mut built = Self::build_any(&device, format, config, source, Arc::clone(&counters), tx.clone());
+        if built.is_err() && fixed.is_some() {
+            // The device refused the buffer size: cpal dropped the callback,
+            // which sent the source back. Retry with the device default.
+            if let Ok(source) = rx.recv_timeout(Duration::from_millis(500)) {
+                config.buffer_size = cpal::BufferSize::Default;
+                built = Self::build_any(&device, format, config, source, Arc::clone(&counters), tx.clone());
             }
-        };
-        // On a build error cpal drops the callback, which returns the ring
+        }
+        // On a build error cpal drops the callback, which returns the source
         // through `rx`; keep it so `stop` can still hand it back.
-        self.ring_back = Some(rx);
-        let stream = built.map_err(backend)?;
+        self.source_back = Some(rx);
+        let stream = built?;
         stream.play().map_err(backend)?;
         self.stream = Some(stream);
+        self.last_opened = Some(info.name.clone());
         Ok(info)
     }
 
-    fn stop(&mut self) -> Option<SpscConsumer> {
+    fn stop(&mut self) -> Option<Box<dyn RenderSource>> {
         drop(self.stream.take());
-        if let Some(ring) = self.parked.take() {
-            return Some(ring);
+        if let Some(source) = self.parked.take() {
+            return Some(source);
         }
-        let rx = self.ring_back.take()?;
-        // Dropping the stream drops the callback, which sends the ring back.
+        let rx = self.source_back.take()?;
+        // Dropping the stream drops the callback, which sends the source back.
         rx.recv_timeout(Duration::from_secs(2)).ok()
     }
 }

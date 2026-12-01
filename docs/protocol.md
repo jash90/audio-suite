@@ -279,6 +279,43 @@ Each trace also checks every `JitterBufferConfig` field of the preset
 `JitterLatencyMode` presets `low` / `balanced` / `safe` change the target
 bounds and slack.
 
+### 7.1 Desktop receiver playout (M2)
+
+The desktop receiver (`suite receive`) plays the jitter buffer the way the iOS
+receiver does (`AudioOutput.swift`: `PCMFrameReader` read in the render block
+of an `AVAudioSourceNode`):
+
+- The output device's callback pulls `PcmFrameReader` directly
+  (`bridge-engine::pipeline::PlayoutRenderer`), so the buffer is popped at
+  the device clock, one 5 ms slot per 5 ms of audio played, in bursts of one
+  device buffer. There is no intermediate ring and no pump thread.
+- Opus decoding and packet-loss concealment run in the callback, after
+  `pop_into` has released the playout-state lock. The callback never takes
+  the estimator lock.
+- A device that does not run at 48 kHz gets the linear resampler in the
+  callback. It reads exactly the 48 kHz frames one buffer needs and carries
+  at most `ceil(rate / 48 kHz)` frames to the next callback (upsampling
+  only).
+- The device buffer is requested at 5 ms (`setPreferredIOBufferDuration(0.005)`
+  on iOS), clamped to the device's range.
+- End-to-end latency is reported with the iOS formula
+  (`ReceiverModel.refreshStats`): buffer = (depth + partially played frame) ×
+  5 ms, output = what the device adds after the callback (macOS: device buffer +
+  device latency + safety offset from the callback timestamps; iOS:
+  `outputLatency + ioBufferDuration`), total = buffer + output. The JSONL
+  stats line carries them as `bufferMs`, `outputMs`, `ioBufferMs`, `carryMs`
+  and `totalLatencyMs`.
+- A late or stalled callback leaves extra audio in the jitter buffer, and the
+  latency trim (20 ms slack over 0.5 s) removes it. Nothing on the playout
+  side ratchets latency up.
+- The receiver never plays to Mac Audio Bridge's own virtual devices (names
+  containing "Mac Audio Bridge", UIDs `dev.jash90.MacAudioBridge.*`). The
+  Mac streams only while "iPhone (Mac Audio Bridge)" is its default output,
+  so a receiver on the same Mac would loop the stream into the bridge.
+  `--device` naming one is refused. While the default is one, the receiver
+  keeps its current output (or picks built-in, then USB/Bluetooth outputs),
+  and it follows the default again once it is a real device.
+
 ## 8. Compatibility guarantees and their limits
 
 | Area | Check | Exactness |

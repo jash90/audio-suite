@@ -59,6 +59,23 @@ impl LinearResampler {
         (input_count as f64 / self.step).ceil() as usize + 2
     }
 
+    /// Fewest input samples after which `process` yields at least `outputs`
+    /// samples (0 for 0). Lets a pull-driven caller read exactly what one
+    /// output block needs; it may yield one more sample when upsampling
+    /// (`step < 1`), so size the output with `max_output` and keep any
+    /// surplus.
+    pub fn input_needed(&self, outputs: usize) -> usize {
+        if outputs == 0 {
+            return 0;
+        }
+        if self.is_passthrough() {
+            return outputs;
+        }
+        // Output j (0-based) reads input index floor(position + j × step),
+        // which must exist: the last one needs index < input count.
+        (self.position + (outputs - 1) as f64 * self.step).floor() as usize + 1
+    }
+
     pub fn reset(&mut self, input_rate: Option<f64>) {
         if let Some(rate) = input_rate {
             self.input_rate = rate;

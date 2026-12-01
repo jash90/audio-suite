@@ -20,20 +20,36 @@ Core crates must be:
 - **Deterministic:** no clock reads (time is passed in as `arrival_time: f64`
   or an injected clock), no randomness, no I/O.
 - **Realtime-safe on the audio path:** no allocation, no locks held across a
-  callback, and no syscalls in `pop_into` or `SpscConsumer::read`. The
-  jitter buffer keeps Swift's two short mutexes (playout state and
-  estimator), which matches today's behaviour. [Certain]
+  callback, and no syscalls in `pop_into`, `PcmFrameReader::read`,
+  `LinearResampler::process` or `SpscConsumer::read`. The jitter buffer
+  keeps Swift's two short mutexes (playout state and estimator), which
+  matches today's behaviour; the render callback only ever takes the
+  playout-state one, inside `pop_into`, never across the Opus decode.
+  [Certain]
 - **Golden-tested against Swift** wherever Swift has the same logic
   (`scripts/compat-check.sh`).
 
-The realtime boundary sits between the network thread and the audio callback:
+The realtime boundary sits between the network thread and the audio callback.
+Since the M2 closeout the receiver plays like the iOS app: the device
+callback pulls the playout reader itself, with no ring or pump thread in
+between (`bridge-engine::pipeline::PlayoutRenderer`, an
+`audio_io::RenderSource`):
 
 ```
-UDP socket thread                    audio device callback (OS thread)
-  datagram → AudioDatagram::decode     SpscConsumer::read(f32) ─► device
-  → JitterBuffer::insert                     ▲
-  playout thread: pop_into → Opus decode ────┘ SpscProducer::write(f32)
+UDP socket thread                    audio device callback (OS realtime thread)
+  datagram → AudioDatagram::decode     PlayoutRenderer::render
+  → JitterBuffer::insert ──[lock]──►     → JitterBuffer::pop_into  (short lock, slot copy)
+                                         → PcmFrameReader: Opus decode / PLC / fades
+                                         → LinearResampler (only if device ≠ 48 kHz)
+                                         → gain → render_stereo ─► device buffer
 ```
+
+What the listener waits for is therefore the jitter-buffer depth plus the
+device's own latency (buffer + device latency + safety offset), the same two
+terms as on iOS; the resampler carries at most a couple of frames when
+upsampling. `SpscConsumer` still implements `RenderSource`, and
+`AudioSource` keeps the ring for the M3 capture path (device callback →
+ring → encoder thread).
 
 ## 2. Crates
 
@@ -42,8 +58,8 @@ UDP socket thread                    audio device callback (OS thread)
 | `bridge-core` | **done** | AudioFormat, AudioPacket/AudioDatagram v6, RedundancyPacker, DelayHistogram, JitterBuffer, SPSC ring | none |
 | `bridge-opus` | **done** | vendored libopus 1.5.2 built by `cc`, handwritten FFI, safe Encoder/Decoder | C compiler for target |
 | `bridge-proto` | **done (M1)** | ControlProtocol v5 (envelopes, Swift-exact JSON, framing decoder, fuzzed), media control and NowPlaying, MicDatagram v5 + packer + frame reader, keepalive, trust rule, quality ladders and data rate, receiver selection/liveness, source arbiter, path failover, Tailscale status parser | `serde`, `serde_json`, `unicode-segmentation` |
-| `bridge-engine` | **receiver done (M2)** | sender and receiver pipelines (threads, sockets, encoder/decoder, packer, playout clock, path failover, source arbitration), all behind traits | `socket2` |
-| `audio-io` | **cpal sink done (M2)** | traits `AudioSink`, `AudioSource`, `SystemCapture`; default-device playback/capture via `cpal`; feature-gated backends: `macos-tap` (objc2 + CATapDescription), `wasapi-loopback` / `wasapi-process-loopback` (`windows` crate), `pipewire` (`pipewire-rs`), `aaudio` (through cpal/oboe) | per backend |
+| `bridge-engine` | **receiver done (M2)** | receiver: UDP ingest + keepalives, control client, playout renderer pulled in the device callback (reader → resampler → gain), sink supervisor (watchdog, device errors, default-output changes), stats JSONL; later the sender pipeline (encoder, packer, path failover, source arbitration), all behind traits | `socket2` |
+| `audio-io` | **cpal sink done (M2)** | traits `AudioSink` (pulls a `RenderSource` in the callback), `AudioSource` (fills an SPSC ring, M3), `SystemCapture`; cpal sink pinned to a device id (never cpal's self-rerouting default stream), 5 ms device buffer like iOS, never plays to Mac Audio Bridge's virtual devices; callback timing and output-latency counters; feature-gated backends: `macos-tap` (objc2 + CATapDescription), `wasapi-loopback` / `wasapi-process-loopback` (`windows` crate), `pipewire` (`pipewire-rs`), `aaudio` (through cpal/oboe) | per backend |
 | `discovery` | **mdns-sd done (M2)** | trait `Discovery`; `mdns-sd` backend (desktop, Android with multicast lock); on Apple a **foreign trait implemented in Swift** with Network.framework | `mdns-sd` |
 | `bt-control` | | BTI state machine (pure, injected clock) + backends: IOBluetooth (objc2), BlueZ (`zbus`), Windows best-effort | per backend |
 | `dsp` | | EQ, AutoEQ preset import, loudness compensation, leveler, limiter (clean-room, M7) | none |
@@ -148,7 +164,7 @@ libopus decision:
 |---|---|---|---|
 | M0 | **Core + Opus + Swift compatibility** (done) | `cargo test` green, `compat-check.sh` green | foundation, proves wire compatibility |
 | M1 | `bridge-proto` (**done**) | control envelopes, framing, mic datagram, keepalive golden-tested against Swift (extend `tools/swift-golden`) | everything that talks to the existing apps needs it |
-| M2 | Desktop **receiver** CLI (**done on macOS**; Windows/Linux not run) (`cpal` output) on macOS/Windows/Linux | plays a stream from today's Mac sender, Bonjour + control session with the Mac | first cross-platform user value, at zero risk to the existing apps |
+| M2 | Desktop **receiver** CLI (**done on macOS**: playout in the device callback like iOS, see [reports/m2-report.md](reports/m2-report.md); Windows/Linux compiled, not run) (`cpal` output) on macOS/Windows/Linux | plays a stream from today's Mac sender, Bonjour + control session with the Mac; 30 min on Wi-Fi without device gaps, latency not above iOS in the same `JitterLatencyMode` | first cross-platform user value, at zero risk to the existing apps |
 | M3 | Desktop **sender** on Windows (WASAPI loopback) and Linux (PipeWire monitor) | today's iPhone app plays Windows/Linux audio unchanged | the main new capability: MAB beyond the Mac |
 | M4 | `suite-ffi` + iOS app uses the Rust receiver behind a flag; Android receiver app | A/B listening tests equal; golden tests pass inside the app | migration with a rollback switch |
 | M5 | Tauri 2 tray app for Windows/Linux | device list, connect, quality, volume | UI only after the engine works |

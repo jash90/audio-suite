@@ -1,29 +1,40 @@
 //! Audio device boundary of the suite.
 //!
-//! - [`AudioSink`]: an output device. Its realtime callback reads interleaved
-//!   stereo `f32` samples from an [`SpscConsumer`] and never allocates or locks.
+//! - [`AudioSink`]: an output device. Its realtime callback pulls interleaved
+//!   stereo `f32` frames from a [`RenderSource`] (the receiver's playout
+//!   reader, or a ring) and never allocates.
 //! - [`AudioSource`]: an input device that writes into an [`SpscProducer`] (M3).
 //! - [`Clock`]: monotonic seconds, injected so pipelines can run on a virtual clock.
 //!
 //! Backends live behind features (`cpal`), so the traits compile on every target.
 //!
-//! # Ring format contract
+//! # Render contract
 //!
-//! The ring between the engine and a sink always carries interleaved
-//! **stereo** `f32` frames (`L R L R ...`) at the **device sample rate**
-//! reported by [`AudioSink::config`]. The sink maps stereo to the device's
-//! channel count (see [`render`]), so producers never depend on the device
-//! layout. A producer should write whole frames (an even number of samples).
+//! A sink asks its [`RenderSource`] for interleaved **stereo** `f32` frames
+//! (`L R L R ...`) at the **device sample rate**, inside the device callback,
+//! exactly as many as the device wants. The sink maps stereo to the device's
+//! channel count (see [`render`]), so sources never depend on the device
+//! layout. Before the first callback of every stream the sink calls
+//! [`RenderSource::prepare`] with the format it actually opened.
+//!
+//! The receiver plays this way because a desktop sink owns its callback: an
+//! intermediate ring filled by another thread adds latency and underruns
+//! whenever the OS wakes that thread late (M2). [`SpscConsumer`] still
+//! implements [`RenderSource`] for producers that run on their own thread.
 
 pub mod render;
 
 #[cfg(feature = "cpal")]
 mod cpal_backend;
 #[cfg(feature = "cpal")]
-pub use cpal_backend::{default_output_device_name, output_device_names, CpalSink, CpalSource};
+pub use cpal_backend::{
+    default_output_device_name, fallback_output_device_name, output_device_names, CpalSink, CpalSource,
+    PREFERRED_BUFFER,
+};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 pub use bridge_core::spsc::{SpscConsumer, SpscProducer};
 
@@ -72,13 +83,37 @@ pub struct StreamCounters {
     pub callbacks: AtomicU64,
     /// Frames (per-channel samples) handed to the device.
     pub frames_played: AtomicU64,
-    /// Frames the ring could not supply; the callback wrote silence instead.
+    /// Frames the source could not supply; the callback wrote silence
+    /// instead. The receiver's playout source always supplies every frame
+    /// (gaps are concealed upstream), so there it stays 0 by construction.
     pub underrun_frames: AtomicU64,
     /// Fatal backend errors (device lost, stream invalidated, host gone).
     /// Any increase means the stream is dead and must be rebuilt.
     pub errors: AtomicU64,
-    /// Non-fatal glitches the backend reported (xruns). The stream keeps running.
+    /// Non-fatal glitches the backend reported (xruns; on macOS the device's
+    /// processor-overload notifications: a callback that did not finish in
+    /// time, so the device played a gap). The stream keeps running.
     pub xruns: AtomicU64,
+    /// Frames of the last callback (the device buffer).
+    pub last_callback_frames: AtomicU64,
+    /// Device output latency of the last callback in ns: from the callback to
+    /// the moment its first frame is heard (device buffer + device latency +
+    /// safety offset on macOS), as the backend reports it. 0 when unknown.
+    pub output_latency_ns: AtomicU64,
+    /// Longest callback (render time) and longest gap between the starts of
+    /// two callbacks, in ns: since the last [`StreamCounters::take_timing`] …
+    pub window_max_render_ns: AtomicU64,
+    pub window_max_gap_ns: AtomicU64,
+    /// … and since creation.
+    pub max_render_ns: AtomicU64,
+    pub max_gap_ns: AtomicU64,
+}
+
+/// Callback timing of a window (see [`StreamCounters::take_timing`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CallbackTiming {
+    pub max_render: Duration,
+    pub max_gap: Duration,
 }
 
 impl StreamCounters {
@@ -89,6 +124,44 @@ impl StreamCounters {
             underrun_frames: self.underrun_frames.load(Ordering::Relaxed),
             errors: self.errors.load(Ordering::Relaxed),
             xruns: self.xruns.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Records one callback's render time and the gap since the previous
+    /// callback started (realtime-safe: relaxed atomics).
+    pub fn record_timing(&self, render: Duration, gap: Option<Duration>) {
+        let render = render.as_nanos() as u64;
+        self.window_max_render_ns.fetch_max(render, Ordering::Relaxed);
+        self.max_render_ns.fetch_max(render, Ordering::Relaxed);
+        if let Some(gap) = gap {
+            let gap = gap.as_nanos() as u64;
+            self.window_max_gap_ns.fetch_max(gap, Ordering::Relaxed);
+            self.max_gap_ns.fetch_max(gap, Ordering::Relaxed);
+        }
+    }
+
+    /// The window maxima since the previous call, and starts a new window.
+    /// Meant for one reader (the stats log).
+    pub fn take_timing(&self) -> CallbackTiming {
+        CallbackTiming {
+            max_render: Duration::from_nanos(self.window_max_render_ns.swap(0, Ordering::Relaxed)),
+            max_gap: Duration::from_nanos(self.window_max_gap_ns.swap(0, Ordering::Relaxed)),
+        }
+    }
+
+    /// The maxima since creation.
+    pub fn timing(&self) -> CallbackTiming {
+        CallbackTiming {
+            max_render: Duration::from_nanos(self.max_render_ns.load(Ordering::Relaxed)),
+            max_gap: Duration::from_nanos(self.max_gap_ns.load(Ordering::Relaxed)),
+        }
+    }
+
+    /// The last reported device output latency, if the backend reports one.
+    pub fn output_latency(&self) -> Option<Duration> {
+        match self.output_latency_ns.load(Ordering::Relaxed) {
+            0 => None,
+            ns => Some(Duration::from_nanos(ns)),
         }
     }
 }
@@ -121,25 +194,68 @@ impl std::fmt::Display for AudioError {
 
 impl std::error::Error for AudioError {}
 
+/// What a sink plays: interleaved stereo `f32` frames at the device rate,
+/// produced inside the device callback (see the module docs).
+pub trait RenderSource: Send {
+    /// A stream at `config` is about to start (called by the sink on its
+    /// control thread, before the first `render` of every stream). Not
+    /// realtime; resets per-stream state such as resampler phase.
+    fn prepare(&mut self, config: &DeviceConfig);
+
+    /// Fills `out` (interleaved stereo, `out.len() / 2` frames) and returns
+    /// the frames it supplied from the front of `out`; the sink silences the
+    /// rest and counts them in [`StreamCounters::underrun_frames`].
+    ///
+    /// Realtime: no allocation, no syscalls, no blocking beyond short
+    /// documented critical sections.
+    fn render(&mut self, out: &mut [f32]) -> usize;
+}
+
+/// A ring filled by another thread: whole stereo frames, as many as are
+/// buffered.
+impl RenderSource for SpscConsumer {
+    fn prepare(&mut self, _config: &DeviceConfig) {}
+
+    fn render(&mut self, out: &mut [f32]) -> usize {
+        // Read whole stereo frames only, so a half-written frame never
+        // shifts left and right.
+        let frames = (self.available_to_read() / 2).min(out.len() / 2);
+        self.read(&mut out[..frames * 2]) / 2
+    }
+}
+
+/// Device names that belong to Mac Audio Bridge's own virtual audio driver
+/// ("iPhone (Mac Audio Bridge)", "iPhone Mic (Mac Audio Bridge)",
+/// "Mac Audio Bridge Mic Feed"). Whatever is played to them goes back into
+/// the bridge, so a receiver must never play there: on the Mac that streams,
+/// it would loop the stream into itself and nothing would be heard. (The
+/// cpal sink also matches the driver's UID prefix.)
+pub fn is_bridge_virtual_device(name: &str) -> bool {
+    name.contains("Mac Audio Bridge")
+}
+
 /// An output device.
 pub trait AudioSink {
     /// Format of the device `start` will open (the current default when no
     /// device was named).
     fn config(&self) -> Result<DeviceConfig, AudioError>;
-    /// Starts playback and returns the format actually opened.
+    /// Starts playback from `source` and returns the format actually opened.
     ///
-    /// The callback reads interleaved **stereo** `f32` frames at the device
-    /// sample rate from `ring` (whatever `channels` the device has), maps them
-    /// to the device channels, writes silence for missing frames and counts
-    /// them in [`StreamCounters::underrun_frames`]. Fatal backend errors are
-    /// counted in [`StreamCounters::errors`].
-    fn start(&mut self, ring: SpscConsumer, counters: Arc<StreamCounters>) -> Result<DeviceConfig, AudioError>;
-    /// Stops playback and gives the ring back so a restart can reuse it.
-    fn stop(&mut self) -> Option<SpscConsumer>;
+    /// Calls `source.prepare` with that format, then renders from it in the
+    /// device callback: stereo is mapped to the device channels, frames the
+    /// source does not supply are silence counted in
+    /// [`StreamCounters::underrun_frames`], fatal backend errors are counted
+    /// in [`StreamCounters::errors`]. A failed start keeps the source, so
+    /// [`AudioSink::stop`] can still hand it back.
+    fn start(&mut self, source: Box<dyn RenderSource>, counters: Arc<StreamCounters>)
+        -> Result<DeviceConfig, AudioError>;
+    /// Stops playback and gives the source back so a restart can reuse it.
+    fn stop(&mut self) -> Option<Box<dyn RenderSource>>;
 }
 
-/// An input device (used by the sender in M3). Same stereo ring contract as
-/// [`AudioSink`], in the other direction.
+/// An input device (used by the sender in M3): its callback writes
+/// interleaved stereo `f32` frames at the device rate into a ring that the
+/// encoder thread drains.
 pub trait AudioSource {
     fn config(&self) -> Result<DeviceConfig, AudioError>;
     fn start(&mut self, ring: SpscProducer, counters: Arc<StreamCounters>) -> Result<DeviceConfig, AudioError>;
