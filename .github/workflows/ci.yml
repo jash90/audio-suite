@@ -90,7 +90,9 @@ jobs:
       - run: scripts/check-targets.sh android
 
   fuzz:
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) && 'ubuntu-24.04' || fromJSON('["self-hosted","linux","audio-suite"]') }}
+    # GitHub-hosted on purpose: LeakSanitizer needs ptrace, which the
+    # unprivileged self-hosted container lacks; leak detection stays on.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Linux audio dependencies
@@ -103,8 +105,5 @@ jobs:
       - run: cargo install cargo-fuzz --locked
       - name: control frame decoder
         working-directory: crates/bridge-proto
-        env:
-          # LeakSanitizer needs ptrace, which the unprivileged runner container lacks.
-          ASAN_OPTIONS: ${{ runner.environment == 'self-hosted' && 'detect_leaks=0' || '' }}
         # 60 s on every push, 10 min on the weekly schedule.
         run: cargo +nightly fuzz run control_frames -- -max_total_time=${{ github.event_name == 'schedule' && 600 || 60 }}
