@@ -39,7 +39,7 @@ use crate::sender_control::{SenderCommand, SenderController, SenderIdentity, Str
 use crate::sender_core::{SenderCore, SenderSettings, SenderSource};
 use crate::sender_frames::SenderFramer;
 use crate::stats::unix_timestamp;
-use crate::udp_sender::UdpSender;
+use crate::udp_sender::{with_port, UdpSender};
 
 /// Swift `FrameConverter.timerIntervalSeconds`.
 pub const DRAIN_TICK: Duration = Duration::from_micros(2_500);
@@ -82,6 +82,8 @@ pub struct SenderStatus {
     pub link: Option<LivenessState>,
     pub keepalive_age: Option<f64>,
     pub reconnects: u64,
+    /// Datagrams the socket refused since the start.
+    pub send_errors: u64,
     pub quality: StreamQuality,
     pub volume: f32,
     pub muted: bool,
@@ -105,6 +107,7 @@ struct SenderStatsLine {
     link: &'static str,
     keepalive_age_ms: f64,
     reconnects: u64,
+    send_errors: u64,
     codec: &'static str,
     quality: &'static str,
     volume: f32,
@@ -440,15 +443,15 @@ impl ControlRunner {
         let entry = self.receivers.get(name);
         let port = entry.map_or(ReceiverService::PREFERRED_PORT, |e| e.port);
         if let Some(peer) = self.controller.peer_for_service(name) {
-            return Some(SocketAddr::new(peer.ip(), port));
+            // Keeps the scope of a link-local IPv6 session.
+            return Some(with_port(peer, port));
         }
+        // Browsed addresses carry no scope id, so link-local IPv6 ones
+        // cannot be used; IPv4 first.
         let entry = entry?;
-        let mut addresses = entry.addresses.clone();
-        addresses.sort_by_key(|ip| match ip {
-            IpAddr::V4(_) => 0,
-            IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80 => 2,
-            IpAddr::V6(_) => 1,
-        });
+        let is_link_local = |ip: &IpAddr| matches!(ip, IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80);
+        let mut addresses: Vec<IpAddr> = entry.addresses.iter().copied().filter(|ip| !is_link_local(ip)).collect();
+        addresses.sort_by_key(|ip| u8::from(ip.is_ipv6()));
         addresses.first().map(|ip| SocketAddr::new(*ip, port))
     }
 
@@ -506,6 +509,7 @@ impl ControlRunner {
             link: link.link.map_or("", LivenessState::raw_value),
             keepalive_age_ms: link.keepalive_age.map_or(-1.0, |a| (a * 1000.0).round()),
             reconnects: link.reconnects,
+            send_errors: self.udp.send_errors(),
             codec: pipeline.last_codec.map_or("", StreamQuality::stats_name),
             quality: quality.raw_value(),
             volume: self.controller.gain(),
@@ -534,6 +538,7 @@ impl ControlRunner {
             link: link.link,
             keepalive_age: link.keepalive_age,
             reconnects: link.reconnects,
+            send_errors: self.udp.send_errors(),
             quality,
             volume: self.controller.volume(),
             muted: self.controller.muted(),

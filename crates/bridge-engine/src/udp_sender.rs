@@ -16,7 +16,7 @@
 //! well.
 
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -29,6 +29,28 @@ use bridge_proto::selection::{LivenessDecision, LivenessState, ReceiverLiveness}
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Unmaps an IPv4-mapped IPv6 address and keeps everything else as it is,
+/// including the scope id of a link-local IPv6 address (`fe80::…%en0`),
+/// without which a datagram to it cannot be sent.
+pub fn canonical(address: SocketAddr) -> SocketAddr {
+    match address {
+        SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
+            Some(v4) => SocketAddr::from((v4, v6.port())),
+            None => address,
+        },
+        SocketAddr::V4(_) => address,
+    }
+}
+
+/// `ip` with `port`, keeping the scope id of `scope_from` when both are
+/// IPv6 (the scope belongs to the interface, not the port).
+pub fn with_port(scope_from: SocketAddr, port: u16) -> SocketAddr {
+    match canonical(scope_from) {
+        SocketAddr::V6(v6) => SocketAddr::V6(SocketAddrV6::new(*v6.ip(), port, 0, v6.scope_id())),
+        SocketAddr::V4(v4) => SocketAddr::from((*v4.ip(), port)),
+    }
+}
 /// DSCP 46 (expedited forwarding) in the TOS byte.
 const TOS_EXPEDITED_FORWARDING: u32 = 46 << 2;
 
@@ -60,6 +82,7 @@ struct Shared {
     peer_flags: AtomicU8,
     sent_datagrams: AtomicU64,
     sent_bytes: AtomicU64,
+    send_errors: AtomicU64,
     keepalives: AtomicU64,
     mic_datagrams: AtomicU64,
     stop: AtomicBool,
@@ -141,6 +164,7 @@ impl UdpSender {
             peer_flags: AtomicU8::new(0),
             sent_datagrams: AtomicU64::new(0),
             sent_bytes: AtomicU64::new(0),
+            send_errors: AtomicU64::new(0),
             keepalives: AtomicU64::new(0),
             mic_datagrams: AtomicU64::new(0),
             stop: AtomicBool::new(false),
@@ -165,7 +189,7 @@ impl UdpSender {
     /// `None` stops sending.
     pub fn set_target(&self, target: Option<SocketAddr>) {
         let mut link = self.shared.lock();
-        link.target = target.map(|t| SocketAddr::new(t.ip().to_canonical(), t.port()));
+        link.target = target.map(canonical);
         link.connection_start = self.shared.clock.now();
         link.last_state = target.map(|_| LivenessState::Connecting);
         self.shared.last_keepalive.store(NONE, Ordering::Relaxed);
@@ -197,7 +221,15 @@ impl UdpSender {
         if socket.send_to(datagram, target).is_ok() {
             self.shared.sent_datagrams.fetch_add(1, Ordering::Relaxed);
             self.shared.sent_bytes.fetch_add(datagram.len() as u64, Ordering::Relaxed);
+        } else {
+            self.shared.send_errors.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// Datagrams the socket refused (no route, unscoped link-local, …)
+    /// since the start.
+    pub fn send_errors(&self) -> u64 {
+        self.shared.send_errors.load(Ordering::Relaxed)
     }
 
     /// Datagrams and bytes sent since the last call (then reset).
@@ -275,7 +307,7 @@ fn receive_loop(socket: &UdpSocket, shared: &Shared) {
             Ok(received) => received,
             Err(_) => continue,
         };
-        let from = SocketAddr::new(from.ip().to_canonical(), from.port());
+        let from = canonical(from);
         if shared.lock().target.map(|t| (t.ip(), t.port())) != Some((from.ip(), from.port())) {
             continue;
         }
@@ -292,5 +324,24 @@ fn receive_loop(socket: &UdpSocket, shared: &Shared) {
             shared.unanswered_since.store(NONE, Ordering::Relaxed);
             shared.mic_datagrams.fetch_add(1, Ordering::Relaxed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{canonical, with_port};
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+
+    #[test]
+    fn link_local_scope_survives_and_mapped_v4_is_unmapped() {
+        let scoped = SocketAddr::V6(SocketAddrV6::new("fe80::1".parse().unwrap(), 50_000, 0, 7));
+        assert_eq!(canonical(scoped), scoped);
+        let moved = with_port(scoped, 49_000);
+        assert_eq!(moved, SocketAddr::V6(SocketAddrV6::new("fe80::1".parse().unwrap(), 49_000, 0, 7)));
+        let mapped = SocketAddr::from((Ipv4Addr::new(192, 168, 1, 2).to_ipv6_mapped(), 1234));
+        assert_eq!(canonical(mapped), SocketAddr::from((Ipv4Addr::new(192, 168, 1, 2), 1234)));
+        assert_eq!(with_port(mapped, 49_000), SocketAddr::from((Ipv4Addr::new(192, 168, 1, 2), 49_000)));
+        let plain = SocketAddr::from((Ipv6Addr::LOCALHOST, 9));
+        assert_eq!(canonical(plain), plain);
     }
 }

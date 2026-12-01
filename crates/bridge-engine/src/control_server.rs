@@ -36,7 +36,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 #[allow(clippy::large_enum_variant)] // Short-lived, one per message.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ServerEvent {
-    /// A trusted peer connected (IPv4-mapped addresses are unmapped).
+    /// A trusted peer connected (IPv4-mapped addresses are unmapped; a
+    /// link-local IPv6 peer keeps its scope id).
     Opened(SessionId, SocketAddr),
     Message(SessionId, ControlMessage),
     Closed(SessionId),
@@ -85,10 +86,6 @@ fn configure(stream: &TcpStream) -> io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     let keepalive = keepalive.with_interval(Duration::from_secs(1)).with_retries(3);
     SockRef::from(stream).set_tcp_keepalive(&keepalive)
-}
-
-fn unmapped(address: SocketAddr) -> SocketAddr {
-    SocketAddr::new(address.ip().to_canonical(), address.port())
 }
 
 impl ControlServer {
@@ -162,7 +159,7 @@ fn accept_loop(listener: &TcpListener, stop: &Arc<AtomicBool>, sessions: &Sessio
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, peer)) => {
-                let peer = unmapped(peer);
+                let peer = crate::udp_sender::canonical(peer);
                 if !NetworkAddress::is_trusted_for_control(Some(NetworkAddress::kind_of(peer.ip()))) {
                     let _ = stream.shutdown(Shutdown::Both);
                     continue;

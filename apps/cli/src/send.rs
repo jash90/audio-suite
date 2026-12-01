@@ -91,11 +91,12 @@ fn status_line(status: &SenderStatus) -> String {
         _ => "-".into(),
     };
     format!(
-        "[{}] to: {} at {} | link {} | {} vol {:.2}{} | frames {} (zero {}) | {} | tick max {:.1} ms | phones {}",
+        "[{}] to: {} at {} | link {}{} | {} vol {:.2}{} | frames {} (zero {}) | {} | tick max {:.1} ms | phones {}",
         status.name,
         status.streaming_to.as_deref().unwrap_or("nobody"),
         status.endpoint.map(|a| a.to_string()).unwrap_or_else(|| "-".into()),
         link,
+        if status.send_errors > 0 { format!(" | SEND ERRORS {}", status.send_errors) } else { String::new() },
         status.quality.raw_value(),
         status.volume,
         if status.muted { " muted" } else { "" },

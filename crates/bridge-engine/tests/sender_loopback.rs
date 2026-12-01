@@ -254,3 +254,64 @@ fn the_service_streams_to_a_receiver_that_connects_and_follows_its_commands() {
     service.stop();
     receiver.stop();
 }
+
+/// macOS gives `lo0` the link-local address fe80::1 (scope = lo0's index).
+#[cfg(target_os = "macos")]
+fn lo0_link_local(port: u16) -> Option<SocketAddr> {
+    extern "C" {
+        fn if_nametoindex(name: *const std::ffi::c_char) -> u32;
+    }
+    // SAFETY: a NUL-terminated interface name.
+    let index = unsafe { if_nametoindex(c"lo0".as_ptr()) };
+    (index != 0).then(|| SocketAddr::V6(std::net::SocketAddrV6::new("fe80::1".parse().unwrap(), port, 0, index)))
+}
+
+/// A phone whose control session arrives over link-local IPv6 (Bonjour
+/// often resolves to `fe80::…%en0`): the audio must go to the same scoped
+/// address. Dropping the scope id made every send fail.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_link_local_ipv6_session_gets_audio_on_the_scoped_address() {
+    let Some(probe) = lo0_link_local(0) else { return };
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
+    let buffer = Arc::new(JitterBuffer::new(JitterBufferConfig::latency(JitterLatencyMode::Balanced)));
+    let receiver = UdpReceiver::start(
+        Arc::clone(&buffer),
+        clock,
+        UdpReceiverConfig { preferred_port: 0, ipv6: true, ..Default::default() },
+    )
+    .unwrap();
+    let receiver_name = "Link Local Receiver M4W8";
+    let (browse_tx, browse_rx) = mpsc::channel();
+    // As browsed: the link-local address without a scope (unusable), so
+    // the session's scoped address must win.
+    browse_tx
+        .send(BrowseEvent::Resolved(ServiceInstance {
+            service_type: "_macaudiobridge._udp".into(),
+            instance_name: receiver_name.into(),
+            host_name: "phone.local.".into(),
+            addresses: vec![probe.ip()],
+            port: receiver.port(),
+            txt: vec![("v".into(), "4".into())],
+        }))
+        .unwrap();
+    let identity = SenderIdentity { source_id: "LINK-LOCAL".into(), name: "Link Local Sender".into(), output_device_name: None };
+    let mut config = SenderServiceConfig::new(identity);
+    config.control_port = 0;
+    let service = SenderService::start(config, Box::new(ToneSource::new()), browse_rx, Arc::new(SystemClock::new())).unwrap();
+    let control = lo0_link_local(service.control_port()).unwrap();
+    let hello = receiver_hello("LINK-LOCAL-RECEIVER", receiver_name, "other", false, Vec::new());
+    let (client, events) = ControlClient::start(ControlClientConfig::new(ControlTarget::Address(control), hello)).unwrap();
+    wait_for_status(&events, "first status", |_| true);
+    client.connect().unwrap();
+    wait_for_status(&events, "streaming to us", |s| s.streaming_to_you);
+    wait_for("audio at the receiver over fe80::1%lo0", || buffer.stats().received > 100);
+    let SocketAddr::V6(scoped) = control else { unreachable!() };
+    let expected = SocketAddr::V6(std::net::SocketAddrV6::new(*scoped.ip(), receiver.port(), 0, scoped.scope_id()));
+    wait_for("the scoped endpoint in the status", || service.status().endpoint == Some(expected));
+    wait_for("keepalives over link-local", || service.status().keepalive_age.is_some());
+    assert_eq!(service.status().send_errors, 0);
+    client.stop();
+    service.stop();
+    receiver.stop();
+}
