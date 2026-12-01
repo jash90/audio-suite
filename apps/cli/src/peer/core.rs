@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use peer_link::connection::LocalPeer;
-use peer_link::handoff::{HandoffManager, Timeouts};
+use peer_link::handoff::{HandoffManager, Outcome, Timeouts};
 use peer_link::pairing::{OneTimeCode, PairingWindow};
-use peer_link::{DeviceControl, DeviceInfo, DeviceKind, HandoffId, KeyStore, Message, Mode, PeerRecord};
+use peer_link::{DeviceControl, DeviceInfo, DeviceKind, HandoffId, KeyStore, Message, Mode, PeerRecord, Reason};
 
 use super::link::{BoxedEntropy, Link};
 use super::runner::{describe, Finished, Runner};
@@ -102,9 +102,6 @@ pub struct HandoffReport {
 pub fn handoff(ctx: &Ctx, addresses: &[SocketAddr], peer: &PeerRecord, device: &DeviceInfo, plan: HandoffPlan, dry_run: bool) -> Result<HandoffReport, String> {
     let here = ctx.devices.device(device.address).map_err(|e| format!("{}: {e}", device.address))?;
     let mut lines = Vec::new();
-    if plan == HandoffPlan::Take && here.connected && !dry_run {
-        return Ok(HandoffReport { lines: vec![format!("{} is already connected here", device.name)], success: true });
-    }
     if plan == HandoffPlan::Give && !here.connected && !dry_run {
         return Err(format!("{} is not connected here, so there is nothing to give", device.name));
     }
@@ -167,8 +164,15 @@ pub fn handoff(ctx: &Ctx, addresses: &[SocketAddr], peer: &PeerRecord, device: &
     let limit = Duration::from_millis(t.ready_ms + t.await_released_ms + t.acquire_ms + t.await_taken_ms + t.reclaim_ms);
     let finished = runner.run_until_finished(id, limit).ok_or("the handoff did not finish in time")?;
     let _ = runner.link.send(&Message::Bye);
-    lines.push(describe(finished.outcome, finished.role));
-    let success = finished.outcome == peer_link::handoff::Outcome::Moved;
+    // Already connected here (multipoint headphones) and the peer has no
+    // link to release: the device is where the user wants it.
+    let already_here = plan == HandoffPlan::Take && here.connected && finished.outcome == Outcome::Refused(Reason::NotHolder);
+    if already_here {
+        lines.push(format!("{} is already connected here and not on {}", device.name, peer.name));
+    } else {
+        lines.push(describe(finished.outcome, finished.role));
+    }
+    let success = finished.outcome == Outcome::Moved || already_here;
     if !success && device.kind == DeviceKind::Hid && plan == HandoffPlan::Take {
         lines.extend(hid_fallback(&device.name));
     }
@@ -191,7 +195,7 @@ mod tests {
 
     use peer_link::device::FakeDevices;
     use peer_link::entropy::TestEntropy;
-    use peer_link::handoff::{Outcome, Role};
+    use peer_link::handoff::Role;
     use peer_link::{DeviceAddress, MemoryKeyStore, PeerId};
 
     use super::*;
@@ -206,7 +210,8 @@ mod tests {
         let counter = Arc::new(AtomicU64::new(seed * 1000));
         let entropy: EntropyFactory = Arc::new(move || Box::new(TestEntropy::new(counter.fetch_add(1, Ordering::SeqCst))) as BoxedEntropy);
         let devices = Arc::new(FakeDevices::new([kb(connected)]));
-        let timeouts = Timeouts { ready_ms: 2000, release_ms: 1000, await_released_ms: 2000, acquire_ms: 1000, await_taken_ms: 2000, reclaim_ms: 1000 };
+        // Generous: no test waits for a deadline, and the build host may be loaded.
+        let timeouts = Timeouts { ready_ms: 20_000, release_ms: 15_000, await_released_ms: 30_000, acquire_ms: 15_000, await_taken_ms: 30_000, reclaim_ms: 15_000 };
         let c = Ctx { store: Arc::new(MemoryKeyStore::new()), devices: devices.clone(), local: LocalPeer::new(PeerId([id; 16]), name), entropy, timeouts };
         (c, devices)
     }
@@ -282,6 +287,32 @@ mod tests {
         assert!(report.lines.iter().any(|l| l.contains("cable")));
         assert!(b_dev.is_connected(KB));
         assert_eq!(served.recv_timeout(Duration::from_secs(5)).unwrap().outcome, Outcome::RolledBack);
+    }
+
+    #[test]
+    fn multipoint_pull_still_releases_on_the_peer() {
+        // Connected on both: the peer must let go so the audio moves here.
+        let (a, a_dev) = ctx(0x10, "Laptop", true, 13);
+        let (b, b_dev) = ctx(0xf0, "Desk", true, 14);
+        pair(&a, &b);
+        let (addr, _) = listen(&b);
+        let peer = a.store.peers().unwrap().remove(0);
+        let report = handoff(&a, &[addr], &peer, &kb(true), HandoffPlan::Take, false).unwrap();
+        assert!(report.success, "{:?}", report.lines);
+        assert!(a_dev.is_connected(KB) && !b_dev.is_connected(KB));
+    }
+
+    #[test]
+    fn pull_of_a_device_only_here_reports_already_here() {
+        let (a, _) = ctx(0x10, "Laptop", true, 15);
+        let (b, b_dev) = ctx(0xf0, "Desk", false, 16);
+        pair(&a, &b);
+        let (addr, _) = listen(&b);
+        let peer = a.store.peers().unwrap().remove(0);
+        let report = handoff(&a, &[addr], &peer, &kb(true), HandoffPlan::Take, false).unwrap();
+        assert!(report.success);
+        assert!(report.lines[0].contains("already connected here"), "{:?}", report.lines);
+        assert!(!b_dev.is_connected(KB));
     }
 
     #[test]

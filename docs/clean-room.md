@@ -52,14 +52,23 @@ Branch `m8-peer-link`, from `main` at `3d67947`.
 4. `chacha20poly1305` 0.10, `hkdf` 0.12, `hmac` 0.12, `sha2` 0.10 crate
    APIs. [Certain]
 5. Apple Support, "If you can't connect your Magic Keyboard, Magic Mouse or
-   Magic Trackpad to your Mac" (support.apple.com/102498), and "Connect
-   accessories to your MacBook Air" (Mac User Guide): pairing a Magic
-   accessory with its cable, switching it off and on. Seen as search-result
-   summaries on support.apple.com only. [Certain that they say this]
+   Magic Trackpad to your Mac" (<https://support.apple.com/en-us/102498>),
+   and MacBook Air User Guide, "Connect accessories"
+   (<https://support.apple.com/guide/macbook-air/connect-accessories-apdbd44531c5/mac>):
+   switching a Magic accessory off and on; pairing it by connecting the
+   cable and switching it on. Found with one web search limited to
+   support.apple.com, then both pages fetched. [Certain]
 6. RFC 8439, RFC 8446 section 5.3, RFC 5869, RFC 9382, RFC 6335, RFC 6763;
    Bluetooth SIG HID Profile 1.1 and Assigned Numbers. Recalled, not
    reopened. [Likely]
-7. This repository: `docs/architecture.md`, `docs/protocol.md` (not used
-   for content), `docs/reports/m1-report.md` (format),
-   `crates/bridge-proto/src/framing.rs`, `crates/discovery`, `apps/cli`.
+7. `objc2` 0.6.5 (`Retained::downcast`) and `objc2-foundation` 0.3.2
+   (`NSArray::iter`, `NSString`) crate sources, for the binding glue.
    [Certain]
+8. A Context7 (`ctx7`) library lookup for the `spake2` crate; it returned
+   only unrelated Java libraries, and nothing was opened. [Certain]
+9. This repository: `docs/architecture.md`; `docs/reports/m1-report.md`
+   and `docs/reports/m2-report.md` (report format); the first 40 lines of
+   `docs/clean-room.md` on branch `m7a-dsp` (file format, to keep this file
+   mergeable); `crates/bridge-proto/src/framing.rs` and `control.rs`
+   (frame limits); `crates/discovery`; `apps/cli`. `docs/protocol.md` was
+   not read (only its line count was printed). [Certain]

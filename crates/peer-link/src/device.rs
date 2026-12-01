@@ -196,11 +196,21 @@ impl<D: DeviceControl> DeviceControl for DryRunDevices<D> {
     fn device(&self, address: DeviceAddress) -> Result<DeviceInfo, DeviceError> {
         self.inner.device(address)
     }
+    /// Answers as the real call would from the current state (not paired,
+    /// unknown), without changing it.
     fn connect(&self, address: DeviceAddress) -> Result<(), DeviceError> {
+        if !self.inner.device(address)?.paired {
+            return Err(DeviceError::NotPaired);
+        }
         self.log.lock().unwrap().push(format!("connect {address}"));
         Ok(())
     }
+    /// Answers as the real call would from the current state (not
+    /// connected, unknown), without changing it.
     fn disconnect(&self, address: DeviceAddress) -> Result<(), DeviceError> {
+        if !self.inner.device(address)?.connected {
+            return Err(DeviceError::NotConnected);
+        }
         self.log.lock().unwrap().push(format!("disconnect {address}"));
         Ok(())
     }
@@ -334,5 +344,17 @@ mod tests {
         assert_eq!(dry.log(), vec!["disconnect 00:00:00:00:00:01", "connect 00:00:00:00:00:01"]);
         assert!(dry.inner.calls().is_empty());
         assert!(dry.device(a).unwrap().connected);
+    }
+
+    #[test]
+    fn dry_run_refuses_what_the_real_call_would_refuse() {
+        let a: DeviceAddress = "00:00:00:00:00:01".parse().unwrap();
+        let mut unpaired = info("00:00:00:00:00:02", "U", false);
+        unpaired.paired = false;
+        let dry = DryRunDevices::new(FakeDevices::new([info("00:00:00:00:00:01", "K", false), unpaired.clone()]));
+        assert_eq!(dry.disconnect(a), Err(DeviceError::NotConnected));
+        assert_eq!(dry.connect(unpaired.address), Err(DeviceError::NotPaired));
+        assert_eq!(dry.connect("00:00:00:00:00:09".parse().unwrap()), Err(DeviceError::Unknown));
+        assert!(dry.log().is_empty());
     }
 }

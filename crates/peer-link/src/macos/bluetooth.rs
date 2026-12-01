@@ -121,6 +121,19 @@ mod system {
         text.to_string().parse().ok()
     }
 
+    /// `-name` is nil until a remote name request completed, and the
+    /// binding types it as non-null; `-nameOrAddress` is nullable and falls
+    /// back to the address.
+    fn display_name(dev: &IOBluetoothDevice) -> String {
+        // SAFETY: plain getter on a live device object.
+        unsafe { dev.nameOrAddress() }.map(|n| n.to_string()).unwrap_or_default()
+    }
+
+    fn class_major(dev: &IOBluetoothDevice) -> u32 {
+        // SAFETY: plain getter on a live device object.
+        unsafe { dev.deviceClassMajor() }
+    }
+
     impl BluetoothApi for SystemBluetooth {
         fn paired(&self) -> Vec<(DeviceAddress, String, u32)> {
             // SAFETY: class method without arguments.
@@ -130,9 +143,7 @@ mod system {
                 .filter_map(|obj| obj.downcast::<IOBluetoothDevice>().ok())
                 .filter_map(|dev| {
                     let address = address_of(&dev)?;
-                    // SAFETY: plain getters on a live device object.
-                    let (name, major) = unsafe { (dev.name().to_string(), dev.deviceClassMajor()) };
-                    Some((address, name, major))
+                    Some((address, display_name(&dev), class_major(&dev)))
                 })
                 .collect()
         }
@@ -148,8 +159,7 @@ mod system {
         }
 
         fn name_and_class(&self, address: DeviceAddress) -> Option<(String, u32)> {
-            // SAFETY: plain getters on a live device object.
-            device(address).map(|d| unsafe { (d.name().to_string(), d.deviceClassMajor()) })
+            device(address).map(|d| (display_name(&d), class_major(&d)))
         }
 
         fn open_connection(&self, address: DeviceAddress) -> i32 {

@@ -44,7 +44,8 @@ device address (`BD_ADDR`, shown as `aa:bb:cc:dd:ee:ff`). The kind comes
 from the major device class in the Class of Device field (Bluetooth
 Assigned Numbers, "Baseband"): major class `0x04` Audio/Video is
 **audio**, `0x05` Peripheral is **HID**. [Likely, assigned numbers not
-re-opened] The user can override it.
+re-opened] Any other class is handled as *other* (same calls, no HID
+fallback text).
 
 ### 2.1 What public IOBluetooth offers [Certain]
 
@@ -120,8 +121,9 @@ Fallbacks, in order:
    off and on (Apple's troubleshooting article suggests this when a Magic
    accessory will not connect), then runs `IOBluetoothDevicePair`. If that
    fails, it asks for the cable: Apple documents pairing a Magic accessory
-   by connecting it to the Mac with the cable and switching it on. [Certain
-   that Apple documents both steps; Likely that a re-pair on B invalidates
+   by connecting it to the Mac with the cable and switching it on
+   (support.apple.com/102498; Mac User Guide, "Connect accessories").
+   [Certain, both pages fetched; Guessing that a re-pair on B invalidates
    the bond on A, so the next handoff back needs the same step]
 3. **Report and stop**: when neither works, the handoff ends as
    `TakeFailed`, the releaser rolls back, and the user keeps the device on A.
@@ -253,7 +255,9 @@ warning. Interoperability with other SPAKE2 implementations is not needed
 3. SPAKE2 with roles A = initiator, B = responder; password = the code's
    six ASCII digits; identities `"peer-link/1/" ‖ peer_id` of each side.
    Each sends its 33-byte message in `PairMessage`.
-4. `T = SHA-256("peer-link pair 1" ‖ Hello_i ‖ Hello_r ‖ msg_a ‖ msg_b)`.
+4. `T = SHA-256("peer-link pair 1" ‖ len ‖ Hello_i ‖ len ‖ Hello_r ‖ msg_a ‖ msg_b)`,
+   where each `len` is the `u32 BE` length of the encoded `Hello` that
+   follows (the SPAKE2 messages have a fixed length).
 5. HKDF-SHA256 (RFC 5869), `IKM = K` (SPAKE2 output), `salt = T`:
    `"peer-link 1 confirm i"`, `"peer-link 1 confirm r"` (32 bytes each),
    `"peer-link 1 pairing key"` (32 bytes).
@@ -277,7 +281,8 @@ crate documents it]
    looks up `peer_id_i` in its store (unknown: `Abort(not paired)`) and
    answers `Hello(peer_id_r, nonce_r)`. The initiator checks `peer_id_r` is
    the peer it meant to reach.
-2. `salt = SHA-256("peer-link session 1" ‖ Hello_i ‖ Hello_r)`;
+2. `salt = SHA-256("peer-link session 1" ‖ len ‖ Hello_i ‖ len ‖ Hello_r)`
+   (`len` as in 5.1);
    HKDF-SHA256 with `IKM = pairing_key`: `"peer-link 1 i->r"` and
    `"peer-link 1 r->i"`, 44 bytes each (32-byte key + 12-byte IV).
 3. Each side's first sealed record is `PeerInfo`. A peer is authenticated
@@ -389,7 +394,11 @@ Rules [Derived]:
 A **second Mac is required** for every live step: pairing needs two
 identities (one per user keychain), and every handoff needs two Macs paired
 with the device. Start each Mac's listener with `suite peer listen
---dry-run` first, so the protocol path is checked before any device moves.
+--dry-run` first and use only `handoff --dry-run` against it, so the
+protocol path is checked before any device moves. A dry-run listener
+answers as if it released; a real `handoff` against it would make the
+taker connect while the releaser kept the device. Restart both listeners
+without `--dry-run` before any real move.
 For HID, keep a **spare input device** (a wired keyboard or the built-in
 one on a laptop) on both Macs, since a failed rollback can leave a Mac
 without its keyboard.

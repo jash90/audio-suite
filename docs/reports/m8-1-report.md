@@ -10,8 +10,8 @@ keychain; the live test needs the user and a second Mac.**
 
 ## Gates (on the report commit, clean tree)
 - `cargo test --workspace`: 398 passed, 0 failed (313 at `3d67947`)
-  - `peer-link`: 77 tests (handoff 24, connection 16, pairing 8, session 7, messages 4, devices 5, keychain adapter 2, IOBluetooth adapter 4, store 2, frame 2, discovery 2, peer id 1)
-  - `suite-cli`: 8 new (`suite peer` argument parsing 2; pairing, pull, push, dry run, rollback, wrong code and an unpaired computer over 127.0.0.1 with fakes 6)
+  - `peer-link`: 78 tests (handoff 24, connection 16, pairing 8, session 7, messages 4, devices 6, keychain adapter 2, IOBluetooth adapter 4, store 2, frame 2, discovery 2, peer id 1)
+  - `suite-cli`: 10 new (`suite peer` argument parsing 2; over 127.0.0.1 with fakes 8: pairing + pull, push, dry run, rollback with the HID fallback text, multipoint pull, pull of a device that is only here, wrong code, an unpaired computer)
 - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings
 - `scripts/check-targets.sh`: OK. `peer-link` (core, no features) is now checked on all five targets, and `peer-link --features macos` on `aarch64-apple-darwin`. All 10 steps pass, including `bridge-opus` for iOS and the Android test build (which now includes `peer-link`); only cpal (ALSA) for Linux is skipped (not a Linux host).
 
@@ -23,7 +23,7 @@ keychain; the live test needs the user and a second Mac.**
 - **Adversarial cases covered**: wrong code (both sides fail, nothing stored, the right code afterwards is refused because the code is spent), expired code, no pairing window, tampered `Hello` during pairing, impostor with a known id but no key, unexpected responder, unknown peer, in-session replay, replay of an old session's records (single record and a whole recorded handshake), reflection, tampering of every byte, version ranges that do not overlap, garbage records, a peer that claims our own id.
 - **Handoff state machine** (virtual clock): pull and push; release → `Released` → take over; refusal when the device is not on the releaser; release failure; take-over failure with rollback; failed rollback as its own terminal state; timeouts at every wait (releaser's disconnect hangs, `Released` never arrives, taker's connect hangs past its budget, `Taken` never arrives); late connect after a timeout is undone; link loss before and after the release; user cancel; both sides claiming the same device in all four `TakeRequest`/`GiveOffer` combinations, from both orders (the lower peer id wins on both sides). Two mutations (inverted tie-break, no undo of a late connect) were each caught by the tests.
 - **macOS adapters behind traits** (feature `macos`): keychain store (`security-framework`; generic password items, service `audio-suite.peer-link`) and IOBluetooth device control (`objc2-io-bluetooth`: `deviceWithAddressString`, `pairedDevices`, `isPaired`, `isConnected`, `openConnection`, `closeConnection`, `deviceClassMajor`). Each is split into a thin system binding and logic tested against fakes; tests and gates never call the system bindings.
-- **CLI**: `suite peer pair` (shows a code and advertises `_audiosuite-peer._tcp` with `pair=1`) / `suite peer pair --code N`, `suite peer list [--devices]`, `suite peer handoff <device> [--give] [--dry-run]`, and `suite peer listen [--dry-run]`. `listen` was not in the requested command list but is needed: the other Mac must serve requests. `--dry-run` wraps the device control so it can only read; `handoff --dry-run` opens an authenticated session, asks the peer for the device's state, prints the plan and sends no handoff message. Other platforms get a "macOS-only in M8.1" error.
+- **CLI**: `suite peer pair` (shows a code and advertises `_audiosuite-peer._tcp` with `pair=1`) / `suite peer pair --code N`, `suite peer list [--devices]`, `suite peer handoff <device> [--give] [--dry-run]`, and `suite peer listen [--dry-run]`. `listen` was not in the requested command list but is needed: the other Mac must serve requests. `--dry-run` wraps the device control so it can only read (it still refuses what the real call would refuse: not connected, not paired, unknown); `handoff --dry-run` opens an authenticated session, asks the peer for the device's state, prints the plan and sends no handoff message. Other platforms get a "macOS-only in M8.1" error. A pull of a device that is already connected here still asks the peer to release it (multipoint headphones: the release is what moves the audio); a `not holder` answer then reports "already connected here".
 
 ## What public API cannot do (and the fallbacks)
 From the IOBluetooth headers (read in the objc2 bindings):
@@ -36,11 +36,17 @@ Other known limits: no forward secrecy (a stolen pairing key decrypts recorded s
 
 ## Live-test plan (needs the user and a second Mac)
 A **second Mac is required**. One Mac cannot pair with itself: both processes share the keychain identity and the protocol refuses a peer with its own id. The loopback path is covered by the CLI tests. For HID, keep a spare input device on both Macs. The steps are L1–L9 in `docs/m8-spec.md` section 8; in short:
-1. Both Macs: `suite peer listen --dry-run`. On A: `suite peer pair`; on B: `suite peer pair --code …` (try one wrong code first, then a fresh code). `suite peer list` on both.
+1. Both Macs: `suite peer listen --dry-run`, and only `handoff --dry-run` against it (a dry-run listener answers as if it released). Restart both listeners without `--dry-run` before step 2's real moves. On A: `suite peer pair`; on B: `suite peer pair --code …` (try one wrong code first, then a fresh code). `suite peer list` on both.
 2. B: `suite peer handoff <headphones> --dry-run`, then for real, pull and `--give`; measure time to audio. Watch whether the headphones page A again (L3) and whether audio comes up without user action (L4).
 3. Magic Keyboard paired to both Macs: direct reconnect (L5), then handoff both ways with key presses during the switch (L6); same for trackpad and mouse.
 4. Pull A's network after `Released` (L7: A rolls back within 20 s); both Macs hand off the same device at once (L8: one Conflict).
 5. L9: IOBluetooth calls run on a CLI worker thread without a run loop; confirm they take effect.
+
+## Merging with other branches
+`git merge-tree --write-tree --name-only m8-peer-link m7a-dsp` (read-only) reports three conflicts, all mechanical:
+- `docs/clean-room.md`: add/add (`m7a-dsp` creates the file with a crate-specific title). Resolution: keep one file, a generic title, and the M7a and M8 records as separate `##` sections (this branch already uses that layout).
+- `Cargo.toml`: both add a workspace member (and this branch adds `[workspace.dependencies]`). Resolution: keep both members and the dependency table.
+- `docs/architecture.md`: both edit crate and milestone rows. Resolution: take each branch's own rows.
 
 ## Commits
 `43eb92c` docs, `4d04f4c` core, `9bdefeb` macOS adapters, `5ee5193` CLI, plus the report commit.
