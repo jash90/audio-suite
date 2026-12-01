@@ -3,18 +3,32 @@
 # (libopus), so it needs a C toolchain for the target.
 #   iOS:      needs full Xcode (iphoneos SDK); Command Line Tools are not enough.
 #   Android:  uses the NDK under $ANDROID_NDK_HOME or ~/Library/Android/sdk/ndk/<newest>.
+#
+# Usage: check-targets.sh [all|ios|android]   (default: all)
+#   ios      Apple targets (darwin, iOS) and the macOS adapters; needs a macOS host.
+#   android  Android targets and the Linux/Windows desktop checks; runs on Linux or macOS.
+# Checks that depend only on the host (Windows, host cpal, suite-ffi) run in every scope.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+scope="${1:-all}"
+case "$scope" in all|ios|android) ;; *) echo "usage: $0 [all|ios|android]" >&2; exit 2 ;; esac
+want() { [[ "$scope" == all || "$scope" == "$1" ]]; }
 status=0
 run() { echo "== $*"; "$@" >/dev/null 2>"${TMPDIR:-/tmp}/check-targets.err" && echo "   ok" || { echo "   FAILED"; tail -3 "${TMPDIR:-/tmp}/check-targets.err"; status=1; }; }
 
 # Pure crates, bt-idle (objc2 on macOS, zbus on Linux), the device/discovery traits and the peer-link core (no backend features) on all five targets.
-for target in aarch64-apple-darwin aarch64-apple-ios aarch64-linux-android x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+targets=()
+want ios && targets+=(aarch64-apple-darwin aarch64-apple-ios)
+want android && targets+=(aarch64-linux-android)
+targets+=(x86_64-unknown-linux-gnu x86_64-pc-windows-msvc)
+for target in "${targets[@]}"; do
   run cargo check -p bridge-core -p bridge-proto -p audio-io -p discovery -p bt-idle -p peer-link --target "$target"
 done
 
 # peer-link's macOS adapters (keychain, IOBluetooth).
-run cargo check -p peer-link --features macos --target aarch64-apple-darwin
+if want ios; then
+  run cargo check -p peer-link --features macos --target aarch64-apple-darwin
+fi
 
 # Desktop backends. Linux cpal needs ALSA headers (alsa-sys via pkg-config), so it is
 # checked only on a Linux host; Windows (WASAPI) needs no C toolchain.
@@ -32,8 +46,11 @@ fi
 run cargo check -p suite-ffi --all-targets
 
 ndk="${ANDROID_NDK_HOME:-$(ls -d "$HOME"/Library/Android/sdk/ndk/* 2>/dev/null | sort -V | tail -1)}"
-bin="$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin"
-if [[ -x "$bin/aarch64-linux-android26-clang" ]]; then
+case "$(uname -s)" in Linux) ndk_host=linux-x86_64 ;; *) ndk_host=darwin-x86_64 ;; esac
+bin="$ndk/toolchains/llvm/prebuilt/$ndk_host/bin"
+if ! want android; then
+  :
+elif [[ -x "$bin/aarch64-linux-android26-clang" ]]; then
   export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang"
   export AR_aarch64_linux_android="$bin/llvm-ar"
   export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android26-clang"
@@ -42,7 +59,9 @@ else
   echo "== Android NDK not found; skipping bridge-opus for Android"
 fi
 
-if xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1; then
+if ! want ios; then
+  :
+elif xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1; then
   # cc builds libopus for this minimum too; without it cc uses the SDK version
   # while rustc links for iOS 10 and the suite-ffi dylib fails to link.
   export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-18.0}"
