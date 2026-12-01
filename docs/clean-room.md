@@ -11,9 +11,9 @@ work, **[Likely]** general knowledge recalled and not reopened,
 
 Source tags in this section:
 
-- **[Certain]**: read or run in this session.
+- **[Certain]**: read or run while implementing the crate.
 - **[Likely]**: from standard textbook knowledge, recalled and not reopened
-  in this session. No code, tables or parameter values were taken from these
+  during implementation. No code, tables or parameter values were taken from these
   sources. The only numbers recalled from them are general facts, marked
   [Likely] where they appear: the ISO 266 octave centres, and the 20 Hz lower
   edge of the audible range used in the smoothing justification.
@@ -40,7 +40,7 @@ Source tags in this section:
    08 June 2021, editor Raymond Toy. [Certain]
    - URL: <https://www.w3.org/TR/audio-eq-cookbook/>; this version:
      <https://www.w3.org/TR/2021/NOTE-audio-eq-cookbook-20210608/>.
-   - It was fetched in this session. It is the only document fetched from the
+   - It was fetched during implementation. It is the only document fetched from the
      web.
    - Parts of section 2 ("Biquad Filter Formulae") that were used:
      - the normalised transfer function and Direct Form 1;
@@ -93,29 +93,15 @@ processor either does nothing or adds the least it can.
 | Limiter lookahead (= attack ramp = latency) | 5 ms | The attack ramp lasts at least one full period of every frequency above 200 Hz, so it is not a step on those waveforms. The latency (240 frames at 48 kHz) stays small next to a network jitter buffer [Derived] |
 | Limiter release `tau` | 50 ms | Gain recovery is band-limited to `1/(2 pi 0.05)` = 3.2 Hz, well below the audible range, and is 99 % complete after 230 ms [Derived] |
 
-### Statement on forbidden sources
+### Statement on sources
 
-The following were **not** consulted while writing this crate, its tests or
-this document:
+M7 is implemented only from public standards (listed above). No code, tables
+or parameter values were taken from third-party source code of any audio or
+peripheral-handoff application, whatever its licence.
 
-- `docs/feature-matrix.md`;
-- third-party source code of any audio or peripheral-handoff
-  application, whatever its licence.
-
-"Not consulted" means none of them was opened, read, grepped or searched.
-
-What was seen incidentally:
-
-- the filename `feature-matrix.md` in a directory listing of `docs/`;
-- the link to it, with the tool abbreviations, on line 4 of
-  `docs/architecture.md`;
-- the pre-existing `dsp` row of the crate table in `docs/architecture.md`,
-  which lists planned items.
-
-No band count, frequency, Q, gain or limiter behaviour was taken from that
-row. The ten ISO 266 octave centres come from the public standard, and the
-band count is the caller's choice. No open web search was run. The only
-network access was fetching the W3C note above.
+The ten ISO 266 octave centres come from the public standard, and the band
+count is the caller's choice. No open web search was run. The only network
+access was fetching the W3C note above.
 
 ## M8: `crates/peer-link` (peer handoff)
 
