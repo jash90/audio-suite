@@ -146,7 +146,7 @@ pub fn advertise(ad: &Advertisement) -> Result<DnssdAdvertisement, DiscoveryErro
     if error != 0 || sd_ref.is_null() {
         return Err(DiscoveryError::Backend(format!("DNSServiceRegister failed: {error}")));
     }
-    let advertisement = DnssdAdvertisement { sd_ref, instance_name: ad.instance_name.clone() };
+    let mut advertisement = DnssdAdvertisement { sd_ref, instance_name: ad.instance_name.clone() };
     // SAFETY: `sd_ref` is a live registration; `poll` gets one valid pollfd.
     let ready = unsafe {
         let mut fd = PollFd { fd: DNSServiceRefSockFD(sd_ref), events: POLLIN, revents: 0 };
@@ -162,8 +162,12 @@ pub fn advertise(ad: &Advertisement) -> Result<DnssdAdvertisement, DiscoveryErro
     if processed != 0 || reply.error != 0 {
         return Err(DiscoveryError::Backend(format!("registration failed: {}", reply.error.min(processed))));
     }
-    let instance_name = reply.name.take().unwrap_or(advertisement.instance_name.clone());
-    Ok(DnssdAdvertisement { instance_name, ..advertisement })
+    // Update in place: `advertisement` owns `sd_ref`, and dropping it
+    // deregisters the service.
+    if let Some(name) = reply.name.take() {
+        advertisement.instance_name = name;
+    }
+    Ok(advertisement)
 }
 
 #[cfg(test)]
