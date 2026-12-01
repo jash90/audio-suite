@@ -14,7 +14,9 @@ pub mod control_client;
 pub mod jsonl;
 pub mod opus_playout;
 pub mod pipeline;
+pub mod sender_frames;
 pub mod stats;
+pub mod stream_encoder;
 pub mod udp_receiver;
 
 pub use control_client::{
