@@ -13,10 +13,6 @@ members = [
 ]
 exclude = ["crates/bridge-proto/fuzz"]
 
-[workspace.dependencies]
-# Exact pin: the generated Swift/Kotlin bindings must match the scaffolding version.
-uniffi = "=0.33.0"
-
 [workspace.package]
 edition = "2021"
 rust-version = "1.80"
@@ -24,6 +20,9 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+# Exact pin: the generated Swift/Kotlin bindings must match the scaffolding version.
+uniffi = "=0.33.0"
+
 # peer-link (M8): pairing, session crypto, macOS adapters.
 spake2 = { version = "0.4", default-features = false }
 rand_core = "0.6"
