@@ -19,7 +19,7 @@ use audio_io::{AudioSink, Clock, CpalSink, SystemClock};
 use bridge_core::{JitterBuffer, JitterBufferConfig, JitterLatencyMode, StreamProfile};
 use bridge_engine::{
     receiver_hello, ControlClient, ControlClientConfig, ControlEvent, ControlTarget, OpusPlayoutDecoder,
-    PlayoutOptions, ReceiverPlayout, RollingJsonlWriter, StatsLine, StatsSampler, UdpReceiver, UdpReceiverConfig,
+    PlayoutOptions, ReceiverPlayout, StatsLine, StatsSampler, UdpReceiver, UdpReceiverConfig,
 };
 use bridge_proto::control::{ControlMessage, SourceStatus};
 use bridge_proto::selection::ReceiverService;
@@ -28,6 +28,10 @@ use discovery::{
 };
 
 use crate::identity::{device_name, Identity};
+
+/// Size cap of the stats log: about 4.5 h of 1 Hz lines (~1 kB each), so a
+/// long listening test keeps its start (the iOS app's 2 MB keeps ~35 min).
+const STATS_LOG_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Options of `suite receive`.
 #[derive(Clone, Debug, PartialEq)]
@@ -195,7 +199,7 @@ pub fn run(options: ReceiveOptions) -> Result<(), String> {
             let mode = options.latency;
             let sampler = StatsSampler::start(
                 &path,
-                RollingJsonlWriter::DEFAULT_MAX_BYTES,
+                STATS_LOG_MAX_BYTES,
                 StatsSampler::DEFAULT_INTERVAL,
                 move || {
                     let source = receiver.current_sender().map(|a| a.to_string()).unwrap_or_default();
