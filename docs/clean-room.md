@@ -9,6 +9,17 @@ work, **[Likely]** general knowledge recalled and not reopened,
 
 ## M7a: `crates/dsp` (DSP core)
 
+Source tags in this section:
+
+- **[Certain]**: read or run in this session.
+- **[Likely]**: from standard textbook knowledge, recalled and not reopened
+  in this session. No code, tables or parameter values were taken from these
+  sources. The only numbers recalled from them are general facts, marked
+  [Likely] where they appear: the ISO 266 octave centres, and the 20 Hz lower
+  edge of the audible range used in the smoothing justification.
+- **[Derived]**: worked out here from first principles. The reasoning is
+  written down below and in the code comments.
+
 ### What was implemented
 
 | Item | Where | Basis |

@@ -1,16 +1,16 @@
 # M7a report: dsp
 
-Branch `m7a-dsp`, based on `487f7a6`. Code is at `6eec85f`; this report, `clean-room.md` and the
+Branch `m7a-dsp`, based on `487f7a6`. Code is at `5b36e80`; this report, `clean-room.md` and the
 architecture table follow in one docs commit. Everything is local and not pushed. The crate is
 clean-room; see [clean-room.md](../clean-room.md).
 
-## Gates (on 6eec85f)
-- `cargo test --workspace --no-fail-fast`: 336 passed, 0 failed (302 before M7a, +34 in `dsp`),
+## Gates (on 5b36e80)
+- `cargo test --workspace --no-fail-fast`: 337 passed, 0 failed (302 before M7a, +35 in `dsp`),
   plus the harness-less `no_alloc` binary, which passes.
   - Pre-existing flake, not caused by this change:
     `bridge-engine/tests/receiver_loopback.rs` `opus_stream_plays_through_the_pipeline_and_keepalives_return`
     fails intermittently at line 101 (`ring underruns`).
-  - Observed: 2 failures in 3 workspace runs on this branch, and 2 failures in 5 runs on the untouched
+  - Observed: 2 failures in 5 workspace runs on this branch (both runs on 5b36e80 green), and 2 failures in 5 runs on the untouched
     baseline (`git stash`).
 - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings. MSRV 1.80 lints are active
   through `rust-version`.
@@ -68,6 +68,9 @@ clean-room; see [clean-room.md](../clean-room.md).
   - The first version interpolated only coefficients. The worst-case jump test showed 2.3x the
     steady-state slope because intermediate filters gained more than either endpoint, so parameter
     space became the default.
+  - A setting changed back during a coefficient-space fade (for example a high pass turned off and on
+    again 5 ms later) used to snap within one sub-block. Coefficient mode now drops the stale
+    parameter position (`5b36e80`), and a test covers it.
 - **Limiter.** Feed-forward, sample peak, stereo-linked:
   - envelope `e = min(g_req, release(e))`, then a sliding minimum over `W = lookahead + 1` frames,
     a boxcar over `W` frames, and a delay of `W - 1` frames;
@@ -79,7 +82,7 @@ clean-room; see [clean-room.md](../clean-room.md).
   - The `limiter.rs` tests found a sliding-minimum ring overflow during a rising envelope; it is
     fixed, and a unit test now compares the deque against brute force.
 
-## Tests and tolerances (34 + `no_alloc`)
+## Tests and tolerances (35 + `no_alloc`)
 | File | Test | Checks | Tolerance |
 |---|---|---|---|
 | biquad.rs | coefficients_equal_the_analog_prototype_through_the_bilinear_transform | 5 kinds x f0 {40, 1k, 12k} x Q {0.3, 0.707, 2, 8} x gain {-15, +6} x fs {44.1k, 48k, 96k} x 60 freqs: `H(e^jw)` vs cookbook `H(s)` at `s = j tan(w/2)/tan(w0/2)` | complex error <= 1e-9 x max(\|H\|, 1e-3) |
@@ -95,6 +98,7 @@ clean-room; see [clean-room.md](../clean-room.md).
 | eq.rs | iso_octave_preset_has_ten_flat_bands | flat at 0 dB; 16 kHz at fs 22.05 kHz rejected; > 16 bands rejected | 1e-12 |
 | eq.rs | worst_case_coefficient_jump_is_stable_and_has_no_step | 60 Hz Q 0.4 -24 dB -> 15 kHz Q 12 +24 dB mid-stream: every frame's coefficients stable; settled within 750 ms; max sample step <= 1.25x steady slope, while an instant swap reference steps 31x | as stated |
 | eq.rs | kind_change_and_pass_filters_fade_through_stable_coefficients | peak -> LPF and HPF -> off: stable every frame, settled in 500 ms, slot freed | 0.01 dB |
+| eq.rs | pass_filter_turned_back_on_mid_fade_does_not_jump | HPF off, then on again 5 ms later, with a 200 Hz tone: max step <= 1.25x the unfiltered slope; level still well above settled 5–10 ms after re-enable (fails without `5b36e80`) | as stated |
 | eq.rs | band_turned_off_fades_out_then_passes_bit_exact, rejected_setter_changes_nothing, output_does_not_depend_on_block_size (1/7/32/512 with a mid-stream change), channels_are_filtered_independently, odd_trailing_sample_is_left_alone | | exact |
 | gain.rs | smoothing_is_monotonic_without_overshoot_and_without_steps | 3 steps: monotonic, no overshoot, per-frame step <= first one-pole step, 63 % at tau, settled exactly | 1e-3 at tau; 1e-12 relative on steps |
 | gain.rs | initial_gain_applies_immediately_and_exactly, retarget_mid_ramp_turns_around_smoothly, minus_infinity_mutes_and_zero_smoothing_jumps, invalid_values_are_rejected_and_change_nothing | | exact |
@@ -133,4 +137,4 @@ Proptest is not in the workspace, so the property-style checks use deterministic
   M7a scope limit.
 
 ## Commits
-6eec85f (code), docs commit (this report, clean-room.md, architecture table)
+6eec85f (crate), 705ff8a (docs), 5b36e80 (EQ fade fix), and a final docs commit updating this report and clean-room.md
