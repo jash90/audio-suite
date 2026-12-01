@@ -191,10 +191,12 @@ func datagramCases() -> [DatagramJSON] {
         json(
             AudioDatagram(primary: AudioPacket(codec: .pcm16, sequence: .max, sampleTime: .max, payload: Data()), redundant: []),
             name: "extremes-empty-payload"))
-    let frames = (0..<5).map { i in
-        AudioPacket(
-            codec: .opus, sequence: 1000 + UInt32(i), sampleTime: UInt64(1000 + i) * spf,
-            payload: Data((0..<120).map { UInt8(truncatingIfNeeded: $0 &* 7 &+ i) }))
+    // Explicit types: the single-expression form exceeds the type checker's time budget on newer Xcode.
+    let frames: [AudioPacket] = (0..<5).map { (i: Int) -> AudioPacket in
+        let bytes: [UInt8] = (0..<120).map { (k: Int) -> UInt8 in UInt8(truncatingIfNeeded: k &* 7 &+ i) }
+        let sequence: UInt32 = 1000 + UInt32(i)
+        let sampleTime: UInt64 = UInt64(1000 + i) * spf
+        return AudioPacket(codec: .opus, sequence: sequence, sampleTime: sampleTime, payload: Data(bytes))
     }
     out.append(
         json(
