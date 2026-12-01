@@ -38,6 +38,13 @@ Steps 3.2 (Windows WASAPI loopback) and 3.3 (Linux PipeWire monitor) are paused.
 - **Capture** (`audio-io::CpalSource`): cpal input devices, or an output device given by name, which is captured as
   a loopback (on macOS 14.6+ a Core Audio process tap of that device, see below). Mono is doubled; channels past
   the second are dropped.
+- **Link-local IPv6 phones**: a phone's control session can arrive over `fe80::…%en0`. The audio target keeps
+  that scope id: only IPv4-mapped addresses are rewritten, and the browsed port is combined with the session
+  address without dropping the scope.
+  Browsed link-local addresses carry no scope, so the fallback path skips them.
+  Sends the socket refuses are counted and shown as `SEND ERRORS n` in the status line and as `sendErrors` in
+  the stats.
+  A test runs a whole session over `fe80::1%lo0`; with the scope dropped, it fails (no audio arrives).
 - **Discovery**: on Apple, advertising waits up to 2 s for the daemon's reply and reports the registered name, so a
   conflict rename ("MacBook Pro (4)") reaches `status.name`.
   The first version of this change dropped the registration right after creating it. The local check found the
@@ -81,6 +88,9 @@ None of the tests depends on wall-clock rates:
   connect → `streamingToYou` and audio at the receiver, `setQuality pcm`, `setVolume 0.5`, PCM audio arriving,
   keepalives counted, and disconnect → stopped with no problem.
   It waits on states, with a 30 s deadline per condition.
+- Link-local session: the same flow over `fe80::1%lo0` (macOS). See "Link-local IPv6 phones" above.
+- Under load: the 4 tests ran 21 times, 3 processes in parallel, at a load average of about 15 on 10 cores.
+  All 21 runs passed.
 
 ## Local check (this Mac, 2026-12-01)
 `suite send --tone --quality opus128` and `suite receive --source 127.0.0.1:<port> --volume 0.03`, 36 s streaming,
@@ -108,9 +118,11 @@ streamed to a muted local receiver while a throwaway cpal program played a 1 kHz
 - **The tap delivers no callbacks while nothing plays to the device.** It started with the first sound and then
   kept delivering (zeros) after the tone stopped. Before the first sound, the sender clock streamed zero frames
   (161–203 per second), so the phone still gets a continuous stream. The silence trap test covers this case.
-- In the second the tone started, the tap delivered only 0.56 s of audio, and 78 zero frames (390 ms) were filled.
+- The first seconds after playback started were not clean. Capture callbacks began within about a second of the
+  tone (21:25:50–51), but `audioPlaying` stayed false for about 2 s. Then, as audio appeared (21:25:53), the tap
+  delivered only 0.56 s of audio in one second, and the sender clock filled 78 zero frames (390 ms).
   The cause is not known. A candidate is the Swift app's own tap on the same device, which reconfigures when that
-  device starts. The live test runs with the Swift app closed.
+  device starts. The live test runs with the Swift app closed and notes any glitch at playback start.
 - Telling "permission denied" from "nothing playing": both give zero frames.
   - Denied shows as `samplesCaptured` staying 0 while audio plays to the device.
   - Nothing playing shows as `samplesCaptured` 0 before the first sound, then rising with zero `audioPlaying`.
@@ -145,13 +157,18 @@ Goal: the unchanged iPhone app 0.7.0 plays this Mac's audio from the Rust sender
      `sending as "<computer name>" (control port 49001, ...)`. If the port is not 49001, step 1 did not take effect.
    - If macOS asks for System Audio Recording for the terminal app, allow it, press Ctrl-C and start the command
      again.
-5. On the iPhone (same Wi-Fi), open the app. The Mac appears under its computer name. It has a new source id, so the
+5. In a second terminal, run `~/Projects/audio-suite-wt/.target-m3/release/suite list --seconds 8`. Check that
+   the iPhone's receiver (`_macaudiobridge._udp`, "<iPhone name> XXXX") is listed. The sender streams only to a
+   receiver it can see. If the receiver is missing, the phone shows "This computer cannot see this iPhone's
+   receiver yet" after Connect; note that and wait 30 s (the sender browses again).
+6. On the iPhone (same Wi-Fi), open the app. The Mac appears under its computer name. It has a new source id, so the
    phone treats it as a new Mac. Pick it, or tap Connect.
    - Within a few seconds the sender's status line (every 5 s) shows `to: <iPhone name> ... | link alive`.
    - The phone shows the Mac as streaming.
-6. Play audio on the Mac: music, plus a video to judge lip sync. Expect `audio` in the status line; `zero` grows
-   only while nothing plays.
-7. During the 30 min, do these and note the clock time of each:
+7. Play audio on the Mac: music, plus a video to judge lip sync. Expect `audio` in the status line; `zero` grows
+   only while nothing plays. The first seconds after playback starts may be silent or glitch (see the probe
+   above); note it if it happens.
+8. During the 30 min, do these and note the clock time of each:
    - (a) Change quality on the phone: 192 → 128 → 96 → PCM → 192.
    - (b) Change volume on the phone, including 0 and back.
    - (c) Pause the Mac audio for 2 min, then resume.
@@ -159,13 +176,13 @@ Goal: the unchanged iPhone app 0.7.0 plays this Mac's audio from the Rust sender
    - (e) Walk to the farthest room for 1 min and come back.
    - (f) Disconnect on the phone, then connect again.
    - Media keys from the phone are not implemented yet (3.7), so they do nothing.
-8. Listen for gaps, clicks or drift. Note the clock time of anything audible.
-9. After 30 min: press Ctrl-C in the terminal. Keep `~/audio-suite-m3-live/sender-stats.jsonl` and the terminal
+9. Listen for gaps, clicks or drift. Note the clock time of anything audible.
+10. After 30 min: press Ctrl-C in the terminal. Keep `~/audio-suite-m3-live/sender-stats.jsonl` and the terminal
    output, and note the phone's own stats screen if you used it.
-10. Restore: set the sound output back, then start Mac Audio Bridge again.
+11. Restore: set the sound output back, then start Mac Audio Bridge again.
 
-Pass: no audible gap outside the actions in step 7.
+Pass: no audible gap outside the actions in step 8.
 - Each action takes effect on the phone. Quality and volume follow within a second.
 - After a disconnect the stream stops; after connect it resumes.
-- `sender-stats.jsonl` shows `link` `alive` throughout, except during (d)–(e), where `reconnects` may grow.
+- `sender-stats.jsonl` shows `link` `alive` and `sendErrors` 0 throughout, except during (d)–(e), where `reconnects` may grow.
 - `maxTickMs` mostly under 10 ms.
