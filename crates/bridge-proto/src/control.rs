@@ -42,8 +42,9 @@ impl ControlProtocol {
     /// Bonjour TXT version (2: the control listener prefers `PREFERRED_PORT`
     /// and speaks Internet mode).
     pub const TXT_VERSION: &'static str = "2";
-    /// Newest envelope version this build speaks.
-    pub const VERSION: i64 = 5;
+    /// Newest envelope version this build speaks (6: the phone's version in
+    /// hello and the larger artwork).
+    pub const VERSION: i64 = 6;
     /// Oldest envelope version still accepted.
     pub const MINIMUM_VERSION: i64 = 1;
     /// First version with playback control (`media` / `nowPlaying`).
@@ -52,6 +53,11 @@ impl ControlProtocol {
     pub const MIC_VERSION: i64 = 4;
     /// First version with the Internet quality ladder.
     pub const INTERNET_QUALITY_VERSION: i64 = 5;
+    /// First version that takes artwork up to
+    /// [`NowPlayingInfo::LARGE_ARTWORK_BYTES`]: the Mac sends it only to a
+    /// phone whose hello reports at least this (older phones keep getting
+    /// [`NowPlayingInfo::MAX_ARTWORK_BYTES`]).
+    pub const LARGE_ARTWORK_VERSION: i64 = 6;
     /// TCP port the Mac's control listener binds first.
     pub const PREFERRED_PORT: u16 = 49_001;
     pub const LENGTH_PREFIX_BYTES: usize = 4;
@@ -114,6 +120,10 @@ pub struct PhoneHello {
     pub phone_id: String,
     /// Shown in the Mac's menu.
     pub phone_name: String,
+    /// The phone's [`ControlProtocol::VERSION`] (version 6; absent from older
+    /// phones). Optional, so hello keeps `v: 1` and older Macs ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<i64>,
     /// The phone's `_macaudiobridge._udp` service name.
     pub receiver_service: String,
     /// The phone's tailnet addresses (IPv4 first).
@@ -133,6 +143,7 @@ impl PhoneHello {
             network: None,
             phone_id: phone_id.into(),
             phone_name: phone_name.into(),
+            protocol_version: None,
             receiver_service: receiver_service.into(),
             tailnet_addresses: None,
         }

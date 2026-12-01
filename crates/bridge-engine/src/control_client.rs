@@ -136,8 +136,8 @@ impl ControlClientConfig {
 
 /// The hello iOS sends (`SourcesModel.hello()`): the receiver's advertised
 /// name as both the phone name and the receiver service, the network kind
-/// ("wifi", "wired", "cellular", "other") and the expensive-path flag;
-/// tailnet addresses only when there are any.
+/// ("wifi", "wired", "cellular", "other"), the expensive-path flag and this
+/// build's protocol version; tailnet addresses only when there are any.
 pub fn receiver_hello(
     receiver_id: &str,
     advertised_name: &str,
@@ -149,6 +149,7 @@ pub fn receiver_hello(
     hello.network = Some(network.to_owned());
     hello.expensive_path = Some(expensive_path);
     hello.tailnet_addresses = if tailnet_addresses.is_empty() { None } else { Some(tailnet_addresses) };
+    hello.protocol_version = Some(ControlProtocol::VERSION);
     hello
 }
 
@@ -549,5 +550,6 @@ mod tests {
         assert_eq!(hello.network.as_deref(), Some("wired"));
         assert_eq!(hello.expensive_path, Some(false));
         assert_eq!(hello.tailnet_addresses, None);
+        assert_eq!(hello.protocol_version, Some(ControlProtocol::VERSION));
     }
 }

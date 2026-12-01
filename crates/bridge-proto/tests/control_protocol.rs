@@ -115,8 +115,8 @@ fn length_prefix() {
 /// "A different envelope version is reported as a version mismatch"
 #[test]
 fn version_mismatch() {
-    assert_eq!(ControlProtocol::VERSION, 5);
-    for version in [0, 6] {
+    assert_eq!(ControlProtocol::VERSION, 6);
+    for version in [0, 7] {
         let payload = format!(r#"{{"v":{version},"type":"connect"}}"#);
         assert_eq!(
             decode_str(&payload),
@@ -129,8 +129,8 @@ fn version_mismatch() {
         assert_eq!(decode_str(&payload), Ok(ControlMessage::Connect));
     }
     assert_eq!(
-        decode_str(r#"{"v":6,"type":"connect"}"#),
-        Err(ControlProtocolError::VersionMismatch(6))
+        decode_str(r#"{"v":7,"type":"connect"}"#),
+        Err(ControlProtocolError::VersionMismatch(7))
     );
     // Even when the rest of a newer envelope is unknown to us.
     assert_eq!(
@@ -274,7 +274,7 @@ fn mic_round_trips() {
 /// "Version gating: v4 is the mic version; a mic message under an older envelope is malformed"
 #[test]
 fn mic_version_gating() {
-    assert_eq!(ControlProtocol::VERSION, 5);
+    assert_eq!(ControlProtocol::VERSION, 6);
     assert_eq!(ControlProtocol::MIC_VERSION, 4);
     assert_eq!(ControlProtocol::MEDIA_VERSION, 2);
     for text in [
@@ -289,8 +289,8 @@ fn mic_version_gating() {
         );
     }
     assert_eq!(
-        decode_str(r#"{"v":6,"type":"micStart"}"#),
-        Err(ControlProtocolError::VersionMismatch(6))
+        decode_str(r#"{"v":7,"type":"micStart"}"#),
+        Err(ControlProtocolError::VersionMismatch(7))
     );
     // Older messages keep their envelope versions.
     assert_eq!(ControlMessage::Connect.required_version(), 1);
@@ -385,6 +385,7 @@ fn goldens() -> Vec<(ControlMessage, &'static str)> {
         network: Some("cellular".into()),
         phone_id: "8F1E2D3C-0000-4000-8000-ABCDEFABCDEF".into(),
         phone_name: "Bartłomiej’s iPhone / Work".into(),
+        protocol_version: None,
         receiver_service: "Bartłomiej’s iPhone K7QZ".into(),
         tailnet_addresses: Some(vec!["100.101.102.103".into(), "fd7a:115c:a1e0::1".into()]),
     };
@@ -422,6 +423,13 @@ fn goldens() -> Vec<(ControlMessage, &'static str)> {
         (
             M::Hello(full_hello),
             r#"{"hello":{"expensivePath":true,"network":"cellular","phoneID":"8F1E2D3C-0000-4000-8000-ABCDEFABCDEF","phoneName":"Bartłomiej’s iPhone \/ Work","receiverService":"Bartłomiej’s iPhone K7QZ","tailnetAddresses":["100.101.102.103","fd7a:115c:a1e0::1"]},"type":"hello","v":1}"#,
+        ),
+        (
+            M::Hello(PhoneHello {
+                protocol_version: Some(6),
+                ..PhoneHello::new("phone-1", "iPhone", "iPhone 2345")
+            }),
+            r#"{"hello":{"phoneID":"phone-1","phoneName":"iPhone","protocolVersion":6,"receiverService":"iPhone 2345"},"type":"hello","v":1}"#,
         ),
         (M::Connect, r#"{"type":"connect","v":1}"#),
         (M::Disconnect, r#"{"type":"disconnect","v":1}"#),
@@ -554,7 +562,7 @@ fn goldens() -> Vec<(ControlMessage, &'static str)> {
 #[test]
 fn golden_payloads_match_swift_bytes_and_decode_back() {
     let goldens = goldens();
-    assert_eq!(goldens.len(), 36);
+    assert_eq!(goldens.len(), 37);
     let mut types: Vec<&str> = goldens
         .iter()
         .map(|(message, _)| message.type_name())

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::arbiter::Source;
-use crate::control::{swift_json, ControlProtocol, ControlProtocolError};
+use crate::control::{swift_json, ControlMessage, ControlProtocol, ControlProtocolError, PhoneHello};
 
 /// A playback command for the Mac's Now Playing app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -47,8 +47,9 @@ pub struct NowPlayingInfo {
     pub app: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artist: Option<String>,
-    /// Small JPEG (at most [`NowPlayingInfo::MAX_ARTWORK_BYTES`]), base64 on
-    /// the wire.
+    /// JPEG, at most [`NowPlayingInfo::MAX_ARTWORK_BYTES`], or
+    /// [`NowPlayingInfo::LARGE_ARTWORK_BYTES`] for a phone that takes it
+    /// ([`NowPlayingInfo::artwork_limit`]); base64 on the wire.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -76,8 +77,55 @@ pub struct NowPlayingInfo {
 }
 
 impl NowPlayingInfo {
-    /// Keeps a `nowPlaying` frame far below `MAX_FRAME_BYTES`.
+    /// Artwork every phone gets: keeps a `nowPlaying` frame far below
+    /// `MAX_FRAME_BYTES`.
     pub const MAX_ARTWORK_BYTES: usize = 24 * 1024;
+    /// Artwork for a phone at [`ControlProtocol::LARGE_ARTWORK_VERSION`] or
+    /// later on an inexpensive path. Base64 (≈ 54.6 KiB, plus about 1.6 % for
+    /// the escaped `/`) still leaves ≈ 9 KiB of the 64 KiB frame;
+    /// [`NowPlayingInfo::outgoing`] checks the real frame anyway.
+    pub const LARGE_ARTWORK_BYTES: usize = 40 * 1024;
+
+    /// The artwork budget for one phone: [`Self::LARGE_ARTWORK_BYTES`] when
+    /// its hello reports [`ControlProtocol::LARGE_ARTWORK_VERSION`] or later
+    /// and its path is not expensive, else [`Self::MAX_ARTWORK_BYTES`].
+    pub fn artwork_limit(hello: Option<&PhoneHello>) -> usize {
+        match hello {
+            Some(hello)
+                if hello.protocol_version.unwrap_or(1) >= ControlProtocol::LARGE_ARTWORK_VERSION
+                    && hello.expensive_path != Some(true) =>
+            {
+                Self::LARGE_ARTWORK_BYTES
+            }
+            _ => Self::MAX_ARTWORK_BYTES,
+        }
+    }
+
+    /// This value as one phone receives it: `artwork` when it fits `limit`,
+    /// else `compact_artwork` (the same picture within
+    /// [`Self::MAX_ARTWORK_BYTES`]) when that fits, else none. The artwork is
+    /// also dropped when the whole frame would exceed
+    /// [`ControlProtocol::MAX_FRAME_BYTES`] (a peer closes the connection on
+    /// an oversized frame).
+    pub fn outgoing(&self, limit: usize, compact_artwork: Option<&[u8]>) -> NowPlayingInfo {
+        let mut info = self.clone();
+        let candidates: Vec<Vec<u8>> = [self.artwork.as_deref(), compact_artwork]
+            .into_iter()
+            .flatten()
+            .filter(|artwork| artwork.len() <= limit)
+            .map(<[u8]>::to_vec)
+            .collect();
+        for candidate in candidates {
+            info.artwork = Some(candidate);
+            if ControlMessage::NowPlaying(Some(info.clone())).payload().len()
+                <= ControlProtocol::MAX_FRAME_BYTES
+            {
+                return info;
+            }
+        }
+        info.artwork = None;
+        info
+    }
 
     /// Swift `init` with its defaults: optionals `None`, `can_control` true.
     pub fn new(title: impl Into<String>, is_playing: bool) -> Self {

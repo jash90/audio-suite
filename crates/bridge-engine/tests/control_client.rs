@@ -19,7 +19,7 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 /// version-1 envelope, empty tailnet list left out).
 const HELLO_JSON: &str = concat!(
     r#"{"hello":{"expensivePath":false,"network":"wired","phoneID":"rid-1","#,
-    r#""phoneName":"Desk PC 7KQ2","receiverService":"Desk PC 7KQ2"},"type":"hello","v":1}"#
+    r#""phoneName":"Desk PC 7KQ2","protocolVersion":6,"receiverService":"Desk PC 7KQ2"},"type":"hello","v":1}"#
 );
 
 fn listener() -> (TcpListener, SocketAddr) {

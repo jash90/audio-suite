@@ -2,7 +2,9 @@
 
 use bridge_core::source_tag;
 use bridge_proto::arbiter::SourceArbiter;
-use bridge_proto::control::{ControlMessage, ControlProtocol, ControlProtocolError, SourceStatus};
+use bridge_proto::control::{
+    ControlMessage, ControlProtocol, ControlProtocolError, PhoneHello, SourceStatus,
+};
 use bridge_proto::framing::ControlFrameDecoder;
 use bridge_proto::media::{
     parse_iso8601, MediaCommand, MediaControlRouter, MediaRemoteAdapterStream, MediaRoute,
@@ -90,7 +92,7 @@ fn round_trips() {
 /// "Version 1 messages keep v:1 on the wire, the new ones carry v:2"
 #[test]
 fn per_message_version() {
-    assert_eq!(ControlProtocol::VERSION, 5);
+    assert_eq!(ControlProtocol::VERSION, 6);
     for message in version_1_messages() {
         assert_eq!(message.required_version(), 1);
         let probe: serde_json::Value = serde_json::from_slice(&message.payload()).unwrap();
@@ -152,6 +154,103 @@ fn artwork_fits() {
     assert!(
         ControlMessage::NowPlaying(Some(info)).payload().len() < ControlProtocol::MAX_FRAME_BYTES
     );
+}
+
+// MARK: - Artwork capability (ArtworkTests.swift)
+
+fn hello(version: Option<i64>, expensive: Option<bool>) -> PhoneHello {
+    PhoneHello {
+        expensive_path: expensive,
+        protocol_version: version,
+        ..PhoneHello::new("P1", "iPhone", "iPhone")
+    }
+}
+
+/// "Only a version 6 phone on an inexpensive path gets the large artwork budget"
+#[test]
+fn artwork_limit() {
+    let (small, large) = (NowPlayingInfo::MAX_ARTWORK_BYTES, NowPlayingInfo::LARGE_ARTWORK_BYTES);
+    assert_eq!(ControlProtocol::LARGE_ARTWORK_VERSION, 6);
+    assert_eq!(small, 24 * 1024);
+    assert_eq!(large, 40 * 1024);
+    assert_eq!(NowPlayingInfo::artwork_limit(None), small);
+    assert_eq!(NowPlayingInfo::artwork_limit(Some(&hello(None, None))), small);
+    assert_eq!(NowPlayingInfo::artwork_limit(Some(&hello(Some(5), None))), small);
+    assert_eq!(NowPlayingInfo::artwork_limit(Some(&hello(Some(6), None))), large);
+    assert_eq!(NowPlayingInfo::artwork_limit(Some(&hello(Some(6), Some(false)))), large);
+    assert_eq!(NowPlayingInfo::artwork_limit(Some(&hello(Some(6), Some(true)))), small);
+}
+
+/// "Each phone gets the artwork its budget allows: large, compact or none"
+#[test]
+fn outgoing_artwork() {
+    let large = vec![1u8; 30 * 1024];
+    let compact = vec![2u8; 20 * 1024];
+    let info = NowPlayingInfo { artwork: Some(large.clone()), ..track() };
+    let pick = |limit: usize, compact: Option<&[u8]>| info.outgoing(limit, compact).artwork;
+    assert_eq!(pick(NowPlayingInfo::LARGE_ARTWORK_BYTES, Some(&compact)), Some(large.clone()));
+    assert_eq!(pick(NowPlayingInfo::MAX_ARTWORK_BYTES, Some(&compact)), Some(compact.clone()));
+    assert_eq!(pick(NowPlayingInfo::MAX_ARTWORK_BYTES, None), None);
+    assert_eq!(pick(10 * 1024, Some(&compact)), None);
+    let small = NowPlayingInfo { artwork: Some(compact.clone()), ..track() };
+    assert_eq!(small.outgoing(NowPlayingInfo::MAX_ARTWORK_BYTES, Some(&compact)), small);
+}
+
+/// "Artwork that would push the frame past maxFrameBytes falls back to compact, then to none"
+#[test]
+fn outgoing_frame_guard() {
+    let compact = vec![2u8; 8 * 1024];
+    let mut info = NowPlayingInfo {
+        artwork: Some(vec![1u8; NowPlayingInfo::LARGE_ARTWORK_BYTES]),
+        title: "t".repeat(12 * 1024),
+        ..track()
+    };
+    let fallback = info.outgoing(NowPlayingInfo::LARGE_ARTWORK_BYTES, Some(&compact));
+    assert_eq!(fallback.artwork, Some(compact.clone()));
+    assert!(ControlMessage::NowPlaying(Some(fallback)).payload().len() <= ControlProtocol::MAX_FRAME_BYTES);
+    info.title = "t".repeat(60 * 1024);
+    assert_eq!(info.outgoing(NowPlayingInfo::LARGE_ARTWORK_BYTES, Some(&compact)).artwork, None);
+}
+
+/// "A frame with the largest large artwork (random bytes, so escaped slashes) and long texts fits"
+#[test]
+fn large_artwork_fits() {
+    // Deterministic pseudo-random bytes: base64 then holds about 1/64 "/".
+    let mut state = 1u64;
+    let artwork: Vec<u8> = (0..NowPlayingInfo::LARGE_ARTWORK_BYTES)
+        .map(|_| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 56) as u8
+        })
+        .collect();
+    let info = NowPlayingInfo {
+        artwork: Some(artwork),
+        title: "Ż".repeat(512),
+        artist: Some("a/b".repeat(300)),
+        album: Some("c".repeat(1024)),
+        app: Some("Google Chrome".into()),
+        ..track()
+    };
+    let payload = ControlMessage::NowPlaying(Some(info.clone())).payload();
+    assert!(payload.len() <= ControlProtocol::MAX_FRAME_BYTES - 4 * 1024, "{}", payload.len());
+    assert_eq!(info.outgoing(NowPlayingInfo::LARGE_ARTWORK_BYTES, None).artwork, info.artwork);
+}
+
+/// "hello carries the phone's version and keeps v:1; a hello without it still decodes"
+#[test]
+fn hello_protocol_version() {
+    let message = ControlMessage::Hello(hello(Some(ControlProtocol::VERSION), None));
+    let payload = message.payload();
+    let json: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(json["v"].as_i64(), Some(1));
+    assert_eq!(json["hello"]["protocolVersion"].as_i64(), Some(6));
+    assert_eq!(ControlMessage::decode(&payload), Ok(message));
+    let old = br#"{"hello":{"phoneID":"P1","phoneName":"iPhone","receiverService":"iPhone"},"type":"hello","v":1}"#;
+    let Ok(ControlMessage::Hello(decoded)) = ControlMessage::decode(old) else {
+        panic!("not a hello");
+    };
+    assert_eq!(decoded.protocol_version, None);
+    assert_eq!(NowPlayingInfo::artwork_limit(Some(&decoded)), NowPlayingInfo::MAX_ARTWORK_BYTES);
 }
 
 // MARK: - Routing

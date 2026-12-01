@@ -149,6 +149,8 @@ func controlCatalog() -> [(String, ControlMessage, Bool)] {
         receiverService: "Bartłomiej’s iPhone K7QZ", tailnetAddresses: ["100.101.102.103", "fd7a:115c:a1e0::1"],
         network: "cellular", expensivePath: true)
     let minimalHello = PhoneHello(phoneID: "phone-1", phoneName: "iPhone", receiverService: "iPhone 2345")
+    let v6Hello = PhoneHello(
+        phoneID: "phone-1", phoneName: "iPhone", receiverService: "iPhone 2345", protocolVersion: 6)
     let fullStatus = SourceStatus(
         sourceID: "mac-1", name: "Studio Mac \"Ü\"", sourceTag: SourceTag.make(sourceID: "mac-1"),
         driverInstalled: true, outputIsOurs: true, streamingToYou: true, streamingTo: "iPhone 2345",
@@ -168,6 +170,7 @@ func controlCatalog() -> [(String, ControlMessage, Bool)] {
     var list: [(String, ControlMessage, Bool)] = [
         ("hello-minimal", .hello(minimalHello), false),
         ("hello-full", .hello(fullHello), false),
+        ("hello-v6", .hello(v6Hello), false),
         ("connect", .connect, false),
         ("disconnect", .disconnect, false),
         ("release", .release(byName: "Studio Mac / Łódź"), false),
