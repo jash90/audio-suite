@@ -6,6 +6,7 @@ members = [
     "crates/bridge-proto",
     "crates/audio-io",
     "crates/discovery",
+    "crates/bt-idle",
     "crates/bridge-engine",
     "crates/suite-ffi",
     "crates/peer-link",

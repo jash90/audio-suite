@@ -8,9 +8,9 @@ cd "$(dirname "$0")/.."
 status=0
 run() { echo "== $*"; "$@" >/dev/null 2>"${TMPDIR:-/tmp}/check-targets.err" && echo "   ok" || { echo "   FAILED"; tail -3 "${TMPDIR:-/tmp}/check-targets.err"; status=1; }; }
 
-# Pure crates, the device/discovery traits and the peer-link core (no backend features) on all five targets.
+# Pure crates, bt-idle (objc2 on macOS, zbus on Linux), the device/discovery traits and the peer-link core (no backend features) on all five targets.
 for target in aarch64-apple-darwin aarch64-apple-ios aarch64-linux-android x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
-  run cargo check -p bridge-core -p bridge-proto -p audio-io -p discovery -p peer-link --target "$target"
+  run cargo check -p bridge-core -p bridge-proto -p audio-io -p discovery -p bt-idle -p peer-link --target "$target"
 done
 
 # peer-link's macOS adapters (keychain, IOBluetooth).

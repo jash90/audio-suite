@@ -3,6 +3,7 @@
 //! Arguments are parsed by hand (std only): a handful of flags, no need for
 //! a parser crate.
 
+mod bt_idle;
 mod identity;
 mod list;
 mod peer;
@@ -22,6 +23,10 @@ const USAGE_HEAD: &str = "usage:
                 [--source <Mac name | host:port>] [--log-dir DIR] [--volume 0..1]
       Play a Mac's audio here. Without --source the first Mac found gets a
       hello and its menu decides; --source also sends connect.
+  suite bt-idle [--minutes N] [--grace S] [--exclude NAME]... [--dry-run]
+      macOS: disconnect Bluetooth headphones after N minutes (default 10) of
+      output silence, with an S-second warning (default 30). --exclude skips
+      devices whose name contains NAME. --dry-run only logs the disconnect.
   suite send
       The desktop sender (milestone M3).
 ";
@@ -75,6 +80,31 @@ fn parse_receive(args: impl Iterator<Item = String>) -> Result<ReceiveOptions, S
     Ok(options)
 }
 
+fn parse_bt_idle(args: impl Iterator<Item = String>) -> Result<bt_idle::BtIdleOptions, String> {
+    let mut options = bt_idle::BtIdleOptions::default();
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, v)) if flag.starts_with("--") => (flag.to_owned(), Some(v.to_owned())),
+            _ => (arg.clone(), None),
+        };
+        match flag.as_str() {
+            "--minutes" => {
+                let text = value(&flag, inline, &mut args)?;
+                options.minutes = text.parse::<f64>().ok().filter(|m| m.is_finite() && *m > 0.0).ok_or(format!("bad --minutes \"{text}\""))?;
+            }
+            "--grace" => {
+                let text = value(&flag, inline, &mut args)?;
+                options.grace_seconds = text.parse::<f64>().ok().filter(|g| g.is_finite() && *g >= 0.0).ok_or(format!("bad --grace \"{text}\""))?;
+            }
+            "--exclude" => options.exclude.push(value(&flag, inline, &mut args)?),
+            "--dry-run" => options.dry_run = true,
+            other => return Err(format!("unknown option \"{other}\"")),
+        }
+    }
+    Ok(options)
+}
+
 fn run_list(args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut devices = false;
     let mut seconds = 3.0;
@@ -111,6 +141,10 @@ fn main() -> ExitCode {
         },
         "peer" => match peer::parse(args) {
             Ok(command) => peer::run(command),
+            Err(message) => return usage_error(&message),
+        },
+        "bt-idle" => match parse_bt_idle(args) {
+            Ok(options) => bt_idle::run(options),
             Err(message) => return usage_error(&message),
         },
         "send" => {
@@ -166,6 +200,19 @@ mod tests {
         assert_eq!(options.source.as_deref(), Some("studio:49001"));
         assert_eq!(options.log_dir, Some(PathBuf::from("/tmp/x")));
         assert_eq!(options.volume, 0.5);
+    }
+
+    #[test]
+    fn bt_idle_flags_parse() {
+        let parse = |a: &[&str]| parse_bt_idle(a.iter().map(|s| s.to_string()));
+        let o = parse(&["--minutes", "1.5", "--grace=10", "--exclude", "Sony", "--exclude=Buds", "--dry-run"]).unwrap();
+        assert_eq!((o.minutes, o.grace_seconds, o.dry_run), (1.5, 10.0, true));
+        assert_eq!(o.exclude, ["Sony", "Buds"]);
+        assert_eq!(parse(&[]).unwrap(), bt_idle::BtIdleOptions::default());
+        assert!(parse(&["--minutes", "0"]).is_err());
+        assert!(parse(&["--grace", "-1"]).is_err());
+        assert!(parse(&["--exclude"]).is_err());
+        assert!(parse(&["--bogus"]).is_err());
     }
 
     #[test]
