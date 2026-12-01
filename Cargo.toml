@@ -1,6 +1,14 @@
 [workspace]
 resolver = "2"
-members = ["crates/bridge-core", "crates/bridge-opus", "crates/bridge-proto"]
+members = [
+    "crates/bridge-core",
+    "crates/bridge-opus",
+    "crates/bridge-proto",
+    "crates/audio-io",
+    "crates/discovery",
+    "crates/bridge-engine",
+    "apps/cli",
+]
 exclude = ["crates/bridge-proto/fuzz"]
 
 [workspace.package]

@@ -1,0 +1,16 @@
+[package]
+name = "audio-io"
+version = "0.1.0"
+description = "Audio device traits (sink, source, clock) and the cpal backend."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+cpal = ["dep:cpal"]
+
+[dependencies]
+bridge-core = { path = "../bridge-core" }
+cpal = { version = "0.18", optional = true }

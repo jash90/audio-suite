@@ -1,0 +1,17 @@
+[package]
+name = "suite-cli"
+version = "0.1.0"
+description = "The `suite` command: receive, send, list."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "suite"
+path = "src/main.rs"
+
+[dependencies]
+bridge-engine = { path = "../../crates/bridge-engine" }
+audio-io = { path = "../../crates/audio-io", features = ["cpal"] }
+discovery = { path = "../../crates/discovery", features = ["mdns"] }
