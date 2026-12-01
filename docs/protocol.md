@@ -7,10 +7,19 @@ This document is extracted from the Swift code of mac-audio-bridge at commit
 Where the code and the original brief disagree, the code wins. The
 differences are listed in [Discrepancies](#discrepancies).
 
-Rust status: the audio path (sections 1–4) is implemented in
-`crates/bridge-core` and checked byte for byte against Swift by
-`scripts/compat-check.sh`. The control protocol (section 5) and discovery
-(section 6) are specified here but **not implemented in Rust yet**.
+Rust status:
+
+- **Implemented** in `crates/bridge-core` and checked against Swift by
+  `scripts/compat-check.sh`:
+  - the audio format (section 1)
+  - the playback datagram and redundancy packer (section 2)
+  - the jitter buffer (section 7)
+- **Specified here, not implemented in Rust yet:**
+  - the quality ladders
+  - the keepalive (section 3)
+  - the mic datagram (section 4)
+  - the control protocol (section 5)
+  - discovery (section 6)
 
 All integers are big-endian.
 
@@ -135,12 +144,12 @@ messages always go out as `v: 1`, so old Macs keep working.
 | `hello` | phone→Mac | 1 | `hello`: {phoneID, phoneName, receiverService, tailnetAddresses?, network?, expensivePath?} |
 | `connect` | phone→Mac | 1 | — |
 | `disconnect` | phone→Mac | 1 | — |
-| `release` | phone→Mac | 1 | `byName` |
+| `release` | phone→Mac | 1 | `byName` (like disconnect, because another named Mac took the phone over) |
 | `setVolume` | phone→Mac | 1 | `volume` (Float 0…1) |
 | `setMuted` | phone→Mac | 1 | `muted` |
 | `setQuality` | phone→Mac | 1 | `quality` (StreamQuality raw string) |
-| `claim` | phone→Mac | 1 | — |
 | `status` | Mac→phone | 1 | `status`: SourceStatus (on change and every 2 s) |
+| `claim` | Mac→phone | 1 | — (the Mac's user picked our output; the phone makes this Mac active and releases the others) |
 | `media` | phone→Mac | 2 | `media`: play / pause / togglePlayPause / nextTrack / previousTrack |
 | `nowPlaying` | Mac→phone | 2 | `nowPlaying`: {title, artist?, album?, app?, isPlaying, duration?, elapsed?, artwork? (JPEG ≤ 24 KiB, base64), canControl} or null |
 | `micState` | phone→Mac | 4 | `mic`: {armed, sending, muted, problem?} |

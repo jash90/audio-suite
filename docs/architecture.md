@@ -103,7 +103,7 @@ Revisit the decision if:
 
 | Target | Toolchain | Artefact | Status here |
 |---|---|---|---|
-| macOS arm64/x86_64 | Rust + Apple clang | static lib → XCFramework slice; `uniffi-bindgen` Swift | **built and tested** (`cargo test`: 70 pass) [Certain] |
+| macOS arm64/x86_64 | Rust + Apple clang | static lib → XCFramework slice; `uniffi-bindgen` Swift | arm64 **built and tested** (`cargo test`: 70 pass). x86_64 not built [Certain] |
 | iOS arm64 (+ sim) | Rust `aarch64-apple-ios`, `aarch64-apple-ios-sim`; **needs full Xcode** for the iphoneos SDK | XCFramework | `bridge-core` `cargo check` **passes**. `bridge-opus` **fails: no iphoneos SDK** (only Command Line Tools installed) [Certain] |
 | Android arm64 (+ armv7, x86_64) | Rust + NDK r27 clang (`cargo-ndk` later) | `.so` per ABI + UniFFI Kotlin | `bridge-core` check passes. Whole workspace **compiles and links** for `aarch64-linux-android` (test binaries are ARM64 ELF). **Not executed** (no device run) [Certain] |
 | Windows x64/arm64 | MSVC; `cc` builds libopus with cl.exe | Tauri bundle (MSI/NSIS) | `bridge-core` check passes. `bridge-opus` **not checked** (needs MSVC or cross toolchain) [Certain] |
@@ -126,17 +126,21 @@ libopus decision:
 - **What we use:** our own `bridge-opus` crate. It builds the same vendored
   libopus 1.5.2 sources as the Swift package, with the same defines
   (`OPUS_BUILD USE_ALLOCA HAVE_LRINT(F)`, `-O2`, float path, no dnn/), through
-  the `cc` crate, with about 15 handwritten FFI declarations.
+  the `cc` crate, with 9 handwritten FFI function declarations.
   - Rust and Swift run the same codec version and flags, which made the
     output bit-identical on this Mac [Certain].
   - No cmake, no libclang, no system libopus.
   - C varargs `opus_*_ctl` can be called directly from Rust.
-- **Rejected: `audiopus` / `opus` crates.** `audiopus_sys` bundles an older
-  libopus and builds it with cmake [Likely, from the crate's build script
-  seen in the past; not re-checked today]. A version mismatch would break
-  the bit-exact guarantee.
+- **Rejected: `audiopus` / `opus` crates.** `audiopus_sys` 0.2.2 (the
+  latest) builds its bundled libopus with `cmake::build` (`build.rs` line 50).
+  That bundled libopus predates 1.5: its headers have no DRED/OSCE controls.
+  [Certain, crate source read today] A different libopus version would break
+  the bit-exact guarantee, and cmake becomes a build dependency on every
+  host.
 - **Rejected: bindgen.** It needs libclang on every build host for an API
-  of six functions.
+  of nine functions.
+- This is a third route beside the brief's two options ("existing crate or
+  bindgen"): `cc` + handwritten FFI.
 
 ## 5. Milestones (order and why)
 

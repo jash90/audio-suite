@@ -19,11 +19,13 @@ Sources of features (MAB and BTI: read from their code, not READMEs):
 
 Every rating carries a confidence mark:
 
-- **V** (verified) means one of three things:
-  - the macOS column: read in the source repo's code, MAB and BTI only (file named in the
-    Notes section);
-  - core logic: run here (Rust tests);
-  - other platforms: checked today against vendor docs (linked).
+- **V** (verified) means one of two things:
+  - the macOS column: read in the source repo's code, MAB and BTI only (the component is named
+    in the Notes section);
+  - other platforms: checked today against vendor docs (linked in the cell).
+- **I** (inferred) marks pure logic with no OS API involved (crypto, DSP,
+  state machines, trust rule). It is portable Rust by construction, but it
+  has not been written or run in Rust yet. [Likely]
 - **U** (unverified) means it comes from my knowledge of the platform API and
   was not checked in this session. Treat U as [Likely], not [Certain].
 
@@ -43,16 +45,16 @@ control over DDC/CI, so that PAA feature depends on a private macOS interface.
 | Virtual output device "send to phone" | ✅ V | 🟡 V | ✅ U | ❌ U | ❌ U |
 | Phone mic → computer virtual mic | ✅ V | 🟡 V | ✅ U | — | — |
 | Phone as mic source | — | — | — | 🟡 V | 🟡 U |
-| Remote control + Now Playing | ✅ V | ✅ U | ✅ U | 🟡 V | ✅ U |
-| Discovery + Internet mode | ✅ V | ✅ U | ✅ U | ✅ V | 🟡 U |
-| BT disconnect on idle | ✅ V | 🟡 U | ✅ U | ❌ U | ❌ V |
+| Remote control + Now Playing | 🟡 V | ✅ U | ✅ U | 🟡 V | ✅ U |
+| Discovery + Internet mode | ✅ V | ✅ U | ✅ U | 🟡 V | 🟡 U |
+| BT disconnect on idle | ✅ V | 🟡 U | ✅ U | ❌ U | ❌ U |
 | Per-app volume / mute | ✅ U | ✅ U | ✅ U | ❌ U | ❌ U |
 | Per-app capture + EQ | 🟡 U | 🟡 V | ✅ U | ❌ U | ❌ U |
 | Multi-output | ✅ U | 🟡 U | ✅ U | ❌ U | ❌ U |
 | DDC monitor volume | 🟡 U | ✅ U | 🟡 U | — | — |
 | BT peripheral handoff | 🟡 U | 🟡 U | ✅ U | ❌ U | ❌ U |
-| Encrypted peer protocol (PH) | ✅ I | ✅ V | ✅ V | ✅ V | ✅ V |
-| Pure DSP code (EQ, preset import, loudness, leveler, limiter)¹ | ✅ I | ✅ V | ✅ V | ✅ V | ✅ V |
+| Encrypted peer protocol (PH) | ✅ I | ✅ I | ✅ I | ✅ I | ✅ I |
+| Pure DSP code (EQ, preset import, loudness, leveler, limiter)¹ | ✅ I | ✅ I | ✅ I | ✅ I | ✅ I |
 
 ¹ The DSP code is portable. On mobile it can only process the app's own
 playback (for example the receiver), not other apps.
@@ -61,10 +63,10 @@ Count of the 15 groups:
 
 | Platform | ✅ full | 🟡 partial | ❌ impossible | — n/a |
 |---|---|---|---|---|
-| macOS | 11 | 3 | 0 | 1 |
+| macOS | 10 | 4 | 0 | 1 |
 | Windows | 8 | 6 | 0 | 1 |
 | Linux | 13 | 1 | 0 | 1 |
-| iOS | 4 | 2 | 7 | 2 |
+| iOS | 3 | 3 | 7 | 2 |
 | Android | 4 | 3 | 6 | 2 |
 
 [Certain]: mobile is a **companion**, not a peer. It can be a receiver, a mic,
@@ -87,7 +89,7 @@ disconnect other apps' audio or devices.
 | Media commands (play/pause/next) | ✅ V MRMediaRemoteSendCommand via dlsym; CGEvent media key fallback needs Accessibility | ✅ U GSMTC `TryTogglePlayPauseAsync` | ✅ U MPRIS `PlayPause` | — (sender of commands ✅) | ✅ U `MediaController.transportControls` |
 | Bonjour advertise + browse | ✅ V NWListener / NWBrowser | ✅ U `DnsServiceRegister/Browse` (Win10+) or `mdns-sd` crate | ✅ U Avahi D-Bus or `mdns-sd` | ✅ V NWBrowser + local-network permission; raw multicast from Rust needs the restricted `com.apple.developer.networking.multicast` entitlement, so use Network.framework | 🟡 U `NsdManager` (flaky TXT on old versions) or `mdns-sd` + `WifiManager.MulticastLock` |
 | Internet mode via Tailscale | ✅ V `tailscale status --json` | ✅ U same CLI | ✅ U same CLI | 🟡 V no CLI; detects 100.64/10 addresses only (MAB iOS does exactly this) | 🟡 U same as iOS |
-| Control trust (LAN + tailnet only) | ✅ V pure logic | ✅ V | ✅ V | ✅ V | ✅ V |
+| Control trust (LAN + tailnet only) | ✅ V pure logic | ✅ I | ✅ I | ✅ I | ✅ I |
 | Launch at login / background agent | ✅ V SMAppService | ✅ U registry `Run` key / Task Scheduler | ✅ U XDG autostart / systemd user unit | — | 🟡 U boot receiver + foreground service; OEM battery killers |
 
 ### BTI: BT Audio Idle Disconnect
@@ -96,9 +98,9 @@ disconnect other apps' audio or devices.
 |---|---|---|---|---|---|
 | "Output silent" detection | ✅ V `kAudioDevicePropertyDeviceIsRunningSomewhere` on the default output, 6 s confirm on start, none on stop | ✅ U `IAudioSessionManager2` session states / `IAudioMeterInformation` | ✅ U PipeWire node state `running`/`idle`/`suspended` | ❌ U no view of other apps' output | 🟡 U `AudioManager.isMusicActive` / playback callback: detection only |
 | List connected BT headphones | ✅ V IOBluetooth paired devices, CoD major class 0x04, `isConnected` | ✅ U `Windows.Devices.Enumeration` + BT audio endpoints | ✅ U BlueZ `org.bluez.Device1` (Connected, Class/Icon) | ❌ U CoreBluetooth sees only BLE GATT, not A2DP | 🟡 U `BluetoothA2dp.getConnectedDevices` (BLUETOOTH_CONNECT) |
-| Disconnect headphones | ✅ V IOBluetooth `closeConnection` | 🟡 U no documented A2DP-disconnect API. Known workarounds: `BluetoothSetServiceState` on the audio service, or the KS "one-shot disconnect" property on the BT audio endpoint; both undocumented or fragile | ✅ U `Device1.Disconnect()` on D-Bus, no root (polkit default for the active session) | ❌ U | ❌ V `disconnect` / `setConnectionPolicy` need `BLUETOOTH_PRIVILEGED`, a platform-signature permission ([AOSP system API](https://android.googlesource.com/platform/packages/modules/Bluetooth/+/c1a809d233/framework/api/system-current.txt)) |
+| Disconnect headphones | ✅ V IOBluetooth `closeConnection` | 🟡 U no documented A2DP-disconnect API. Known workarounds: `BluetoothSetServiceState` on the audio service, or the KS "one-shot disconnect" property on the BT audio endpoint; both undocumented or fragile | ✅ U `Device1.Disconnect()` on D-Bus, no root (polkit default for the active session) | ❌ U | ❌ U `setConnectionPolicy` is a system API that needs `BLUETOOTH_PRIVILEGED` ([AOSP system API, checked](https://android.googlesource.com/platform/packages/modules/Bluetooth/+/c1a809d233/framework/api/system-current.txt)). `disconnect` is hidden and its exact permission was not confirmed. Neither is available to a normal store app [Likely] |
 | App whitelist (do not disconnect while app X runs) | ✅ V NSWorkspace running apps | ✅ U process snapshot (Toolhelp32) | ✅ U `/proc` | ❌ U | ❌ U (`UsageStats` gives foreground history only, with a special permission) |
-| Timeout / grace / snooze / cooldown state machine | ✅ V (600 / 30 / 300 / 60 s defaults) | ✅ V pure logic (port needs an injectable clock; BTI has no tests for it) | ✅ V | — | — |
+| Timeout / grace / snooze / cooldown state machine | ✅ V (600 / 30 / 300 / 60 s defaults) | ✅ I pure logic (port needs an injectable clock; BTI has no tests for it) | ✅ I | — | — |
 | Pause on sleep / disconnect on sleep | ✅ V NSWorkspace sleep notifications | ✅ U `WM_POWERBROADCAST` / `PowerRegisterSuspendResumeNotification` | ✅ U logind `PrepareForSleep` | — | — |
 | Notification with "Cancel" action | ✅ V UNUserNotificationCenter | ✅ U toast with button (needs AUMID / packaged app or shortcut) | ✅ U `org.freedesktop.Notifications` actions | — | — |
 | Self-update (GitHub release, sha256, codesign check) | ✅ V | ✅ U MSIX/winget or own updater + Authenticode | 🟡 U distro packages / Flatpak; self-update is unusual | ❌ U store only | 🟡 U store; sideload update needs `REQUEST_INSTALL_PACKAGES` |
@@ -130,7 +132,7 @@ disconnect other apps' audio or devices.
 | Hand-over: one computer releases the peripherals, the other adopts them; peers keep a shared peripheral list | ✅ U | ✅ U (needs the two rows above) | ✅ U | ❌ U | ❌ U |
 | Hotkey / URL scheme / auto-switch when a display connects / hand-over on sleep | ✅ U global hotkeys, display reconfiguration callback, sleep notifications | ✅ U `RegisterHotKey`, `WM_DISPLAYCHANGE`, power notifications | 🟡 U hotkeys on Wayland as above; udev DRM events | — | — |
 
-## Notes per macOS rating (where in the code)
+## Notes per macOS rating (which component of the source repo)
 
 - MAB:
   - `Packages/BridgeCore/*` (protocol, jitter buffer, Opus)
