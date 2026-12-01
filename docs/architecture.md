@@ -58,9 +58,9 @@ ring → encoder thread).
 | `bridge-core` | **done** | AudioFormat, AudioPacket/AudioDatagram v6, RedundancyPacker, DelayHistogram, JitterBuffer, SPSC ring | none |
 | `bridge-opus` | **done** | vendored libopus 1.5.2 built by `cc`, handwritten FFI, safe Encoder/Decoder | C compiler for target |
 | `bridge-proto` | **done (M1)** | ControlProtocol v5 (envelopes, Swift-exact JSON, framing decoder, fuzzed), media control and NowPlaying, MicDatagram v5 + packer + frame reader, keepalive, trust rule, quality ladders and data rate, receiver selection/liveness, source arbiter, path failover, Tailscale status parser | `serde`, `serde_json`, `unicode-segmentation` |
-| `bridge-engine` | **receiver done (M2)** | receiver: UDP ingest + keepalives, control client, playout renderer pulled in the device callback (reader → resampler → gain), sink supervisor (watchdog, device errors, default-output changes), stats JSONL; later the sender pipeline (encoder, packer, path failover, source arbitration), all behind traits | `socket2` |
-| `audio-io` | **cpal sink done (M2)** | traits `AudioSink` (pulls a `RenderSource` in the callback), `AudioSource` (fills an SPSC ring, M3), `SystemCapture`; cpal sink pinned to a device id (never cpal's self-rerouting default stream), 5 ms device buffer like iOS, never plays to Mac Audio Bridge's virtual devices; callback timing and output-latency counters; feature-gated backends: `macos-tap` (objc2 + CATapDescription), `wasapi-loopback` / `wasapi-process-loopback` (`windows` crate), `pipewire` (`pipewire-rs`), `aaudio` (through cpal/oboe) | per backend |
-| `discovery` | **mdns-sd done (M2)** | trait `Discovery`; `mdns-sd` backend (desktop, Android with multicast lock); on Apple a **foreign trait implemented in Swift** with Network.framework | `mdns-sd` |
+| `bridge-engine` | **receiver done (M2), macOS sender (M3.1)** | receiver: UDP ingest + keepalives, control client, playout renderer pulled in the device callback (reader → resampler → gain), sink supervisor (watchdog, device errors, default-output changes), stats JSONL. Sender (M3.1, see below): frame encoder and framing loop golden-tested against the Swift Mac sender, sender core (source → resampler → 5 ms frames → packer), own clock for a starved source, control listener + control state machine (port of the Mac sender's remote logic), UDP socket with keepalive liveness, service threads and stats JSONL. Later: Internet path, path failover, mic return | `socket2` |
+| `audio-io` | **cpal sink done (M2), cpal capture (M3.1)** | traits `AudioSink` (pulls a `RenderSource` in the callback), `AudioSource` (fills an SPSC ring: cpal input devices, or an output device captured as a loopback, on macOS 14.6+ a Core Audio process tap of that device), `SystemCapture`; cpal sink pinned to a device id (never cpal's self-rerouting default stream), 5 ms device buffer like iOS, never plays to Mac Audio Bridge's virtual devices; callback timing and output-latency counters; feature-gated backends: `macos-tap` (objc2 + CATapDescription), `wasapi-loopback` / `wasapi-process-loopback` (`windows` crate), `pipewire` (`pipewire-rs`), `aaudio` (through cpal/oboe) | per backend |
+| `discovery` | **mdns-sd done (M2)** | trait `Discovery`; `mdns-sd` backend (desktop, Android with multicast lock); on Apple, advertising goes through the system daemon (`dns_sd`), which reports the registered name (renamed on a conflict); in the apps a **foreign trait implemented in Swift** with Network.framework | `mdns-sd` |
 | `bt-idle` | **done (M6, live test pending)** | BTI idle-disconnect (macOS input: CoreAudio `DeviceIsRunningSomewhere` listeners on Bluetooth outputs, `suite bt-idle`): `IdleController` (idle timer, grace window, snooze, cooldown, sleep, per-device exceptions) on an injected `audio_io::Clock`, `PlaybackDetector` (confirm window), `SilenceCounter`, settings (Swift-compatible JSON); backends behind `BtBackend`: IOBluetooth `closeConnection` (objc2, macOS), BlueZ `Device1.Disconnect` (`zbus`, Linux; logic tested with a fake), Windows notification-only | `objc2` (macOS), `zbus` (Linux) |
 | `bt-control` | | BTI state machine (pure, injected clock) + backends: IOBluetooth (objc2), BlueZ (`zbus`), Windows best-effort | per backend |
 | `dsp` | **M7a done** | done: RBJ-cookbook biquads (peaking, low/high shelf, low/high pass), cascaded EQ (16 slots, smoothed updates; a 10-band EQ is `with_peaking_bands` + ISO 266 octave centres), smoothed gain stage, stereo-linked lookahead peak limiter; f32 interleaved stereo, no allocation in `process` ([clean-room.md](clean-room.md), [m7a-report.md](reports/m7a-report.md)). Planned: AutoEQ preset import, loudness compensation, leveler (clean-room, M7) | none |
@@ -72,6 +72,27 @@ ring → encoder thread).
 The macOS AudioServerPlugIn driver **stays as it is**: C in coreaudiod, out of
 Rust, in the mac-audio-bridge repo. A Rust plug-in would gain nothing, and
 the driver must stay tiny and stable. [Likely]
+
+### The sender (M3.1)
+
+```
+capture (cpal callback) ─► SPSC ring ─► pipeline thread, 2.5 ms tick
+  │ input device, or loopback of           SenderCore: resample to 48 kHz,
+  │ an output device (macOS process tap)   gain, 5 ms frames, Opus/PCM,
+ToneSource (free-running, no device)       RedundancyPacker ─► UdpSender
+                                                               (DSCP EF, voice class)
+control thread: ControlServer (TCP 49001 or any) ─► SenderController ◄─ browse
+  _macaudiobridge._udp; liveness from MABK keepalives every 500 ms; 1 Hz status
+  heartbeat, data usage, sender-stats.jsonl
+```
+
+A live device paces the stream itself: the core encodes what the device
+delivered, as the Swift `FrameConverter` does. The sender clock fills in
+only for a free-running source (the tone) and for a device that stops
+delivering for 60 ms (a loopback with nothing playing, a device that
+stalls): zero frames on the 5 ms grid, sequence and sample time continuous,
+no discontinuity flag. When it falls more than 200 frames behind (a
+suspended process) it re-anchors instead of sending a burst.
 
 ## 3. UI and bindings: options compared
 
@@ -166,7 +187,7 @@ libopus decision:
 | M0 | **Core + Opus + Swift compatibility** (done) | `cargo test` green, `compat-check.sh` green | foundation, proves wire compatibility |
 | M1 | `bridge-proto` (**done**) | control envelopes, framing, mic datagram, keepalive golden-tested against Swift (extend `tools/swift-golden`) | everything that talks to the existing apps needs it |
 | M2 | Desktop **receiver** CLI (**macOS receiver done; 30-min Wi-Fi gate open**: playout in the device callback like iOS, see [reports/m2-report.md](reports/m2-report.md); Linux run 30 min in a PipeWire container without realtime scheduling, Windows compiled, not run) (`cpal` output) on macOS/Windows/Linux | plays a stream from today's Mac sender, Bonjour + control session with the Mac; 30 min on Wi-Fi without device gaps, latency not above iOS in the same `JitterLatencyMode` | first cross-platform user value, at zero risk to the existing apps |
-| M3 | Desktop **sender** on Windows (WASAPI loopback) and Linux (PipeWire monitor) | today's iPhone app plays Windows/Linux audio unchanged | the main new capability: MAB beyond the Mac |
+| M3 | Desktop **sender** (**3.1 macOS sender and 3.4 control server built; iPhone live test open**, see [reports/m3-1-report.md](reports/m3-1-report.md); 3.2 Windows WASAPI loopback and 3.3 Linux PipeWire monitor paused) | today's iPhone app plays Windows/Linux audio unchanged | the main new capability: MAB beyond the Mac |
 | M4 | `suite-ffi` + iOS app uses the Rust receiver behind a flag; Android receiver app | A/B listening tests equal; golden tests pass inside the app | migration with a rollback switch |
 | M5 | Tauri 2 tray app for Windows/Linux | device list, connect, quality, volume | UI only after the engine works |
 | M6 | BT idle disconnect | Linux (BlueZ) full, macOS full, Windows best-effort | small, independent, easy to test with an injected clock |
