@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/bridge-core", "crates/bridge-opus"]
+members = ["crates/bridge-core", "crates/bridge-opus", "crates/bridge-proto"]
+exclude = ["crates/bridge-proto/fuzz"]
 
 [workspace.package]
 edition = "2021"
