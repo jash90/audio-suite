@@ -238,7 +238,13 @@ pub fn run(options: ReceiveOptions) -> Result<(), String> {
     }
 
     let mut next_status = Instant::now() + Duration::from_secs(2);
+    let mut reported_restarts = 0;
     while !stop.load(Ordering::SeqCst) {
+        let sink = playout.status();
+        if sink.restarts != reported_restarts {
+            reported_restarts = sink.restarts;
+            println!("{}", restart_note(&sink));
+        }
         while let Ok(event) = browse.try_recv() {
             if control.is_some() {
                 continue;
@@ -328,6 +334,17 @@ fn start_control(
     hello: &bridge_proto::control::PhoneHello,
 ) -> Result<(ControlClient, Receiver<ControlEvent>), String> {
     ControlClient::start(ControlClientConfig::new(target, hello.clone())).map_err(|e| format!("control client: {e}"))
+}
+
+/// One line per output restart: why, how long it took, and the error if the
+/// new start failed.
+fn restart_note(sink: &bridge_engine::PlayoutStatus) -> String {
+    let reason = sink.last_restart.map_or("unknown", bridge_engine::RestartReason::describe);
+    let took = sink.last_restart_ms.map_or_else(String::new, |ms| format!(" in {ms:.0} ms"));
+    match &sink.last_error {
+        Some(error) => format!("output: restart {} ({reason}) failed{took}: {error}", sink.restarts),
+        None => format!("output: restart {} ({reason}){took}", sink.restarts),
+    }
 }
 
 fn handle_control_event(event: ControlEvent, client: &ControlClient, explicit: bool, state: &mut ControlState) {
@@ -441,6 +458,24 @@ fn status_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_note_names_the_reason_and_duration() {
+        use bridge_core::StallReason;
+        use bridge_engine::{PlayoutStatus, RestartReason};
+        let mut sink = PlayoutStatus {
+            restarts: 1,
+            last_restart: Some(RestartReason::Watchdog(StallReason::NothingPlayable)),
+            last_restart_ms: Some(212.4),
+            ..PlayoutStatus::default()
+        };
+        assert_eq!(restart_note(&sink), "output: restart 1 (watchdog: rendering but nothing playable) in 212 ms");
+        sink.last_error = Some("device gone".into());
+        assert_eq!(
+            restart_note(&sink),
+            "output: restart 1 (watchdog: rendering but nothing playable) failed in 212 ms: device gone"
+        );
+    }
 
     #[test]
     fn source_is_an_address_or_a_mac_name() {

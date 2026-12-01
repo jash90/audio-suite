@@ -267,13 +267,13 @@ impl CpalSink {
         let mut slot = SourceSlot { source: Some(source), give_back };
         let mut scratch = vec![0.0f32; SCRATCH_FRAMES * 2];
         let cb_counters = counters.clone();
-        let mut previous_start: Option<Instant> = None;
         device.build_output_stream::<T, _, _>(
             config,
             move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
                 // `Instant::now` reads the monotonic clock without a syscall
                 // on macOS, Linux (vDSO) and Windows (QPC).
                 let started = Instant::now();
+                let gap = cb_counters.mark_callback_start(started);
                 if let Some(source) = slot.source.as_mut() {
                     render_stereo(out, channels, source.as_mut(), &mut scratch, &cb_counters, T::from_sample_);
                 }
@@ -281,8 +281,6 @@ impl CpalSink {
                 if let Some(latency) = timestamp.playback.checked_duration_since(timestamp.callback) {
                     cb_counters.output_latency_ns.store(latency.as_nanos() as u64, Ordering::Relaxed);
                 }
-                let gap = previous_start.map(|previous| started.duration_since(previous));
-                previous_start = Some(started);
                 cb_counters.record_timing(started.elapsed(), gap);
             },
             make_error_callback(counters),

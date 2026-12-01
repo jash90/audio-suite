@@ -33,8 +33,8 @@ pub use cpal_backend::{
 };
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 pub use bridge_core::spsc::{SpscConsumer, SpscProducer};
 
@@ -107,6 +107,22 @@ pub struct StreamCounters {
     /// … and since creation.
     pub max_render_ns: AtomicU64,
     pub max_gap_ns: AtomicU64,
+    /// Start of the last callback, in ns since [`callback_epoch`] (0: none
+    /// yet). The counters outlive a stream, so the first callback after a
+    /// restart measures its gap from the old stream's last callback, and a
+    /// stall that ends in a restart is counted as one gap.
+    pub last_callback_start_ns: AtomicU64,
+}
+
+/// Process-wide origin of [`StreamCounters::last_callback_start_ns`].
+fn callback_epoch() -> Instant {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
+fn nanos_since_epoch(at: Instant) -> u64 {
+    // +1 keeps a callback at the epoch itself distinct from "none yet".
+    at.saturating_duration_since(callback_epoch()).as_nanos() as u64 + 1
 }
 
 /// Callback timing of a window (see [`StreamCounters::take_timing`]).
@@ -140,12 +156,36 @@ impl StreamCounters {
         }
     }
 
+    /// Marks the start of a callback at `started` and returns the gap since
+    /// the previous callback start, across stream restarts (realtime-safe:
+    /// one relaxed swap).
+    pub fn mark_callback_start(&self, started: Instant) -> Option<Duration> {
+        let now = nanos_since_epoch(started);
+        let previous = self.last_callback_start_ns.swap(now, Ordering::Relaxed);
+        (previous != 0).then(|| Duration::from_nanos(now.saturating_sub(previous)))
+    }
+
     /// The window maxima since the previous call, and starts a new window.
     /// Meant for one reader (the stats log).
     pub fn take_timing(&self) -> CallbackTiming {
+        self.take_timing_at(Instant::now())
+    }
+
+    /// [`StreamCounters::take_timing`] at `now`. The gap also covers the
+    /// time since the last callback started, so a stream that has stopped
+    /// calling back shows up while it is dead, not only once (if ever) the
+    /// next callback arrives.
+    pub fn take_timing_at(&self, now: Instant) -> CallbackTiming {
+        let mut max_gap = self.window_max_gap_ns.swap(0, Ordering::Relaxed);
+        let last = self.last_callback_start_ns.load(Ordering::Relaxed);
+        if last != 0 {
+            let silent = nanos_since_epoch(now).saturating_sub(last);
+            max_gap = max_gap.max(silent);
+            self.max_gap_ns.fetch_max(silent, Ordering::Relaxed);
+        }
         CallbackTiming {
             max_render: Duration::from_nanos(self.window_max_render_ns.swap(0, Ordering::Relaxed)),
-            max_gap: Duration::from_nanos(self.window_max_gap_ns.swap(0, Ordering::Relaxed)),
+            max_gap: Duration::from_nanos(max_gap),
         }
     }
 

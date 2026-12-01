@@ -565,6 +565,8 @@ pub struct PlayoutStatus {
     pub device: Option<DeviceConfig>,
     pub restarts: usize,
     pub last_restart: Option<RestartReason>,
+    /// How long the last restart took (stop + start), in ms.
+    pub last_restart_ms: Option<f64>,
     /// The last start / restart error.
     pub last_error: Option<String>,
 }
@@ -712,10 +714,13 @@ impl ReceiverPlayout {
                         let now = clock.now();
                         if let Some(reason) = supervisor.evaluate(now, stats.received, stats.played, default.as_deref())
                         {
+                            let began = Instant::now();
                             let result = supervisor.restart(now, reason);
+                            let took_ms = began.elapsed().as_secs_f64() * 1000.0;
                             let mut status = status.lock().unwrap_or_else(|e| e.into_inner());
                             status.restarts = supervisor.restarts();
                             status.last_restart = Some(reason);
+                            status.last_restart_ms = Some(took_ms);
                             match result {
                                 Ok(device) => {
                                     status.device = Some(device);
@@ -799,7 +804,10 @@ impl ReceiverPlayout {
     /// buffer and total readouts), `carryMs`, `outputDevice`,
     /// `deviceUnderrunFrames`, `deviceErrors`, `deviceXruns`, and the
     /// per-line maxima `maxRenderMs` (callback duration), `maxCallbackGapMs`
-    /// (between callback starts) and `maxPopUs` (jitter-buffer lock + copy).
+    /// (between callback starts, across restarts, and including the time
+    /// since the last callback, so a dead stream shows) and `maxPopUs`
+    /// (jitter-buffer lock + copy), and `lastRestart` / `lastRestartMs`
+    /// (why the sink last restarted and how long stop + start took).
     pub fn add_stats(&self, line: &mut StatsLine) {
         let latency = self.latency(line.depth_frames);
         let timing = self.counters.take_timing();
@@ -815,6 +823,8 @@ impl ReceiverPlayout {
         let status = self.status();
         put("engineRunning", Value::from(status.device.is_some()));
         put("engineRestarts", Value::from(status.restarts));
+        put("lastRestart", Value::from(status.last_restart.map_or("", RestartReason::describe)));
+        put("lastRestartMs", status.last_restart_ms.map_or(Value::Null, tenths));
         put("outputDevice", Value::from(status.device.as_ref().map_or("", |d| d.name.as_str())));
         put("sessionSampleRate", Value::from(f64::from(self.playout.device_rate())));
         put("ioBufferMs", tenths(latency.io_buffer_ms));

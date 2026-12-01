@@ -174,6 +174,26 @@ mod tests {
     }
 
     #[test]
+    fn callback_gap_spans_a_restart_and_a_dead_stream() {
+        use std::time::{Duration, Instant};
+        let counters = StreamCounters::default();
+        // After the lazily set epoch, so no instant saturates to it.
+        let t0 = Instant::now() + Duration::from_secs(1);
+        assert_eq!(counters.mark_callback_start(t0), None);
+        assert_eq!(counters.mark_callback_start(t0 + Duration::from_millis(5)), Some(Duration::from_millis(5)));
+        // The stream stops calling back: the sampler sees the silence so far.
+        let window = counters.take_timing_at(t0 + Duration::from_millis(305));
+        assert_eq!(window.max_gap, Duration::from_millis(300));
+        // A new stream on the same counters (a restart) counts the whole stall.
+        let gap = counters.mark_callback_start(t0 + Duration::from_millis(1305));
+        assert_eq!(gap, Some(Duration::from_millis(1300)));
+        counters.record_timing(Duration::from_micros(100), gap);
+        let window = counters.take_timing_at(t0 + Duration::from_millis(1306));
+        assert_eq!(window.max_gap, Duration::from_millis(1300));
+        assert_eq!(counters.timing().max_gap, Duration::from_millis(1300));
+    }
+
+    #[test]
     fn bridge_virtual_devices_are_recognised() {
         assert!(crate::is_bridge_virtual_device("iPhone (Mac Audio Bridge)"));
         assert!(crate::is_bridge_virtual_device("iPhone Mic (Mac Audio Bridge)"));

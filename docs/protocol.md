@@ -305,6 +305,14 @@ of an `AVAudioSourceNode`):
   `outputLatency + ioBufferDuration`), total = buffer + output. The JSONL
   stats line carries them as `bufferMs`, `outputMs`, `ioBufferMs`, `carryMs`
   and `totalLatencyMs`.
+- Gaps the device can play without counting a device underrun (the
+  callback always fills its buffer) show elsewhere in the stats line:
+  `deviceXruns` (backend-reported glitches), `maxCallbackGapMs` (measured
+  across sink restarts and including the time since the last callback, so a
+  stream that stopped calling back is visible), and `engineRestarts` with
+  `lastRestart` / `lastRestartMs` (reason and stop + start time; the CLI also
+  prints one `output: restart N (...)` line per restart). A hole shows in the
+  jitter-buffer counters as `played` growing slower than `received`.
 - A late or stalled callback leaves extra audio in the jitter buffer, and the
   latency trim (20 ms slack over 0.5 s) removes it. Nothing on the playout
   side ratchets latency up.
