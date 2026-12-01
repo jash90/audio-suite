@@ -1145,6 +1145,7 @@ dependencies = [
  "bridge-proto",
  "ctrlc",
  "discovery",
+ "peer-link",
 ]
 
 [[package]]

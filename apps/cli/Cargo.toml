@@ -19,3 +19,10 @@ audio-io = { path = "../../crates/audio-io", features = ["cpal"] }
 discovery = { path = "../../crates/discovery", features = ["mdns"] }
 # Ctrl-C, and SIGTERM / SIGHUP on Unix ("termination").
 ctrlc = { version = "3.5", features = ["termination"] }
+peer-link = { path = "../../crates/peer-link", features = ["os-rng"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+peer-link = { path = "../../crates/peer-link", features = ["os-rng", "macos"] }
+
+[dev-dependencies]
+peer-link = { path = "../../crates/peer-link", features = ["test-support"] }

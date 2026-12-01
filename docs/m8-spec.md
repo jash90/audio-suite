@@ -264,8 +264,9 @@ warning. Interoperability with other SPAKE2 implementations is not needed
    `PeerInfo`. Each side stores `(peer_id, name, pairing_key)`.
 
 The code is single use: the responder burns it as soon as the first
-`PairMessage` arrives, whether that attempt succeeds or not, and when the
-window expires. An active attacker gets exactly one online guess per code
+`Hello` with purpose *pair* arrives, whether that attempt succeeds or not,
+and when the window expires. (A stray client that speaks the protocol can
+therefore spend a code; the user then shows a new one.) An active attacker gets exactly one online guess per code
 (the SPAKE2 property), so success odds are 10^-6 per code shown; no
 offline dictionary attack is possible. [Certain for the property as the
 crate documents it]
@@ -385,15 +386,17 @@ Rules [Derived]:
 
 ## 8. Live-test plan (needs the user)
 
-A **second Mac is required**: every step that moves a device needs two
-Macs paired with it. One Mac can only run the loopback protocol test (L0).
+A **second Mac is required** for every live step: pairing needs two
+identities (one per user keychain), and every handoff needs two Macs paired
+with the device. Start each Mac's listener with `suite peer listen
+--dry-run` first, so the protocol path is checked before any device moves.
 For HID, keep a **spare input device** (a wired keyboard or the built-in
 one on a laptop) on both Macs, since a failed rollback can leave a Mac
 without its keyboard.
 
 | # | Test | Pass when |
 |---|---|---|
-| L0 | `suite peer listen --dry-run` and `suite peer pair` on one Mac against itself | pairing and `handoff --dry-run` complete over loopback |
+| L0 | (no live step) one Mac cannot pair with itself: both processes share the keychain identity and the protocol refuses a peer with its own id | covered by the CLI tests over 127.0.0.1 with fakes |
 | L1 | pair the two Macs; wrong code once, then a fresh code | wrong code refused, fresh code pairs; both show up in `suite peer list` |
 | L2 | headphones: `handoff --dry-run`, then real pull and push | audio moves; time from command to audio on B measured |
 | L3 | headphones: does the device page A again after A's release? | B wins within the timeout in 10 of 10 tries |
@@ -402,3 +405,4 @@ without its keyboard.
 | L6 | Magic Keyboard/Trackpad/Mouse handoff both ways, key press during the switch | device moves, or the fallback instruction appears |
 | L7 | pull the network cable on A after `Released` | A rolls back within 20 s |
 | L8 | both Macs run `handoff` of the same device at once | one wins, the other reports Conflict |
+| L9 | IOBluetooth calls run on a worker thread of the CLI, which has no run loop | `openConnection`/`closeConnection` return and take effect; if not, move device calls to the main thread with a run loop |
