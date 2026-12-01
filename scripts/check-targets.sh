@@ -8,10 +8,13 @@ cd "$(dirname "$0")/.."
 status=0
 run() { echo "== $*"; "$@" >/dev/null 2>"${TMPDIR:-/tmp}/check-targets.err" && echo "   ok" || { echo "   FAILED"; tail -3 "${TMPDIR:-/tmp}/check-targets.err"; status=1; }; }
 
-# Pure crates and the device/discovery traits (no backend features) on all five targets.
+# Pure crates, the device/discovery traits and the peer-link core (no backend features) on all five targets.
 for target in aarch64-apple-darwin aarch64-apple-ios aarch64-linux-android x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
-  run cargo check -p bridge-core -p bridge-proto -p audio-io -p discovery --target "$target"
+  run cargo check -p bridge-core -p bridge-proto -p audio-io -p discovery -p peer-link --target "$target"
 done
+
+# peer-link's macOS adapters (keychain, IOBluetooth).
+run cargo check -p peer-link --features macos --target aarch64-apple-darwin
 
 # Desktop backends. Linux cpal needs ALSA headers (alsa-sys via pkg-config), so it is
 # checked only on a Linux host; Windows (WASAPI) needs no C toolchain.

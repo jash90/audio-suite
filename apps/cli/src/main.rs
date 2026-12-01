@@ -5,6 +5,7 @@
 
 mod identity;
 mod list;
+mod peer;
 mod receive;
 
 use std::path::PathBuf;
@@ -13,7 +14,7 @@ use std::process::ExitCode;
 use bridge_core::JitterLatencyMode;
 use receive::ReceiveOptions;
 
-const USAGE: &str = "usage:
+const USAGE_HEAD: &str = "usage:
   suite list [--devices] [--seconds S]
       Macs (_macaudiosrc._tcp) and receivers (_macaudiobridge._udp) on the
       network, or the output devices (* = default).
@@ -22,10 +23,15 @@ const USAGE: &str = "usage:
       Play a Mac's audio here. Without --source the first Mac found gets a
       hello and its menu decides; --source also sends connect.
   suite send
-      The desktop sender (milestone M3).";
+      The desktop sender (milestone M3).
+";
+
+fn usage() -> String {
+    format!("{USAGE_HEAD}{}", peer::USAGE)
+}
 
 fn usage_error(message: &str) -> ExitCode {
-    eprintln!("suite: {message}\n\n{USAGE}");
+    eprintln!("suite: {message}\n\n{}", usage());
     ExitCode::from(64)
 }
 
@@ -103,12 +109,16 @@ fn main() -> ExitCode {
             Ok(options) => receive::run(options),
             Err(message) => return usage_error(&message),
         },
+        "peer" => match peer::parse(args) {
+            Ok(command) => peer::run(command),
+            Err(message) => return usage_error(&message),
+        },
         "send" => {
             eprintln!("suite send: the desktop sender is milestone M3");
             return ExitCode::from(2);
         }
         "help" | "--help" | "-h" => {
-            println!("{USAGE}");
+            println!("{}", usage());
             return ExitCode::SUCCESS;
         }
         "" => return usage_error("missing command"),
