@@ -19,6 +19,9 @@ pub trait ReceiverListener: Send + Sync {
 }
 
 /// A state change of the session.
+// A few events per second, each lowered into a buffer by UniFFI anyway; boxing
+// the status would buy nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(uniffi::Enum, Clone, Debug, PartialEq)]
 pub enum ReceiverEvent {
     /// The control connection is up; the hello was sent.
