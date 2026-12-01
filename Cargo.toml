@@ -8,6 +8,7 @@ members = [
     "crates/discovery",
     "crates/bridge-engine",
     "crates/suite-ffi",
+    "crates/peer-link",
     "apps/cli",
 ]
 exclude = ["crates/bridge-proto/fuzz"]
@@ -21,6 +22,20 @@ edition = "2021"
 rust-version = "1.80"
 license = "MIT OR Apache-2.0"
 publish = false
+
+[workspace.dependencies]
+# peer-link (M8): pairing, session crypto, macOS adapters.
+spake2 = "0.4"
+hkdf = "0.12"
+hmac = "0.12"
+sha2 = "0.10"
+chacha20poly1305 = "0.10"
+getrandom = "0.2"
+zeroize = "1"
+security-framework = "3"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-io-bluetooth = "0.3"
 
 [profile.test]
 # The jitter-buffer simulation tests replay thousands of frames.

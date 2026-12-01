@@ -63,7 +63,7 @@ ring → encoder thread).
 | `discovery` | **mdns-sd done (M2)** | trait `Discovery`; `mdns-sd` backend (desktop, Android with multicast lock); on Apple a **foreign trait implemented in Swift** with Network.framework | `mdns-sd` |
 | `bt-control` | | BTI state machine (pure, injected clock) + backends: IOBluetooth (objc2), BlueZ (`zbus`), Windows best-effort | per backend |
 | `dsp` | | EQ, AutoEQ preset import, loudness compensation, leveler, limiter (clean-room, M7) | none |
-| `peer-link` | | PH peer protocol: pairing and an authenticated, encrypted session (clean-room, M8) | RustCrypto |
+| `peer-link` | **M8.1 core done (macOS adapters compiled, not live-tested)** | peer handoff (clean-room, [m8-spec.md](m8-spec.md)): own protocol on `bridge-proto` framing, pairing with a one-time code (SPAKE2 + HKDF + key confirmation), ChaCha20-Poly1305 sessions with per-direction keys and sequence numbers, handoff state machine (release → acknowledgement → take over, timeouts, rollback) on a virtual clock; traits `KeyStore`, `DeviceControl`; macOS adapters behind feature `macos`: keychain (`security-framework`), IOBluetooth (`objc2-io-bluetooth`); discovery `_audiosuite-peer._tcp` through `discovery` | `spake2`, `hkdf`, `hmac`, `sha2`, `chacha20poly1305`; macOS: `security-framework`, `objc2-io-bluetooth` |
 | `suite-ffi` | **receiver facade done (M4.1)** | UniFFI 0.33 (proc macros) for Swift and Kotlin: `Receiver` session (UDP ingest, jitter buffer, one control client, watchdog, events to a foreign `ReceiverListener`), control actions, stats snapshot and JSON stats line; `Renderer` pulled by the app's audio callback through the C function `suite_ffi_render` (no allocation, no locks beyond the jitter buffer's); discovery and the audio session stay native (see [reports/m4-1-report.md](reports/m4-1-report.md)) | `uniffi` |
 | `apps/desktop` | | Tauri 2 shell for Windows and Linux (tray, settings) | `tauri` |
 | `apps/apple`, `apps/android` | | native UIs (SwiftUI, Compose) over `suite-ffi` | Xcode, Gradle |
@@ -170,7 +170,7 @@ libopus decision:
 | M5 | Tauri 2 tray app for Windows/Linux | device list, connect, quality, volume | UI only after the engine works |
 | M6 | BT idle disconnect | Linux (BlueZ) full, macOS full, Windows best-effort | small, independent, easy to test with an injected clock |
 | M7 | DSP + per-app audio (PAA, clean-room) | Linux PipeWire first, then Windows process loopback (20348+), then macOS tap | DSP is pure; per-app needs the most platform work |
-| M8 | Peer handoff (PH, clean-room) | macOS ↔ Linux ↔ Windows handoff of a Magic Keyboard | depends on the `peer-link` protocol + per-OS BT pairing |
+| M8 | Peer handoff (PH, clean-room; **macOS first**, Windows/Linux paused; M8.1 protocol + adapters + CLI done, live test open, see [reports/m8-1-report.md](reports/m8-1-report.md)) | Mac ↔ Mac handoff of Bluetooth headphones and an Apple HID peripheral (Magic Keyboard/Trackpad/Mouse) with `suite peer handoff`, rollback on failure | depends on the `peer-link` protocol + per-OS BT pairing |
 | M9 | Virtual devices off-Mac | Linux PipeWire virtual sink/source; Windows: decide on a signed driver (EV cert + attestation/WHCP) or stay with loopback | most expensive, least certain; last |
 
 ## 6. Known risks

@@ -1,0 +1,30 @@
+[package]
+name = "peer-link"
+version = "0.1.0"
+description = "Peer handoff protocol: pairing with a one-time code, authenticated sessions, handoff state machine (clean-room, M8)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# macOS adapters: keychain (Security.framework) and IOBluetooth device control.
+macos = ["dep:security-framework", "dep:objc2", "dep:objc2-foundation", "dep:objc2-io-bluetooth"]
+
+[dependencies]
+bridge-proto = { path = "../bridge-proto" }
+discovery = { path = "../discovery" }
+spake2.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { workspace = true, optional = true }
+objc2 = { workspace = true, optional = true }
+objc2-foundation = { workspace = true, optional = true }
+objc2-io-bluetooth = { workspace = true, optional = true }
