@@ -1,7 +1,6 @@
 # M7a report: dsp
 
-Branch `m7a-dsp`, based on `487f7a6`. Code is at `5b36e80`; this report, `clean-room.md` and the
-architecture table follow in one docs commit. Everything is local and not pushed. The crate is
+Branch `m7a-dsp`. The crate is
 clean-room; see [clean-room.md](../clean-room.md).
 
 ## Gates (on 5b36e80)
