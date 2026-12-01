@@ -36,7 +36,7 @@ mod macos {
     use audio_io::{Clock, SystemClock};
     use bt_idle::backend::macos::MacBluetooth;
     use bt_idle::macos_input::{self, BtOutput, BtOutputMonitor, Event};
-    use bt_idle::{BtBackend, BtDeviceInfo, DryRun, ExcludeByName, GlobalSettings, IdleController, NoApps, Notifier, PlaybackDetector};
+    use bt_idle::{BtBackend, BtDeviceInfo, DisconnectOutcome, DryRun, ExcludeByName, LogDisconnect, GlobalSettings, IdleController, NoApps, Notifier, PlaybackDetector};
 
     use super::BtIdleOptions;
 
@@ -72,7 +72,10 @@ mod macos {
         if options.dry_run {
             drive(DryRun::new(ExcludeByName::new(MacBluetooth, &options.exclude), |address: &str| log(format!("DRY RUN: would close the connection to {address} (not calling closeConnection)"))), &options)
         } else {
-            drive(ExcludeByName::new(MacBluetooth, &options.exclude), &options)
+            let logged = LogDisconnect::new(ExcludeByName::new(MacBluetooth, &options.exclude), |address: &str, outcome: &DisconnectOutcome| {
+                log(format!("disconnect {address}: {outcome}"));
+            });
+            drive(logged, &options)
         }
     }
 
@@ -209,7 +212,7 @@ mod macos {
                     (true, _, _) => "state: playing, no countdown".to_owned(),
                     (false, true, _) => format!("state: grace window, disconnect in {:.0}s", controller.remaining_seconds_for_ui()),
                     (false, false, true) => format!("state: idle, disconnect in {:.0}s", controller.remaining_seconds_for_ui()),
-                    (false, false, false) => "state: no countdown (no monitored device connected, or already disconnected)".to_owned(),
+                    (false, false, false) => "state: no countdown (no monitored device connected, or waiting for playback after our disconnect)".to_owned(),
                 });
             } else if !state.0 && state.2 && now - last_countdown_log >= COUNTDOWN_LOG_SECONDS {
                 last_countdown_log = now;

@@ -16,6 +16,7 @@ Not ported: UpdateChecker/updates UI, menu bar, login item, settings window, log
 
 ## Divergence from Swift
 - After the grace timer fires, its handle is cleared. Swift kept the fired source in `graceTimer`, so a cancel tapped after the disconnect counted as pending and started a snooze. Test: `cancel_after_the_disconnect_fired_does_not_snooze`.
+- **Deliberate difference (live test 2026-12-01):** after a disconnect we performed, the device is held: it is not monitored and gets no countdown until playback is confirmed again (`audio_playback_changed(true)` clears the hold). Swift only floors the next timeout by the reconnect cooldown (60 s) and then disconnects again, so headphones that reconnect by themselves are dropped in an endless loop; the original has no other rule (`IdleController.swift:121-126` cooldown floor, `:202` `lastDisconnectAt`, `:211-213` remaining; nothing else reads it). Tests: `self_reconnect_after_our_disconnect_does_not_start_a_countdown`, `playback_after_reconnect_resumes_the_normal_countdown`, `user_reconnect_followed_by_playback_behaves_normally`, `failed_disconnect_does_not_hold_the_device`. Trade-off: a user-initiated reconnect also gets no countdown until something plays (it cannot be told apart from a self-reconnect).
 - A single `tick()` fires the idle deadline and starts the grace window from the tick time (as Swift does at timer-fire time); the grace deadline is fired by a later tick.
 
 ## Test mapping
@@ -31,7 +32,7 @@ New tests: settings 4, playback 10 (8 detector, 2 SilenceCounter), bluez 5 (fake
 
 
 ## Gates
-- `cargo test --workspace`: 368 passed, 0 failed.
+- `cargo test --workspace`: 513 passed, 0 failed (follow-up; was 508 after M6).
 - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings.
 - `scripts/check-targets.sh`: OK on all five targets, including `-p bt-idle` (iOS `bridge-opus` step ran too) (the script now includes `-p bt-idle` in the five-target loop, so the zbus and objc2 code is checked per target).
 
@@ -76,3 +77,21 @@ Build: `cargo build -p suite-cli --release`; binary `target/release/suite`. Run 
 8. Optional: reconnect within 60 s; the next countdown should not start below the remaining cooldown.
 9. Sleep the Mac mid-countdown is not wired in this build (no sleep notification input); skip.
 Report with the log: the uid and address lines from step 1, whether step 2 needed the 1 s poll (a `Some(true)` event missing before `playback confirmed` means the listener did not fire), and the `closeConnection` outcome in step 7.
+
+## Live test 2026-12-01 (macOS)
+Setup: Mac with AirPods 4 (ANC) worn in the ears; Terminal; real binary built from `main` at fa232ec. Device names, addresses and logs stay private (not in the repo).
+
+Steps and results:
+1. Dry run (`--dry-run --minutes 2 --grace 15`): OK. CoreAudio device mapped to the Bluetooth address, the `DeviceIsRunningSomewhere` listener fired, the countdown ended in `DRY RUN: would close ...`.
+2. Cancel path: playback during the grace window cancelled the countdown. OK.
+3. Real run (`--minutes 2 --grace 15`): the headphones disconnected at the end of the grace window and the next scan logged `connected Bluetooth audio devices: none`. OK.
+
+Problems found:
+- **A**: the log had no line with the result of `IOBluetoothDevice.closeConnection`. Fix: `BtBackend::disconnect_outcome` returns a `DisconnectOutcome` (success, not found, already disconnected, or failed with the `IOReturn` code on macOS / the D-Bus error text on BlueZ). The new `LogDisconnect` wrapper reports every real request; `suite bt-idle` prints `disconnect <address>: success` or `... failed: closeConnection returned IOReturn 0x...`. Tests: `log_disconnect_reports_the_inner_outcome`, `disconnect_outcome_names_the_reason` (BlueZ fake).
+- **B**: the worn AirPods reconnected by themselves 8 s later, the tool started a new countdown, and without playback it would have disconnected them again about 2 minutes later, in a loop. Fix: the hold described under "Divergence from Swift". The state log line for this case reads `no countdown (... or waiting for playback after our disconnect)`.
+
+Note: headphones that are worn reconnect on their own, so this feature is most useful for headphones that were taken off but left out of the case. With the hold, worn headphones are disconnected once and then left alone until audio plays on them again.
+
+Not re-run after the fixes: a second live pass (the new `disconnect ...` log line and the hold were verified with fakes only).
+
+Open gap: the Linux (BlueZ) live test was not run, the host has no Bluetooth. The `Device1.Disconnect` result logging and the hold logic are covered by fake tests only.

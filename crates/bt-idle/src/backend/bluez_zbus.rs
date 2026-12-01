@@ -60,9 +60,9 @@ impl BluezApi for ZbusBluez {
             .collect()
     }
 
-    fn disconnect(&self, path: &str) -> bool {
+    fn disconnect(&self, path: &str) -> Result<(), String> {
         Proxy::new(&self.conn, BLUEZ, path.to_owned(), DEVICE1)
             .and_then(|p| p.call::<_, _, ()>("Disconnect", &()))
-            .is_ok()
+            .map_err(|e| e.to_string())
     }
 }

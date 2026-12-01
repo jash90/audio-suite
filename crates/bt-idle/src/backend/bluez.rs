@@ -4,7 +4,7 @@
 //! [`BluezDevice`], and `org.bluez.Device1.Disconnect`); `bluez_zbus` implements it on Linux
 //! with `zbus`. The audio-class rule is the same as macOS (major device class 0x04).
 
-use super::{BtBackend, BtDeviceInfo};
+use super::{BtBackend, BtDeviceInfo, DisconnectOutcome};
 
 /// One `org.bluez.Device1` object.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,8 +22,8 @@ pub struct BluezDevice {
 
 pub trait BluezApi {
     fn devices(&self) -> Vec<BluezDevice>;
-    /// Calls `Device1.Disconnect` on `path`; `true` when the call returned without a D-Bus error.
-    fn disconnect(&self, path: &str) -> bool;
+    /// Calls `Device1.Disconnect` on `path`; `Err` carries the D-Bus error text.
+    fn disconnect(&self, path: &str) -> Result<(), String>;
 }
 
 /// Bluetooth major device class 0x04 = Audio/Video (same as `BluetoothManager.isAudio`).
@@ -63,10 +63,18 @@ impl<A: BluezApi> BtBackend for BluezBackend<A> {
     }
 
     fn disconnect(&self, address: &str) -> bool {
+        self.disconnect_outcome(address).is_success()
+    }
+
+    fn disconnect_outcome(&self, address: &str) -> DisconnectOutcome {
         // Swift: not found -> false; already disconnected -> false; else the OS result.
         match self.paired_audio().into_iter().find(|d| d.address.eq_ignore_ascii_case(address)) {
-            Some(d) if d.connected => self.api.disconnect(&d.path),
-            _ => false,
+            None => DisconnectOutcome::NotFound,
+            Some(d) if !d.connected => DisconnectOutcome::NotConnected,
+            Some(d) => match self.api.disconnect(&d.path) {
+                Ok(()) => DisconnectOutcome::Success,
+                Err(why) => DisconnectOutcome::Failed(format!("Device1.Disconnect: {why}")),
+            },
         }
     }
 }
@@ -85,9 +93,9 @@ mod tests {
         fn devices(&self) -> Vec<BluezDevice> {
             self.devices.clone()
         }
-        fn disconnect(&self, path: &str) -> bool {
+        fn disconnect(&self, path: &str) -> Result<(), String> {
             self.calls.borrow_mut().push(path.to_string());
-            self.ok
+            if self.ok { Ok(()) } else { Err("org.bluez.Error.Failed".to_owned()) }
         }
     }
 
@@ -158,5 +166,16 @@ mod tests {
         assert!(b.api.calls.borrow().is_empty());
         let b = fake(vec![dev("AA:BB", Some(0x240404), true, true)], false);
         assert!(!b.disconnect("AA:BB")); // D-Bus error
+    }
+
+    #[test]
+    fn disconnect_outcome_names_the_reason() {
+        let b = fake(vec![dev("AA:BB", Some(0x240404), true, true)], false);
+        assert_eq!(b.disconnect_outcome("ZZ:ZZ"), DisconnectOutcome::NotFound);
+        assert_eq!(b.disconnect_outcome("AA:BB"), DisconnectOutcome::Failed("Device1.Disconnect: org.bluez.Error.Failed".into()));
+        let b = fake(vec![dev("AA:BB", Some(0x240404), true, false)], true);
+        assert_eq!(b.disconnect_outcome("AA:BB"), DisconnectOutcome::NotConnected);
+        let b = fake(vec![dev("AA:BB", Some(0x240404), true, true)], true);
+        assert_eq!(b.disconnect_outcome("AA:BB"), DisconnectOutcome::Success);
     }
 }

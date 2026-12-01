@@ -20,7 +20,7 @@ pub mod macos_input;
 pub mod playback;
 pub mod settings;
 
-pub use backend::{AppMonitor, BtBackend, BtDeviceInfo, DryRun, ExcludeByName, NoApps, Notifier};
+pub use backend::{AppMonitor, BtBackend, BtDeviceInfo, DisconnectOutcome, DryRun, ExcludeByName, LogDisconnect, NoApps, Notifier};
 pub use controller::IdleController;
 pub use playback::{PlaybackDetector, SilenceCounter};
 pub use settings::{AppRule, DeviceSettings, GlobalSettings};

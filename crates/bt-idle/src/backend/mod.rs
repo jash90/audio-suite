@@ -23,6 +23,43 @@ pub trait BtBackend {
     /// Drops the connection. `true` only when a connected device was found and the OS accepted
     /// the request (the Swift `kIOReturnSuccess` rule).
     fn disconnect(&self, address: &str) -> bool;
+    /// Same request as [`disconnect`](Self::disconnect) with the reason. Backends that know the
+    /// OS result override this; the default only knows accepted or refused.
+    fn disconnect_outcome(&self, address: &str) -> DisconnectOutcome {
+        if self.disconnect(address) {
+            DisconnectOutcome::Success
+        } else {
+            DisconnectOutcome::Failed("refused or not connected".to_owned())
+        }
+    }
+}
+
+/// Result of one disconnect request, for logging. `Success` is the only value that counts as a
+/// disconnect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DisconnectOutcome {
+    Success,
+    NotFound,
+    NotConnected,
+    /// The OS refused or errored; the text carries the code (`IOReturn 0x...`, D-Bus error).
+    Failed(String),
+}
+
+impl DisconnectOutcome {
+    pub fn is_success(&self) -> bool {
+        matches!(self, Self::Success)
+    }
+}
+
+impl std::fmt::Display for DisconnectOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Success => f.write_str("success"),
+            Self::NotFound => f.write_str("device not found among paired audio devices"),
+            Self::NotConnected => f.write_str("device already disconnected"),
+            Self::Failed(why) => write!(f, "failed: {why}"),
+        }
+    }
 }
 
 /// Port of `AppRunningMonitor.isAnyRunning`: whitelist of apps that suppress the timer.
@@ -72,8 +109,16 @@ impl<B: BtBackend> BtBackend for ExcludeByName<B> {
     }
 
     fn disconnect(&self, address: &str) -> bool {
+        self.disconnect_outcome(address).is_success()
+    }
+
+    fn disconnect_outcome(&self, address: &str) -> DisconnectOutcome {
         let excluded = self.inner.connected_audio_devices().iter().any(|d| d.address == address && self.is_excluded(&d.name));
-        !excluded && self.inner.disconnect(address)
+        if excluded {
+            DisconnectOutcome::Failed("device is excluded".to_owned())
+        } else {
+            self.inner.disconnect_outcome(address)
+        }
     }
 }
 
@@ -98,6 +143,39 @@ impl<B: BtBackend, F: Fn(&str)> BtBackend for DryRun<B, F> {
     fn disconnect(&self, address: &str) -> bool {
         (self.on_disconnect)(address);
         true
+    }
+
+    fn disconnect_outcome(&self, address: &str) -> DisconnectOutcome {
+        (self.on_disconnect)(address);
+        DisconnectOutcome::Success
+    }
+}
+
+/// Reports the result of every real disconnect request to `on_result` (the host logs it).
+pub struct LogDisconnect<B, F> {
+    inner: B,
+    on_result: F,
+}
+
+impl<B, F> LogDisconnect<B, F> {
+    pub fn new(inner: B, on_result: F) -> Self {
+        Self { inner, on_result }
+    }
+}
+
+impl<B: BtBackend, F: Fn(&str, &DisconnectOutcome)> BtBackend for LogDisconnect<B, F> {
+    fn connected_audio_devices(&self) -> Vec<BtDeviceInfo> {
+        self.inner.connected_audio_devices()
+    }
+
+    fn disconnect(&self, address: &str) -> bool {
+        self.disconnect_outcome(address).is_success()
+    }
+
+    fn disconnect_outcome(&self, address: &str) -> DisconnectOutcome {
+        let outcome = self.inner.disconnect_outcome(address);
+        (self.on_result)(address, &outcome);
+        outcome
     }
 }
 
@@ -137,6 +215,15 @@ mod wrapper_tests {
     fn empty_fragment_excludes_nothing() {
         let b = ExcludeByName::new(Fake { calls: RefCell::new(vec![]) }, &[String::new()]);
         assert_eq!(b.connected_audio_devices().len(), 2);
+    }
+
+    #[test]
+    fn log_disconnect_reports_the_inner_outcome() {
+        let seen = RefCell::new(Vec::new());
+        let b = LogDisconnect::new(Fake { calls: RefCell::new(vec![]) }, |a: &str, o: &DisconnectOutcome| seen.borrow_mut().push((a.to_owned(), o.clone())));
+        assert!(b.disconnect("aa"));
+        assert_eq!(*seen.borrow(), [("aa".to_owned(), DisconnectOutcome::Success)]);
+        assert_eq!(DisconnectOutcome::Failed("IOReturn 0x1".into()).to_string(), "failed: IOReturn 0x1");
     }
 
     #[test]
