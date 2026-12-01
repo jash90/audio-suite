@@ -9,6 +9,7 @@ members = [
     "crates/bridge-engine",
     "crates/suite-ffi",
     "crates/peer-link",
+    "crates/dsp",
     "apps/cli",
 ]
 exclude = ["crates/bridge-proto/fuzz"]

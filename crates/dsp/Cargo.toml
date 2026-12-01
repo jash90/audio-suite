@@ -1,0 +1,15 @@
+[package]
+name = "dsp"
+version = "0.1.0"
+description = "Clean-room audio DSP: RBJ-cookbook biquads, cascaded parametric EQ, smoothed gain stage and lookahead peak limiter for interleaved f32 stereo."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[[test]]
+# A counting global allocator; it needs its own binary and a single thread.
+name = "no_alloc"
+harness = false
