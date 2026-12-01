@@ -1,6 +1,6 @@
 # M6 report: bt-idle
 
-Branch `m6-bt-idle` (based on 487f7a6), local, not pushed. HEAD: see `git log`.
+Branch `m6-bt-idle`.
 
 ## What was ported (bt-audio-idle-disconnect @ 9d89ad2)
 | Swift | Rust | Notes |
