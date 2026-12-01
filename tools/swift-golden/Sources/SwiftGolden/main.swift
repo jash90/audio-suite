@@ -130,6 +130,8 @@ struct Golden: Codable {
     var jitterTraces: [JitterTraceJSON]
     var opus: OpusJSON
     var sourceTags: [SourceTagJSON]
+    /// bridge-proto data (Proto.swift).
+    var proto: ProtoGolden
 }
 
 /// What `cargo run --example dump_rust_datagrams` writes: datagrams encoded
@@ -482,7 +484,8 @@ func generate(to path: String) throws {
         opus: try opusCase(),
         sourceTags: ["8F1E2D3C-0000-4000-8000-ABCDEFABCDEF", "a", "", "MacBook-Pro"].map {
             SourceTagJSON(id: $0, tag: SourceTag.make(sourceID: $0))
-        })
+        },
+        proto: protoGolden())
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     try encoder.encode(golden).write(to: URL(fileURLWithPath: path))
@@ -524,7 +527,9 @@ case "generate":
     try generate(to: args[2])
 case "verify":
     exit(try verify(from: args[2]) ? 0 : 1)
+case "verify-proto":
+    exit(try verifyProto(from: args[2]) ? 0 : 1)
 default:
-    print("usage: SwiftGolden generate <out.json> | verify <rust-dump.json>")
+    print("usage: SwiftGolden generate <out.json> | verify <rust-dump.json> | verify-proto <rust-proto-dump.json>")
     exit(2)
 }

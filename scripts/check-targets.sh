@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-target checks. bridge-core is pure Rust; bridge-opus also compiles C
+# Cross-target checks. bridge-core and bridge-proto are pure Rust; bridge-opus also compiles C
 # (libopus), so it needs a C toolchain for the target.
 #   iOS:      needs full Xcode (iphoneos SDK); Command Line Tools are not enough.
 #   Android:  uses the NDK under $ANDROID_NDK_HOME or ~/Library/Android/sdk/ndk/<newest>.
@@ -9,7 +9,7 @@ status=0
 run() { echo "== $*"; "$@" >/dev/null 2>"${TMPDIR:-/tmp}/check-targets.err" && echo "   ok" || { echo "   FAILED"; tail -3 "${TMPDIR:-/tmp}/check-targets.err"; status=1; }; }
 
 for target in aarch64-apple-ios aarch64-linux-android x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
-  run cargo check -p bridge-core --target "$target"
+  run cargo check -p bridge-core -p bridge-proto --target "$target"
 done
 
 ndk="${ANDROID_NDK_HOME:-$(ls -d "$HOME"/Library/Android/sdk/ndk/* 2>/dev/null | sort -V | tail -1)}"
