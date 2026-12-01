@@ -8,16 +8,17 @@
 //!   machine does not park it on the efficiency cores.
 //! - Control thread: control-server events, the receiver browse, the 500 ms
 //!   liveness check (Swift `UDPSender`), the 1 Hz pass (status heartbeats,
-//!   data usage, the stats line).
+//!   data usage, the stats line). It and the socket's receive threads hold
+//!   the locks the pipeline thread takes, so they run at the same QoS
+//!   (Swift: the main actor and the user-interactive `UDPSender` queue).
 //!
-//! The receiver's address: the IP of the phone's control session when it
-//! has one (proven reachable, carries the IPv6 scope), else the browse
-//! result's addresses (IPv4 first); the port from the browse, 49000 when it
-//! has not resolved yet (Swift's `ReceiverService.preferredPort`).
+//! The receiver's address: see [`ReceiverEndpoint`] (the browsed LAN
+//! address first, chosen once per target and kept until the liveness check
+//! says Reconnect, like Swift's `UDPSender`).
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
@@ -27,19 +28,22 @@ use std::time::{Duration, Instant};
 
 use audio_io::Clock;
 use bridge_core::AudioCodec;
-use bridge_proto::control::ControlProtocol;
+use bridge_proto::control::{ControlMessage, ControlProtocol};
 use bridge_proto::quality::{DataUsageMeter, StreamPath, StreamProfileExt, StreamQuality};
-use bridge_proto::selection::{LivenessDecision, LivenessState, ReceiverService, ReceiverTarget};
+use bridge_proto::selection::{LivenessDecision, LivenessState, ReceiverTarget};
+use bridge_proto::trust::{NetworkAddress, NetworkAddressKind};
 use discovery::BrowseEvent;
 use serde::Serialize;
 
 use crate::control_server::{ControlServer, ServerEvent};
 use crate::jsonl::RollingJsonlWriter;
+use crate::receiver_endpoint::ReceiverEndpoint;
 use crate::sender_control::{SenderCommand, SenderController, SenderIdentity, StreamReport};
 use crate::sender_core::{SenderCore, SenderSettings, SenderSource};
 use crate::sender_frames::SenderFramer;
 use crate::stats::unix_timestamp;
-use crate::udp_sender::{with_port, UdpSender};
+use crate::thread_qos;
+use crate::udp_sender::UdpSender;
 
 /// Swift `FrameConverter.timerIntervalSeconds`.
 pub const DRAIN_TICK: Duration = Duration::from_micros(2_500);
@@ -58,6 +62,9 @@ pub struct SenderServiceConfig {
     pub control_port: u16,
     /// Where to append the 1 Hz stats line (`None`: no log).
     pub stats_path: Option<PathBuf>,
+    /// Where to append control events: sessions, commands, endpoint
+    /// changes (`None`: no log).
+    pub events_path: Option<PathBuf>,
 }
 
 impl SenderServiceConfig {
@@ -69,6 +76,7 @@ impl SenderServiceConfig {
             volume: 1.0,
             control_port: ControlProtocol::PREFERRED_PORT,
             stats_path: None,
+            events_path: None,
         }
     }
 }
@@ -123,6 +131,21 @@ struct SenderStatsLine {
     phones: usize,
     bytes_total: u64,
     mb_per_hour: f64,
+}
+
+/// One line of `sender-events.jsonl`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SenderEventLine<'a> {
+    timestamp: f64,
+    event: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<u64>,
+    /// The session's address kind (lan, tailnet, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<NetworkAddressKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endpoint: Option<String>,
 }
 
 /// What the control thread tells the pipeline thread.
@@ -197,10 +220,11 @@ impl SenderService {
             let mut controller =
                 SenderController::new(config.identity.clone(), config.stored_receiver.as_deref(), config.quality, clock.now());
             controller.set_local_volume(config.volume);
-            let stats = match &config.stats_path {
-                Some(path) => Some(RollingJsonlWriter::new(path, RollingJsonlWriter::DEFAULT_MAX_BYTES)?),
-                None => None,
+            let writer = |path: &Option<PathBuf>| -> io::Result<Option<RollingJsonlWriter>> {
+                path.as_ref().map(|p| RollingJsonlWriter::new(p, RollingJsonlWriter::DEFAULT_MAX_BYTES)).transpose()
             };
+            let stats = writer(&config.stats_path)?;
+            let event_log = writer(&config.events_path)?;
             let mut runner = ControlRunner {
                 controller,
                 server,
@@ -209,8 +233,9 @@ impl SenderService {
                 report,
                 clock,
                 stats,
-                receivers: BTreeMap::new(),
-                resolved: None,
+                event_log,
+                session_kinds: HashMap::new(),
+                endpoint: ReceiverEndpoint::new(),
                 usage: DataUsageMeter::default(),
                 last_stream: None,
             };
@@ -254,21 +279,6 @@ impl Drop for SenderService {
 
 // MARK: - Pipeline thread
 
-#[cfg(target_vendor = "apple")]
-fn raise_thread_qos() {
-    const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
-    extern "C" {
-        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
-    }
-    // SAFETY: plain libSystem call on the current thread.
-    unsafe {
-        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-    }
-}
-
-#[cfg(not(target_vendor = "apple"))]
-fn raise_thread_qos() {}
-
 fn pipeline_loop(
     mut core: SenderCore,
     control: &PipelineControl,
@@ -276,7 +286,7 @@ fn pipeline_loop(
     udp: &UdpSender,
     clock: &dyn Clock,
 ) {
-    raise_thread_qos();
+    thread_qos::raise_to_user_interactive();
     let mut generation = 0;
     let mut next = Instant::now();
     let mut last_tick: Option<Instant> = None;
@@ -329,12 +339,6 @@ fn pipeline_loop(
 
 // MARK: - Control thread
 
-#[derive(Clone, Debug)]
-struct ReceiverEntry {
-    addresses: Vec<IpAddr>,
-    port: u16,
-}
-
 struct ControlRunner {
     controller: SenderController,
     server: ControlServer,
@@ -343,10 +347,11 @@ struct ControlRunner {
     report: Arc<Mutex<PipelineReport>>,
     clock: Arc<dyn Clock>,
     stats: Option<RollingJsonlWriter>,
-    /// Visible receivers by service name.
-    receivers: BTreeMap<String, ReceiverEntry>,
-    /// The address the UDP sender is pointed at.
-    resolved: Option<SocketAddr>,
+    event_log: Option<RollingJsonlWriter>,
+    /// Address kind of each open session (for the event log).
+    session_kinds: HashMap<u64, NetworkAddressKind>,
+    /// The receivers seen and the address the UDP sender is pointed at.
+    endpoint: ReceiverEndpoint,
     usage: DataUsageMeter,
     /// The stream target the pipeline last saw.
     last_stream: Option<ReceiverTarget>,
@@ -361,6 +366,7 @@ impl ControlRunner {
         stop: &AtomicBool,
         status: &Mutex<SenderStatus>,
     ) {
+        thread_qos::raise_to_user_interactive();
         let mut next_liveness = self.clock.now() + LIVENESS_INTERVAL;
         let mut next_stats = self.clock.now() + STATS_INTERVAL;
         let mut previous_frames = (0, 0);
@@ -372,14 +378,15 @@ impl ControlRunner {
             }
             let mut receivers_changed = false;
             while let Ok(event) = browse.try_recv() {
-                receivers_changed |= self.browse_event(event);
+                receivers_changed |= self.endpoint.browse_event(event);
             }
             if receivers_changed {
-                let names: Vec<String> = self.receivers.keys().cloned().collect();
+                let names = self.endpoint.names();
                 let commands = self.controller.receivers_changed(&names, now);
                 self.execute(commands);
             }
             while let Ok(event) = events.try_recv() {
+                self.log_server_event(&event);
                 let commands = match event {
                     ServerEvent::Opened(id, peer) => {
                         self.controller.session_opened(id, peer);
@@ -396,9 +403,10 @@ impl ControlRunner {
                 let timeout = bridge_core::StreamProfile::Lan.liveness_timeout();
                 if self.udp.check_liveness(timeout) == LivenessDecision::Reconnect {
                     // Resolve again (the phone may have a new address).
-                    let target = self.resolve();
-                    self.resolved = target;
-                    self.udp.set_target(target);
+                    let target = self.controller.stream_target().cloned();
+                    let address = self.endpoint.reconnect(target.as_ref(), self.session_peer(target.as_ref()));
+                    self.log_event("reconnect", None, None, address);
+                    self.udp.set_target(address);
                 }
             }
             if now >= next_stats {
@@ -411,21 +419,6 @@ impl ControlRunner {
         self.udp.set_target(None);
     }
 
-    /// Returns whether the set of visible names changed.
-    fn browse_event(&mut self, event: BrowseEvent) -> bool {
-        match event {
-            BrowseEvent::Resolved(instance) => {
-                let version = instance.txt.iter().find(|(k, _)| k == ReceiverService::VERSION_KEY).map(|(_, v)| v.as_str());
-                if !ReceiverService::is_compatible(version) {
-                    return self.receivers.remove(&instance.instance_name).is_some();
-                }
-                let entry = ReceiverEntry { addresses: instance.addresses, port: instance.port };
-                self.receivers.insert(instance.instance_name, entry).is_none()
-            }
-            BrowseEvent::Removed { instance_name, .. } => self.receivers.remove(&instance_name).is_some(),
-        }
-    }
-
     fn execute(&mut self, commands: Vec<SenderCommand>) {
         for command in commands {
             match command {
@@ -435,24 +428,46 @@ impl ControlRunner {
         }
     }
 
-    /// The receiver's address for the current stream target.
-    fn resolve(&self) -> Option<SocketAddr> {
-        let ReceiverTarget::Service(name) = self.controller.stream_target()? else {
-            return None;
-        };
-        let entry = self.receivers.get(name);
-        let port = entry.map_or(ReceiverService::PREFERRED_PORT, |e| e.port);
-        if let Some(peer) = self.controller.peer_for_service(name) {
-            // Keeps the scope of a link-local IPv6 session.
-            return Some(with_port(peer, port));
+    /// The peer of the control session of the phone receiving on `target`.
+    fn session_peer(&self, target: Option<&ReceiverTarget>) -> Option<SocketAddr> {
+        match target? {
+            ReceiverTarget::Service(name) => self.controller.peer_for_service(name),
+            ReceiverTarget::Host(_) => None,
         }
-        // Browsed addresses carry no scope id, so link-local IPv6 ones
-        // cannot be used; IPv4 first.
-        let entry = entry?;
-        let is_link_local = |ip: &IpAddr| matches!(ip, IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80);
-        let mut addresses: Vec<IpAddr> = entry.addresses.iter().copied().filter(|ip| !is_link_local(ip)).collect();
-        addresses.sort_by_key(|ip| u8::from(ip.is_ipv6()));
-        addresses.first().map(|ip| SocketAddr::new(*ip, port))
+    }
+
+    fn log_server_event(&mut self, event: &ServerEvent) {
+        match event {
+            ServerEvent::Opened(id, peer) => {
+                let kind = NetworkAddress::kind_of(peer.ip());
+                self.session_kinds.insert(*id, kind);
+                self.log_event("sessionOpened", Some(*id), Some(kind), None);
+            }
+            ServerEvent::Closed(id) => {
+                let kind = self.session_kinds.remove(id);
+                self.log_event("sessionClosed", Some(*id), kind, None);
+            }
+            ServerEvent::Message(id, message) => {
+                let name = match message {
+                    ControlMessage::Hello(_) => "hello",
+                    ControlMessage::Connect => "connect",
+                    ControlMessage::Disconnect => "disconnect",
+                    ControlMessage::Release { .. } => "release",
+                    _ => return,
+                };
+                let kind = self.session_kinds.get(id).copied();
+                self.log_event(name, Some(*id), kind, None);
+            }
+        }
+    }
+
+    fn log_event(&self, event: &str, session: Option<u64>, kind: Option<NetworkAddressKind>, endpoint: Option<SocketAddr>) {
+        let Some(log) = &self.event_log else { return };
+        let line =
+            SenderEventLine { timestamp: unix_timestamp(), event, session, kind, endpoint: endpoint.map(|a| a.to_string()) };
+        if let Ok(bytes) = serde_json::to_vec(&line) {
+            log.append(bytes);
+        }
     }
 
     /// Carries the controller's state to the pipeline and the socket.
@@ -475,11 +490,10 @@ impl ControlRunner {
                     self.usage.reset();
                 }
             }
-            self.resolved = None;
         }
-        let address = self.resolve();
-        if address != self.resolved {
-            self.resolved = address;
+        let peer = self.session_peer(target.as_ref());
+        if let Some(address) = self.endpoint.update(target.as_ref(), peer) {
+            self.log_event("target", None, None, address);
             self.udp.set_target(address);
         }
     }

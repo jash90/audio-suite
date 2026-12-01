@@ -133,6 +133,7 @@ pub fn run(options: SendOptions) -> Result<(), String> {
     config.volume = options.volume;
     config.stored_receiver = options.receiver.clone();
     config.stats_path = options.log_dir.as_ref().map(|dir| dir.join("sender-stats.jsonl"));
+    config.events_path = options.log_dir.as_ref().map(|dir| dir.join("sender-events.jsonl"));
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     let source = std::mem::replace(&mut capture.source, Box::new(ToneSource::new()));
     let service = SenderService::start(config, source, browse_rx, clock).map_err(|e| format!("sender: {e}"))?;
@@ -170,6 +171,7 @@ pub fn run(options: SendOptions) -> Result<(), String> {
     }
     if let Some(dir) = &options.log_dir {
         println!("stats: {}", dir.join("sender-stats.jsonl").display());
+        println!("events: {}", dir.join("sender-events.jsonl").display());
     }
     if let Some(receiver) = &options.receiver {
         println!("receiver: streaming to \"{receiver}\" once it is visible");

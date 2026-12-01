@@ -15,12 +15,14 @@ pub mod control_server;
 pub mod jsonl;
 pub mod opus_playout;
 pub mod pipeline;
+pub mod receiver_endpoint;
 pub mod sender_control;
 pub mod sender_core;
 pub mod sender_frames;
 pub mod sender_service;
 pub mod stats;
 pub mod stream_encoder;
+pub mod thread_qos;
 pub mod udp_receiver;
 pub mod udp_sender;
 

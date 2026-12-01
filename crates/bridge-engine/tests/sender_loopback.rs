@@ -249,6 +249,8 @@ fn the_service_streams_to_a_receiver_that_connects_and_follows_its_commands() {
     let status = wait_for_status(&events, "stopped", |s| !s.streaming_to_you);
     assert_eq!(status.problem, None);
     wait_for("the service to stop", || service.status().streaming_to.is_none());
+    // The socket stops too (it kept the old address before).
+    wait_for("no endpoint once stopped", || service.status().endpoint.is_none());
 
     client.stop();
     service.stop();

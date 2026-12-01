@@ -1,7 +1,8 @@
 # M3.1 report: macOS sender (steps 3.1 and 3.4)
 
 Branch `m3-macos-sender` from main `3d67947`, code HEAD `acda71a`; later commits change only this report (local, not pushed).
-Status: **built and tested locally; the 30-min iPhone live test is open** (procedure at the end).
+Status: **built and tested locally; the 30-min iPhone live test is open**: a 14-min run on 2026-12-01 found an
+endpoint flap, fixed since (see "Live test 2026-12-01" at the end, after the procedure).
 Steps 3.2 (Windows WASAPI loopback) and 3.3 (Linux PipeWire monitor) are paused.
 
 ## Gates (on 0c6160d, code as of acda71a, clean tree, `CARGO_TARGET_DIR=~/Projects/audio-suite-wt/.target-m3`)
@@ -33,15 +34,17 @@ Steps 3.2 (Windows WASAPI loopback) and 3.3 (Linux PipeWire monitor) are paused.
   re-resolves the target on `Reconnect`.
 - **Service** (`sender_service`): a pipeline thread on a 2.5 ms absolute-deadline tick (user-interactive QoS on
   macOS) and a control thread (server events, browse, liveness, a 1 Hz pass, `sender-stats.jsonl`).
-  The UDP target is the phone's control-session IP with the port of its browsed `_macaudiobridge._udp` service
-  (49000 until it resolves).
+  The UDP target is chosen by `receiver_endpoint` (changed after the live test, see below): LAN before tailnet,
+  within a kind the control-session IP before the browsed `_macaudiobridge._udp` addresses; picked once per
+  target and kept until the liveness check says Reconnect, which moves to the next address that has not timed out. The port is the browsed one (49000
+  until it resolves).
 - **Capture** (`audio-io::CpalSource`): cpal input devices, or an output device given by name, which is captured as
   a loopback (on macOS 14.6+ a Core Audio process tap of that device, see below). Mono is doubled; channels past
   the second are dropped.
 - **Link-local IPv6 phones**: a phone's control session can arrive over `fe80::…%en0`. The audio target keeps
   that scope id: only IPv4-mapped addresses are rewritten, and the browsed port is combined with the session
   address without dropping the scope.
-  Browsed link-local addresses carry no scope, so the fallback path skips them.
+  Browsed link-local addresses carry no scope, so they are skipped and the session's scoped address is used.
   Sends the socket refuses are counted and shown as `SEND ERRORS n` in the status line and as `sendErrors` in
   the stats.
   A test runs a whole session over `fe80::1%lo0`; with the scope dropped, it fails (no audio arrives).
@@ -135,6 +138,9 @@ streamed to a muted local receiver while a throwaway cpal program played a 1 kHz
 - Media keys and `micState` are accepted and ignored (TODO 3.7 / 3.6).
 - The process tap and aggregate device are cpal's, not `DeviceAudioTap`'s. The Rust sender does not change the
   system output; the user picks "iPhone (Mac Audio Bridge)" as before.
+- The audio target is chosen from the browse results by the sender (`receiver_endpoint`); Swift hands the
+  Bonjour service to Network.framework. Both keep it until a liveness timeout; neither uses the control peer for
+  audio while a browsed LAN address exists.
 - When 49001 is taken the listener moves to another port. Bonjour phones follow; Internet-mode phones, which dial
   49001, do not.
 - A new source id: the phone sees the Rust sender as a different Mac from the Swift app.
@@ -179,7 +185,7 @@ Goal: the unchanged iPhone app 0.7.0 plays this Mac's audio from the Rust sender
    - (f) Disconnect on the phone, then connect again.
    - Media keys from the phone are not implemented yet (3.7), so they do nothing.
 9. Listen for gaps, clicks or drift. Note the clock time of anything audible.
-10. After 30 min: press Ctrl-C in the terminal. Keep `~/audio-suite-m3-live/sender-stats.jsonl` and the terminal
+10. After 30 min: press Ctrl-C in the terminal. Keep `~/audio-suite-m3-live/sender-stats.jsonl`, `sender-events.jsonl` and the terminal
    output, and note the phone's own stats screen if you used it.
 11. Restore: set the sound output back, then start Mac Audio Bridge again.
 
@@ -188,3 +194,110 @@ Pass: no audible gap outside the actions in step 8.
 - After a disconnect the stream stops; after connect it resumes.
 - `sender-stats.jsonl` shows `link` `alive` and `sendErrors` 0 throughout, except during (d)–(e), where `reconnects` may grow.
 - `maxTickMs` mostly under 10 ms.
+
+## Live test 2026-12-01 (14 of 30 min)
+Rust `suite send` (HEAD 0085d74) to the iPhone app 0.7.0 on Wi-Fi, 23:28–23:42. The user heard no audible
+problem. **The 30-min criterion is not met yet**: the run was stopped after 14 min to fix what it showed. The rest
+of the procedure (actions (c)–(f), 30 min total) has to be repeated on the fixed build.
+
+Timeline (from `sender-stats.jsonl`, one line per second):
+- 23:28–23:33: clean. The endpoint stayed on the phone's LAN address; quality and volume changes from the phone
+  applied at once.
+- 23:33:18: the phone's Wi-Fi was turned off. Keepalives stopped, the liveness check reconnected 11 times, and TCP
+  keepalive closed the control session after ~5 s (phones 0). 23:33:52: Wi-Fi back, keepalives resumed, but the
+  phone did not reopen the control session until the user opened the app and connected by hand (~23:37).
+- From 23:37:25: the `endpoint` field alternated, ~10 s on the phone's LAN address and ~2 s on its Tailscale
+  address, every ~12.1 s until the end. Each switch reset the link to "connecting" while keepalives were ~10 ms old;
+  `reconnects` stayed 11, so the liveness path was not involved. Three short stretches of `waiting` (23 of 286
+  lines) with phones 1 in between.
+- One tick gap of 231 ms (148 ms the second before) at 23:39:55, followed by catch-up bursts (271/268 datagrams per
+  second instead of 200). Other maxima 10–85 ms; the criterion says "mostly under 10 ms".
+
+### Finding 1: the audio endpoint followed the control session (fixed)
+Root cause, Mac side (proven): `resolve()` in `sender_service.rs` (0085d74, lines 439–456) preferred the peer
+address of the phone's control session, and `apply_state` (lines 459–485) re-ran it on every 20 ms control poll,
+calling `UdpSender::set_target` whenever the answer changed. A hello on a new session from the same phone closes the
+older session (`sender_control.rs` lines 233–243, as in Swift `SenderController+Remote.swift:51-58`), so whenever
+the phone's session moved between its LAN and its Tailscale address, the audio moved with it. `phones` stayed 1
+on every line because the new hello closed the old session in the same instant. The browse cannot have supplied the
+Tailscale address: the phone's mDNS records list only its LAN and link-local addresses.
+
+Phone side (inferred; no log shows which client dialled): the ~2 s / ~10 s rhythm matches the iOS app's retry
+delays, 2 s for a Mac seen by Bonjour and 10 s for a Mac known only by its tailnet address
+(`Apps/Receiver-iOS/Sources/SourcesModel.swift:95-97, 482-503`). The likely source is a second phone-side client:
+the phone still holds the Swift app's source (a different source id) with this Mac's tailnet address, learnt from
+the Swift app's status (`tailnetAddresses`). Port 49001 on this Mac is now served by the Rust sender, so that client
+reaches it over Tailscale every ~10 s; its hello closes the LAN session, and the LAN client reconnects 2 s later and
+closes it in turn. The iOS app applies whatever status answers to the source id it dialled
+(`SourcesModel.swift:433-440`) and asks it to release when another Mac is active (`SourceArbiter.swift:181-186`),
+which would also explain the `waiting` stretches. The new `sender-events.jsonl` (session open/close with address
+kind, hello, connect, disconnect, release, endpoint changes) will settle this in the next run. Removing the
+cross-talk needs an iOS change (drop or rebind a client whose status carries another source id); this branch does
+not touch the Swift repo.
+
+Fix (`bridge-engine::receiver_endpoint`, used by `sender_service`), following Swift's `UDPSender`, which connects to
+the Bonjour service (`UDPSender.swift:314-319`), ignores an unchanged target (`:93-95`) and re-resolves only on a
+liveness reconnect (`:291-295`):
+- Address preference: the kind decides first, LAN before other before tailnet (Swift uses a tailnet address only
+  as a failover, `PathFailover.swift:10-13`, so a LAN path wins whenever both reach the phone). Within a kind the
+  session's address comes first: the phone just reached this Mac from it, a multi-homed receiver can browse with an
+  address that is unreachable from here, and only the session's link-local IPv6 address carries a scope id. Then
+  the browsed addresses, IPv4 before IPv6.
+- `set_target` only when the stream target changes (including a stop, which now clears the socket's target; before,
+  the status kept showing the last address after a stop), when the liveness check says Reconnect, while the target
+  has no address yet, and once from a tailnet address to a LAN one that has not timed out. Nothing can switch back
+  and forth.
+- A Reconnect marks the current address as timed out and moves to the best one that has not (Swift `pathFailed`);
+  when all have, it starts again from the best. So a stale browsed LAN record (mDNS records live for an hour) gives
+  way to a tailnet session after one 3 s timeout, instead of being re-picked forever.
+- A reproduction test replays the 23:37 pattern on a virtual clock (alternating tailnet/LAN sessions every 12.1 s
+  for 120 s, re-resolves with varying address sets, 20 ms polls): on the old policy it made 21 `set_target` calls,
+  now 1. Nine more tests cover the first resolve with a tailnet session, the one-way move to the LAN, link-local
+  fallback, stop, an unresolved target, a liveness reconnect, a LAN session against an unreachable browsed LAN
+  address, a reconnect skipping the address that timed out, and a dead browsed LAN address giving way to the
+  tailnet session (the last three failed on the first version of the fix, which ranked browsed before session). The loopback test now also checks that the endpoint
+  clears on stop.
+
+### Finding 2: no automatic control reconnect after Wi-Fi came back (cause not established)
+From the Swift source: the Mac sender never reconnects anything; it only listens and advertises
+(`ControlServer.swift`: an `NWListener` with the `_macaudiosrc._tcp` service and TXT `v`, `id`, recreated only when
+the listener fails). The iOS app reconnects by itself: after a disconnect it retries after 2 s, but only while the
+Mac is seen by Bonjour or has known tailnet addresses (`SourcesModel.swift:482-503`), and a Bonjour result for a Mac
+without a client opens one at once (`SourcesModel.swift:368-377`). The Rust sender registers the same service with
+the same TXT keys through the same daemon (`DNSServiceRegister`, all interfaces), so on a return to the same LAN the
+phone's own browser has to see the Mac again. In this run it evidently did not: keepalives resumed at 23:33:52 but
+no session opened for about 3.5 min. Why is not established; nothing missing on the sender side was found, and
+`sender-events.jsonl` will show in the next run whether and from where the phone dialled.
+The one difference is that Swift puts its own tailnet addresses into every status (`SenderController+Remote.swift:241`,
+refreshed at 1 Hz), which lets the phone retry over Tailscale while Bonjour cannot see the Mac. The Rust sender does
+not send them, on purpose: that is Internet mode (3.6), and the phone would store this Mac's tailnet address under a
+second source id, the same cross-talk as in finding 1 in the other direction when the Swift app runs again.
+
+### Finding 3: the 231 ms tick (not proven ours; parity applied)
+`maxTickMs` is measured on the pipeline thread (`pipeline_loop`, the gap between consecutive 2.5 ms ticks). Nothing on
+that thread blocks: it reads the capture ring (lock-free), encodes, and sends with `send_to`. It takes three
+mutexes for short reads (settings, the link target per datagram, the report every 100 ms); none is held across I/O.
+In the same second the control thread's 1 Hz pass was ~60 ms late (its largest delay of the run) and the capture's
+delivered sample count dipped, then rose by the same amount, so three threads stalled together, which points to the
+machine (it was under load) rather than a lock. That is not proof, so the priority was aligned with Swift:
+- The pipeline thread already ran user-interactive (Swift's frame converter queue, `FrameConverter.swift:203`); the
+  call's result is now read back (`qos_class_self`) and a test checks it.
+- The other holders of those mutexes ran at default QoS: the UDP receive threads (Swift: the user-interactive
+  `UDPSender` queue, `UDPSender.swift:51`) and the control thread (Swift: the main actor). Both now run
+  user-interactive, so a default-QoS thread holding a lock cannot delay the tick.
+
+### Gates after the fix (uncommitted tree on 0085d74)
+- `cargo test --workspace`: 543 passed, 0 failed, on the first version of the fix (sum of every `test result`
+  line, doc tests included; the 340 above was counted on acda71a and the workspace has grown since, M4–M8 crates
+  included). The final version was checked with `cargo test -p bridge-engine` (74 passed) and clippy; the
+  workspace run was not repeated because the user asked for no audio on the Mac overnight.
+- Fail-first: on the old policy 5 of the first 7 `receiver_endpoint` tests failed (the repro made 21 `set_target`
+  calls instead of 1); the 3 dead-address tests failed on the first version of the fix.
+- `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings
+- `scripts/compat-check.sh`: OK; regenerated fixtures unchanged (first version; the fix touches no wire format)
+- `scripts/check-targets.sh`: OK (cpal for Linux skipped on this Mac; first version)
+
+### Open
+- The full 30-min run on the fixed build (procedure above), with `sender-events.jsonl`.
+- iOS: a client whose status carries another source id should be dropped or rebound (finding 1); Swift change, not
+  in this repo.

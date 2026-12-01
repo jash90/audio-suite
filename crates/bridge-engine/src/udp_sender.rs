@@ -302,7 +302,10 @@ impl Drop for UdpSender {
     }
 }
 
+/// Runs user-interactive like Swift's `UDPSender` queue: it shares the
+/// link lock with the pipeline thread's `send`.
 fn receive_loop(socket: &UdpSocket, shared: &Shared) {
+    crate::thread_qos::raise_to_user_interactive();
     let mut buffer = [0u8; 2048];
     while !shared.stop.load(Ordering::SeqCst) {
         let (length, from) = match socket.recv_from(&mut buffer) {

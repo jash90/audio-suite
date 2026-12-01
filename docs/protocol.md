@@ -268,10 +268,14 @@ where the protocol leaves a choice:
 - The control listener tries 49001 and takes any free port when it is in
   use; Bonjour carries the real port. Internet-mode phones, which dial
   49001 directly, reach it only on 49001.
-- Audio goes to the IP of the phone's control session (else the browsed
-  addresses, IPv4 first) and the port of its browsed `_macaudiobridge._udp`
-  service (49000 until it resolves). Keepalives and mic datagrams from that
-  address count as liveness.
+- Audio goes to the port of the phone's browsed `_macaudiobridge._udp`
+  service (49000 until it resolves). The address: LAN before other before
+  tailnet; within a kind the IP of the phone's control session first (it
+  carries the scope of a link-local IPv6 address), then the browsed
+  addresses, IPv4 first. It is chosen when streaming starts or the receiver
+  changes and kept while keepalives arrive; a liveness timeout moves to the
+  next address that has not timed out. A tailnet address is left once for a
+  LAN one. Keepalives and mic datagrams from that address count as liveness.
 
 ## 7. Jitter buffer (behaviour the receiver must keep)
 
