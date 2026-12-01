@@ -108,7 +108,7 @@ fn socket(address: SocketAddr) -> io::Result<UdpSocket> {
 fn set_voice_service_type(socket: &Socket) {
     use std::os::fd::AsRawFd;
     const SO_NET_SERVICE_TYPE: i32 = 0x1116;
-    const NET_SERVICE_TYPE_VO: i32 = 6;
+    const NET_SERVICE_TYPE_VO: i32 = 4; // sys/socket.h: Interactive Voice
     extern "C" {
         fn setsockopt(socket: i32, level: i32, name: i32, value: *const std::ffi::c_void, len: u32) -> i32;
     }
