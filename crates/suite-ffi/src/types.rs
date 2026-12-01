@@ -13,6 +13,7 @@ use bridge_engine::SendError;
 use bridge_proto::control::{ControlProtocol, SourceStatus};
 use bridge_proto::media::MediaCommand as ProtoMediaCommand;
 use bridge_proto::quality::InternetQuality as ProtoInternetQuality;
+use bridge_proto::quality::StreamPath as ProtoPath;
 use bridge_proto::quality::StreamQuality as ProtoQuality;
 use bridge_proto::selection::ReceiverService;
 use bridge_proto::trust::NetworkAddressKind;
@@ -187,6 +188,29 @@ impl StreamProfile {
     }
 }
 
+/// How the Mac's stream reaches this phone, as the Mac reports it.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamPath {
+    Local,
+    TailscaleDirect,
+    TailscaleRelay,
+    /// Over the tailnet, direct vs relay not known (yet).
+    Tailscale,
+    Internet,
+}
+
+impl From<ProtoPath> for StreamPath {
+    fn from(path: ProtoPath) -> Self {
+        match path {
+            ProtoPath::Local => StreamPath::Local,
+            ProtoPath::TailscaleDirect => StreamPath::TailscaleDirect,
+            ProtoPath::TailscaleRelay => StreamPath::TailscaleRelay,
+            ProtoPath::Tailscale => StreamPath::Tailscale,
+            ProtoPath::Internet => StreamPath::Internet,
+        }
+    }
+}
+
 /// Which network an address belongs to, for the control trust rule and the
 /// path readout.
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,6 +314,8 @@ pub struct ReceiverConfig {
     pub advertised_name: String,
     /// "wifi", "wired", "cellular" or "other" (hello `network`).
     pub network: String,
+    /// This phone's tailnet addresses, sent in the hello (Internet mode).
+    pub tailnet_addresses: Vec<String>,
     pub latency: LatencyMode,
     /// Cellular / hotspot: keepalives and hello ask the Mac for the WAN
     /// profile.
@@ -317,6 +343,7 @@ pub fn default_receiver_config(receiver_id: String, advertised_name: String) -> 
         receiver_id,
         advertised_name,
         network: "wifi".to_owned(),
+        tailnet_addresses: Vec::new(),
         latency: LatencyMode::Balanced,
         expensive_path: false,
         udp_port: ReceiverService::PREFERRED_PORT,
@@ -356,6 +383,21 @@ pub struct SourceInfo {
     pub quality: StreamQuality,
     pub internet_quality: Option<InternetQuality>,
     pub profile: Option<StreamProfile>,
+    /// Why the stream's quality differs from `quality` (WAN cap).
+    pub quality_note: Option<String>,
+    /// Path of the stream to this phone (the iOS path readout).
+    pub path: Option<StreamPath>,
+    /// Tag carried in this Mac's audio datagrams.
+    pub source_tag: u32,
+    /// Name of the Mac that took the phone over from this one.
+    pub used_by: Option<String>,
+    /// The Mac's tailnet addresses (IPv4 first), for the Internet path.
+    pub tailnet_addresses: Vec<String>,
+    /// About MB per hour at the current rate, and wire bytes sent in the
+    /// current streaming session.
+    pub megabytes_per_hour: Option<f64>,
+    pub session_bytes: Option<i64>,
+    pub driver_installed: bool,
     /// Virtual-device volume, 0...1.
     pub volume: f32,
     pub muted: bool,
@@ -376,6 +418,14 @@ impl From<&SourceStatus> for SourceInfo {
             quality: status.quality.into(),
             internet_quality: status.internet_quality.map(Into::into),
             profile: status.profile.map(Into::into),
+            quality_note: status.quality_note.clone(),
+            path: status.path.map(Into::into),
+            source_tag: status.source_tag,
+            used_by: status.used_by.clone(),
+            tailnet_addresses: status.tailnet_addresses.clone().unwrap_or_default(),
+            megabytes_per_hour: status.megabytes_per_hour,
+            session_bytes: status.session_bytes,
+            driver_installed: status.driver_installed,
             volume: status.volume,
             muted: status.muted,
             protocol_version: status.protocol_version,

@@ -75,12 +75,18 @@ struct Inner {
     stopping: AtomicBool,
     worker: OnceLock<ThreadId>,
     receiver_id: String,
-    advertised_name: String,
-    network: String,
+    hello_parts: Mutex<HelloParts>,
     connect_on_status: bool,
     watchdog: bool,
-    expensive: AtomicBool,
     latency: Mutex<LatencyMode>,
+}
+
+/// The changing parts of the control hello (Swift `SourcesModel.hello()`).
+struct HelloParts {
+    advertised_name: String,
+    network: String,
+    expensive_path: bool,
+    tailnet_addresses: Vec<String>,
 }
 
 /// One receiver session. Create it with [`Receiver::start`], render through
@@ -165,12 +171,13 @@ pub struct ReceiverStats {
 
 impl Inner {
     fn hello(&self) -> PhoneHello {
+        let parts = lock(&self.hello_parts);
         receiver_hello(
             &self.receiver_id,
-            &self.advertised_name,
-            &self.network,
-            self.expensive.load(Ordering::Relaxed),
-            Vec::new(),
+            &parts.advertised_name,
+            &parts.network,
+            parts.expensive_path,
+            parts.tailnet_addresses.clone(),
         )
     }
 
@@ -333,11 +340,14 @@ impl Receiver {
             stopping: AtomicBool::new(false),
             worker: OnceLock::new(),
             receiver_id: config.receiver_id,
-            advertised_name: config.advertised_name,
-            network: config.network,
+            hello_parts: Mutex::new(HelloParts {
+                advertised_name: config.advertised_name,
+                network: config.network,
+                expensive_path: config.expensive_path,
+                tailnet_addresses: config.tailnet_addresses,
+            }),
             connect_on_status: config.connect_on_status,
             watchdog: config.watchdog,
-            expensive: AtomicBool::new(config.expensive_path),
             latency: Mutex::new(config.latency),
         });
         let slot = match inner.start_control(&config.source) {
@@ -357,7 +367,8 @@ impl Receiver {
         let worker = match worker {
             Ok(worker) => worker,
             Err(error) => {
-                Inner::end_control(std::mem::take(&mut *lock(&inner.control)));
+                let slot = std::mem::take(&mut *lock(&inner.control));
+                Inner::end_control(slot);
                 if let Some(udp) = lock(&inner.udp).take() {
                     udp.stop();
                 }
@@ -376,7 +387,10 @@ impl Receiver {
         if self.inner.stopping.swap(true, Ordering::SeqCst) {
             return;
         }
-        Inner::end_control(std::mem::take(&mut *lock(&self.inner.control)));
+        // Bound first: the control lock must not be held while the client's
+        // thread is joined.
+        let slot = std::mem::take(&mut *lock(&self.inner.control));
+        Inner::end_control(slot);
         if let Some(udp) = lock(&self.inner.udp).take() {
             udp.stop();
         }
@@ -426,12 +440,21 @@ impl Receiver {
         self.inner.buffer.apply_config(profile.jitter_config(mode.into()));
     }
 
-    /// Cellular / hotspot: the keepalive flag and the hello tell the Mac to
-    /// use the WAN profile.
-    pub fn set_expensive_path(&self, expensive: bool) {
-        self.inner.expensive.store(expensive, Ordering::Relaxed);
+    /// The network changed or the Bonjour registration was renamed (Swift
+    /// `SourcesModel.networkChanged` / `resendHello`): updates the
+    /// keepalive's expensive-path flag (cellular / hotspot asks the Mac for
+    /// the WAN profile) and the hello, and sends the hello again when
+    /// connected. The next connection uses it too.
+    pub fn update_hello(
+        &self,
+        advertised_name: String,
+        network: String,
+        expensive_path: bool,
+        tailnet_addresses: Vec<String>,
+    ) {
+        *lock(&self.inner.hello_parts) = HelloParts { advertised_name, network, expensive_path, tailnet_addresses };
         if let Some(udp) = lock(&self.inner.udp).as_ref() {
-            udp.set_expensive_path(expensive);
+            udp.set_expensive_path(expensive_path);
         }
         let hello = self.inner.hello();
         let _ = self.inner.with_client(|client| client.update_hello(hello));

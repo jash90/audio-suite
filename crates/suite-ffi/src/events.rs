@@ -76,13 +76,22 @@ mod tests {
             translate(&ControlEvent::Connected { peer, kind: NetworkAddressKind::Lan }),
             Some(ReceiverEvent::ControlConnected { peer: "192.168.1.20:49001".into(), network: NetworkKind::Lan })
         );
-        let status = SourceStatus { name: "Studio".into(), streaming_to_you: true, volume: 0.5, ..Default::default() };
+        let status = SourceStatus {
+            name: "Studio".into(),
+            streaming_to_you: true,
+            volume: 0.5,
+            path: Some(bridge_proto::quality::StreamPath::TailscaleRelay),
+            tailnet_addresses: Some(vec!["100.64.0.2".into()]),
+            ..Default::default()
+        };
         let Some(ReceiverEvent::SourceStatus { status: info }) =
             translate(&ControlEvent::Message(ControlMessage::Status(status)))
         else {
             panic!()
         };
         assert_eq!((info.name.as_str(), info.streaming_to_you, info.volume), ("Studio", true, 0.5));
+        assert_eq!(info.path, Some(crate::types::StreamPath::TailscaleRelay));
+        assert_eq!(info.tailnet_addresses, vec!["100.64.0.2".to_owned()]);
         assert_eq!(translate(&ControlEvent::Message(ControlMessage::Claim)), Some(ReceiverEvent::Claimed));
         assert_eq!(translate(&ControlEvent::Message(ControlMessage::MicStart)), None);
         assert_eq!(translate(&ControlEvent::Incompatible(9)), Some(ReceiverEvent::Incompatible { peer_version: 9 }));

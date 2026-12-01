@@ -23,6 +23,8 @@ Tool versions:
 | JNA | 5.17.0 (from the Gradle distribution) |
 | JDK | Zulu 17 |
 
+**Toolchain floor:** `suite-ffi` sets `rust-version = "1.86"` (the workspace says 1.80). UniFFI 0.33's proc macros pull `cargo_metadata` 0.23 (Rust 1.86), and the `bindgen` feature pulls `askama` 0.16 (Rust 1.88). `cargo test --workspace` therefore needs Rust 1.86 or newer. CI uses `stable`, so it is not affected.
+
 ## Plan vs what was built
 The plan's 4.1 row says "no audio types in FFI, only control", and its 4.3 row says Rust fills an SPSC ring that the render callback reads. Both predate the M2 closeout. M2 showed that a ring filled by another thread adds latency and underruns when the OS wakes that thread late. So the app's render callback pulls the Rust playout directly, as on the desktop and as `AudioOutput.swift` does today. Swift stays the owner of `AVAudioSession` and `AVAudioEngine`.
 
@@ -35,8 +37,9 @@ The plan's 4.1 row says "no audio types in FFI, only control", and its 4.3 row s
 | `udp_port()` | The bound port | The app advertises it (see open items) |
 | `stop()` | Sends `disconnect` if this session sent `connect`, closes everything, drops the listener, joins the event thread | Idempotent. Safe from inside the listener (no self-join). Dropping the listener breaks the Swift retain cycle. |
 | `connect`, `disconnect`, `set_volume`, `set_muted`, `set_quality`, `set_internet_quality`, `media` | Control messages; `ReceiverError::NotConnected` / `UnsupportedByPeer` / `Stopped` | Volume is the Mac's virtual-device volume, as on iOS (`clients[id]?.send(.setVolume)`). There is no local gain in the API. |
-| `set_latency_mode`, `set_expensive_path` | Like `ReceiverModel.setLatencyMode` (the live buffer is reconfigured for the current profile) and the keepalive flag + hello | |
-| `stats()` → `ReceiverStats` | Every field `ReceiverModel.refreshStats` and `logStats` read: jitter counters and delays, buffer/output/total latency, UDP counters, sender and its network kind, profile, codec, concealment, render calls and timing, control state | The 4.3 A/B compares these |
+| `set_latency_mode` | Like `ReceiverModel.setLatencyMode`: the live buffer is reconfigured for the current profile | |
+| `update_hello(advertised_name, network, expensive_path, tailnet_addresses)` | Updates the keepalive's expensive-path flag and the hello, and resends the hello when connected | Like `SourcesModel.networkChanged` / `resendHello`, and a Bonjour rename. `ReceiverConfig.tailnet_addresses` sets the first hello. |
+| `stats()` → `ReceiverStats` | What `ReceiverModel.refreshStats` and `logStats` read from the engine: jitter counters and delays, buffer/output/total latency, UDP counters, sender and its network kind, profile, codec, concealment, render calls and timing, control state | The 4.3 A/B compares these. The Mac-side fields (stream path, quality note, session bytes, MB/h, tailnet addresses, `usedBy`) are in `SourceInfo`. The app's own fields stay in Swift: route, interruptions, and the usage meter's byte totals per path. |
 | `stats_json_line()` | The desktop JSONL line (Swift `StatsLine` keys plus the playout readouts, `engine: "rust"`) | Takes the per-line maxima, so call it at 1 Hz. The app merges its own fields (route, interruptions). |
 | `ReceiverListener.on_event(ReceiverEvent)` | `ControlConnected`, `ControlDisconnected`, `SourceStatus`, `Claimed`, `Incompatible`, `Refused`, `SenderChanged`, `CodecChanged`, `AudioStalled`, `Error` | It is a foreign trait, not async, so Kotlin needs only JNA. It is called on the session's event thread with no session lock held. |
 | `Renderer` (from `receiver.renderer()`) | `render_handle()`, `restart()`, `begin_fade_out()`, `set_output_latency(io, out)`, `render_calls()`, `partially_played_frames()`, `sample_rate()` | It mirrors `RenderContext` in `AudioOutput.swift`: the 10 ms fade, and a restart that resets the jitter buffer, reader and fade |
@@ -100,6 +103,10 @@ Rules the render path keeps:
   - With `IPHONEOS_DEPLOYMENT_TARGET=18.0` (the iOS app's minimum) both slices build. The scripts set it.
 - The XCFramework uses the static library. The iOS cdylib that cargo also produces cannot be used as linker input: `ld` reports "mis-aligned LINKEDIT string pool". iOS does not need it; if it ever does, use a separate crate type.
 - Not built: an `x86_64-apple-ios` (Intel simulator) slice.
+- The test helpers (`test-support`) stay out of the app artifacts: the XCFramework's generated Swift has no `FakeMac` or `startTestTone`, and the iOS static library has no such symbols.
+- **CI:** the `targets` job (macos-14) now runs the iOS steps of `check-targets.sh`. Two consequences:
+  - The simulator step skips unless the job installs `aarch64-apple-ios-sim`.
+  - The 18.0 deployment target needs an iOS 18 SDK (Xcode 16 or newer) on the runner.
 
 ## What needs Xcode or a simulator next (4.2 / 4.3)
 - **4.2:**

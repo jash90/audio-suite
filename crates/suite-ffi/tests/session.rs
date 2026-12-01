@@ -112,7 +112,7 @@ fn session_plays_a_stream_and_drives_the_fake_mac() {
 
     let stats = receiver.stats();
     assert!(stats.render_calls > 100, "render calls {}", stats.render_calls);
-    assert!(stats.played > 200, "played {}", stats.played);
+    eventually("frames played", || receiver.stats().played > 200);
     assert_eq!(stats.codec, Some(Codec::Pcm16));
     assert_eq!(stats.output_ms, 8.0);
     assert!(stats.control_connected);
@@ -148,6 +148,9 @@ fn without_a_mac_control_actions_fail_and_sources_switch() {
     assert_eq!(receiver.source(), target);
     eventually("connected after set_source", || receiver.is_control_connected());
     eventually("hello", || mac.received().first().map(String::as_str) == Some("hello"));
+    // A network change resends the hello on the live connection.
+    receiver.update_hello("Test Phone AB12".into(), "cellular".into(), true, vec!["100.64.0.7".into()]);
+    eventually("second hello", || mac.received().iter().filter(|t| *t == "hello").count() == 2);
     receiver.set_source(SourceTarget::None).unwrap();
     assert!(!receiver.is_control_connected());
     assert_eq!(receiver.media(MediaCommand::NextTrack), Err(ReceiverError::NotConnected));

@@ -45,8 +45,12 @@ if xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1; then
   export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-18.0}"
   run cargo build -p bridge-opus --target aarch64-apple-ios
   run cargo build -p suite-ffi --lib --target aarch64-apple-ios
-  run cargo build -p suite-ffi --lib --target aarch64-apple-ios-sim
+  if rustup target list --installed 2>/dev/null | grep -qx aarch64-apple-ios-sim; then
+    run cargo build -p suite-ffi --lib --target aarch64-apple-ios-sim
+  else
+    echo "== Rust target aarch64-apple-ios-sim not installed; skipping suite-ffi for the simulator"
+  fi
 else
-  echo "== iphoneos SDK missing (install Xcode); skipping bridge-opus for iOS"
+  echo "== iphoneos SDK missing (install Xcode); skipping bridge-opus and suite-ffi for iOS"
 fi
 exit $status
