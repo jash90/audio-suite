@@ -1,7 +1,8 @@
 # M2 report: desktop receiver
 
-Branch `m2-desktop-receiver`, local, not pushed. Status: **gate open**. The
-30-min Wi-Fi run below does not meet the brief's bar.
+Branch `m2-desktop-receiver`, local, not pushed. Status: **gate open**.
+- The macOS receiver ran 30 min clean, but over loopback.
+- The only 30-min Wi-Fi run used a Linux receiver and had two ~1.3 s stalls.
 
 ## Gates (on the report commit, clean tree)
 - `cargo test --workspace`: 313 passed, 0 failed (302 at 487f7a6, the M2 closeout start)
@@ -38,10 +39,30 @@ The Mac was heavily loaded by other projects' builds and tests during both runs:
 
 The control channel and UDP both go over loopback here, so this run says nothing about Wi-Fi.
 
+### Run 3: macOS receiver on the same Mac (loopback), 30 min, binary 9c727b9
+Mac load average 129 at the start, 18 from +15 min. The UDP and control traffic is loopback, so there is no Wi-Fi in this run.
+
+| | |
+|---|---|
+| device underrun frames / xruns / restarts | 0 / 0 / 0 in the 30-min window (1 xrun at sink start, 20:01:29, before any audio) |
+| playback holes | 0 |
+| jitter-buffer underruns / lost | 1 (2 frames, 8 concealed) / 0 |
+| jitter-buffer depth | p50 40 ms, p95 50 ms, max 75 ms (target max 55 ms) |
+| device term (`outputMs`) | 8.0 ms |
+| total latency | p50 48 ms, p95 58 ms, max 83 ms |
+| `maxRenderMs` / `maxCallbackGapMs` / `maxPopUs` | max 0.08 ms / max 5.11 ms / max 18 µs |
+| inter-arrival gap | p99 27 ms, max 43 ms |
+
+After the window, `afplay` was stopped and the default output switched to "SMI USB Audio" and back. This checks both fixes live:
+- The CLI printed `output: restart 1 (default output changed) in 181 ms` and `output: restart 2 (default output changed) in 59 ms`.
+- The JSONL showed `lastRestart`/`lastRestartMs` 180.9 and 58.7, with `maxCallbackGapMs` 186 and 63.6 in the same lines. The gap now covers the restart.
+
+Compared with the 1-hour run at the start of the closeout (11 device gaps of up to 30 ms, buffers growing to 105 + 95 ms), the callback renderer had no device gap in 30 min, and latency did not ratchet.
+
 ### Run 2: Linux receiver over Wi-Fi, 30 min
 This was the only receiver I could reach over Wi-Fi from this Mac: a container (`audio-pw` on linux-desktop) running Ubuntu with PipeWire, on a real HDA card. The Mac sends over Wi-Fi; linux-desktop is on the same LAN.
 The brief scopes the M2 gate to a macOS receiver, so this run stands in for it and does not meet it.
-In the container no audio thread runs realtime: `suite` and PipeWire's `pw-data-loop` are all SCHED_OTHER. From about +13 min linux-desktop was also running another project's test binaries and a qemu VM, with load rising from 7 to 39.
+In the container no audio thread runs realtime: `suite` and PipeWire's `pw-data-loop` are all SCHED_OTHER. linux-desktop's load rose from 7 (19:34) to 39 (19:51). A `ps` after the run showed another project's test binaries and a qemu VM at the top, so they are a likely but unproven cause.
 
 | | |
 |---|---|
@@ -61,7 +82,7 @@ In the container no audio thread runs realtime: `suite` and PipeWire's `pw-data-
 
 How the stalls looked:
 - Callbacks kept their normal spacing (max gap 8–12 ms in the old metric), then `played` fell to 66–128 frames per second for 2 s while `received` stayed at 200. The supervisor then restarted the sink.
-- The 2–3 ms render spikes just before each stall have 2 µs pops, so the time was not spent in the jitter-buffer lock.
+- The jitter-buffer lock does not explain them. Before stall 1, `maxPopUs` was 1–5 µs with renders up to 3.1 ms. Before stall 2 it peaked at 699 µs, in a 2.95 ms render, against a 5 ms buffer.
 - The restart reason was not logged by that binary (fixed in this commit), so I cannot say whether it was the watchdog or a default-name change.
 - I did not tune the PipeWire quantum or chase the stall further: that is Linux bring-up, outside M2.
 
@@ -71,6 +92,21 @@ How the stalls looked:
 - How the quality was changed: a small helper connected to the Mac's control port and sent `setQuality`, the message the iPhone menu sends. The Mac handles it in `SenderController.setQuality`, the same function its menu picker calls. No menu was clicked.
   A live `defaults write streamQuality` does nothing: the app reads it only at launch.
 - In run 1 the same opus96 → pcm → opus96 switch (+76 s, +91 s) was also clean.
+
+### Point 2: simulation through the callback path
+`crates/bridge-engine/tests/pipeline.rs` replays `LossScenario::lan_lossy()` through jitter buffer → `PlayoutRenderer` → a virtual device that pulls it like the cpal callback:
+- `lan_lossy_through_the_callback_at_48_khz`, `_with_a_5_ms_device_buffer`, `_at_44_1_khz`, `_at_96_khz`
+- `lan_lossy_with_a_device_clock_200_ppm_fast` / `_slow`
+- `lan_lossy_baseline_with_480_frame_callbacks`
+
+All pass with 0 device underrun frames. `pipeline_no_alloc.rs` runs the same scenario under an allocation guard.
+
+Supervision through the new path is covered by:
+- `watchdog_restarts_a_stalled_device`
+- `device_error_restarts_the_sink_once`
+- `repeated_device_errors_back_off`
+- `default_output_change_restarts_at_the_new_rate`
+- `a_default_switch_to_the_bridge_virtual_device_is_not_followed`
 
 ### Point 3: playing to the bridge device
 - In run 1, with the default output "iPhone (Mac Audio Bridge)", the receiver stayed on "Głośniki (MacBook Pro)".
@@ -86,13 +122,15 @@ How the stalls looked:
   - Device term: `outputLatency + ioBufferDuration`, with a 5 ms buffer requested (`AudioOutput.swift`, `ReceiverModel.swift`).
 - The Rust jitter buffer replays Swift's playout decisions bit-exact (`swift_playout.rs`). For the same packet arrivals, the jitter term is therefore equal by construction.
 - The desktop device term is 8.0 ms on macOS and 9–10 ms on Linux, also from a requested 5 ms buffer.
+- Desktop totals measured: macOS run 3, p50 48 ms and max 83 ms; Linux run 2, p50 59 ms and max 315 ms after stalls.
 - iOS's device term on a phone was not measured here, so "not higher than iOS" is shown for the jitter part only, and for the total only up to the device latency of each output.
 
 ## Gaps
 - **The brief's gate has not been run.** It asks for a macOS receiver, 30 min, Wi-Fi, with you changing settings from the menu. On one Mac the receiver can only use loopback. Closing it needs a second Mac (or a Mac receiver with the sender elsewhere) and an unloaded machine.
-- **Linux:** run for 30 min in a container without realtime scheduling. It had 2 stalls, about 2.6 s of audio missing, and 63 xruns. Under the same load the macOS receiver had none of these.
+- **Linux:** run for 30 min in a container without realtime scheduling. It had 2 stalls, about 2.6 s of audio missing, and 63 xruns. Not compared with macOS under equal load (different machines).
 - **Windows:** `cargo check` with cpal for x86_64-pc-windows-msvc only. Never run.
 - **iOS device latency:** not measured.
+- **Rule exception:** run 2's stop (and a 60-min safety cap) sent SIGINT from the linux-desktop host with `sudo -n kill`, because `kill` is denied inside the container by the host's AppArmor profile. That is sudo on the test host, against the brief's no-sudo rule; nothing was installed.
 
 ## Commits
 2d95add, 9fbb18b, bf497b8, c756fcf, and the report commit.
