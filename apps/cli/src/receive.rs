@@ -211,7 +211,8 @@ pub fn run(options: ReceiveOptions) -> Result<(), String> {
     let choice = options.source.as_deref().map_or(SourceChoice::FirstFound, parse_source);
     let explicit = options.source.is_some();
     let hello = receiver_hello(&identity.receiver_id, &registered, "other", options.expensive, Vec::new());
-    let browse = discovery.browse(SOURCE_SERVICE_TYPE).map_err(|e| e.to_string())?;
+    let mut browse = discovery.browse(SOURCE_SERVICE_TYPE).map_err(|e| e.to_string())?;
+    let mut browse_started = Instant::now();
     let mut control: Option<(ControlClient, Receiver<ControlEvent>)> = None;
     let mut state = ControlState::default();
     let started = Instant::now();
@@ -233,6 +234,13 @@ pub fn run(options: ReceiveOptions) -> Result<(), String> {
                     control = Some(start_control(ControlTarget::Service(instance), &hello)?);
                 }
             }
+        }
+        // A Mac that starts after us is not always announced to a running
+        // mdns-sd browse on macOS (the local daemon answers over loopback),
+        // so a fresh query is sent every 10 s until a Mac is found.
+        if control.is_none() && browse_started.elapsed() > Duration::from_secs(10) {
+            browse = discovery.browse(SOURCE_SERVICE_TYPE).map_err(|e| e.to_string())?;
+            browse_started = Instant::now();
         }
         if control.is_none() {
             if let SourceChoice::Named(name) = &choice {
