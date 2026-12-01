@@ -350,7 +350,7 @@ mod tests {
             t += if pass % 50 == 49 { 0.030 } else { 0.0025 };
             core.tick(t, pcm(), &mut |d| out.push(d.to_vec()));
         }
-        let expected = ((t - 100.0) / 0.005) as u64;
+        let expected = ((t - 100.0) / 0.005 + 1e-6) as u64;
         assert_eq!(core.counters().frames, expected);
         let sequences: Vec<u32> = primaries(&out).iter().map(|p| p.sequence).collect();
         assert_eq!(sequences, (0..expected as u32).collect::<Vec<_>>());

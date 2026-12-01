@@ -268,7 +268,8 @@ impl SourceClock {
             return 0;
         }
         let elapsed = (now - self.anchor_time).max(0.0);
-        let target = self.anchor_frames + (elapsed / AudioFormat::FRAME_DURATION) as u64;
+        // The epsilon keeps 0.6 s / 5 ms from rounding down to 119.
+        let target = self.anchor_frames + (elapsed / AudioFormat::FRAME_DURATION + 1e-6) as u64;
         let due = target.saturating_sub(frames);
         if due > Self::MAX_CATCH_UP_FRAMES {
             // Too far behind: send one frame and restart the grid here.
