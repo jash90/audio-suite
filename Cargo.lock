@@ -57,6 +57,9 @@ dependencies = [
 name = "bridge-core"
 version = "0.1.0"
 dependencies = [
+ "bridge-core",
+ "bridge-opus",
+ "bridge-proto",
  "serde",
  "serde_json",
 ]

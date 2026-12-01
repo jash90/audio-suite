@@ -6,6 +6,9 @@
 #   3. Dumps datagrams encoded by Rust and has Swift decode them (Rust -> Swift).
 #   4. The same for bridge-proto: keepalives, mic datagrams and control
 #      messages (the fixture's `proto` section, both directions).
+#   5. The playout reader: Swift PCMFrameReader output on recorded PCM / Opus,
+#      LAN / WAN scenarios, replayed by the Rust reader (the fixture's
+#      `playout` section; Swift -> Rust only).
 # Skip step 1 with --no-regen to test against the committed fixture.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -23,6 +26,7 @@ if [[ "${1:-}" != "--no-regen" ]]; then
 fi
 
 cargo test -q -p bridge-core --test swift_compat
+cargo test -q -p bridge-core --test swift_playout
 cargo test -q -p bridge-opus --test opus
 cargo run -q -p bridge-core --example dump_rust_datagrams -- "$work/rust.json"
 (cd tools/swift-golden && swift run -q -c debug SwiftGolden verify "$work/rust.json" | tail -1)
