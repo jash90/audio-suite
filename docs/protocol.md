@@ -303,8 +303,14 @@ verify-proto`):
 | Data-rate estimate | 12 encodings × 2 profiles × 5 paths | bit-exact |
 | Profile decision, path classification | all inputs | exact |
 
-Not covered: `StreamFrameEncoder`, PCM resampling and the Swift `JitterBufferSimulationTests`
-/ `RedundancyAndCrackleTests` (13 tests, not ported).
+Since M2 the fixture also has a `playout` section: Swift `PCMFrameReader`
+output on fixed PCM and Opus scenarios (LAN 5 ms, WAN 20 ms, loss and
+reorder), replayed bit-exact by `crates/bridge-core/tests/swift_playout.rs`
+(Swift → Rust only). `JitterBufferSimulationTests`, `RedundancyAndCrackleTests`,
+`WANPlayoutTests`, `PCMFrameReaderTests` and `PlaybackWatchdogTests` are
+ported as unit tests.
+
+Not covered: `StreamFrameEncoder` (ported as test support only).
 
 ## Discrepancies
 

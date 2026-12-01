@@ -42,9 +42,9 @@ UDP socket thread                    audio device callback (OS thread)
 | `bridge-core` | **done** | AudioFormat, AudioPacket/AudioDatagram v6, RedundancyPacker, DelayHistogram, JitterBuffer, SPSC ring | none |
 | `bridge-opus` | **done** | vendored libopus 1.5.2 built by `cc`, handwritten FFI, safe Encoder/Decoder | C compiler for target |
 | `bridge-proto` | **done (M1)** | ControlProtocol v5 (envelopes, Swift-exact JSON, framing decoder, fuzzed), media control and NowPlaying, MicDatagram v5 + packer + frame reader, keepalive, trust rule, quality ladders and data rate, receiver selection/liveness, source arbiter, path failover, Tailscale status parser | `serde`, `serde_json`, `unicode-segmentation` |
-| `bridge-engine` | | sender and receiver pipelines (threads, sockets, encoder/decoder, packer, playout clock, path failover, source arbitration), all behind traits | `socket2` |
-| `audio-io` | | traits `AudioSink`, `AudioSource`, `SystemCapture`; default-device playback/capture via `cpal`; feature-gated backends: `macos-tap` (objc2 + CATapDescription), `wasapi-loopback` / `wasapi-process-loopback` (`windows` crate), `pipewire` (`pipewire-rs`), `aaudio` (through cpal/oboe) | per backend |
-| `discovery` | | trait `Discovery`; `mdns-sd` backend (desktop, Android with multicast lock); on Apple a **foreign trait implemented in Swift** with Network.framework | `mdns-sd` |
+| `bridge-engine` | **receiver done (M2)** | sender and receiver pipelines (threads, sockets, encoder/decoder, packer, playout clock, path failover, source arbitration), all behind traits | `socket2` |
+| `audio-io` | **cpal sink done (M2)** | traits `AudioSink`, `AudioSource`, `SystemCapture`; default-device playback/capture via `cpal`; feature-gated backends: `macos-tap` (objc2 + CATapDescription), `wasapi-loopback` / `wasapi-process-loopback` (`windows` crate), `pipewire` (`pipewire-rs`), `aaudio` (through cpal/oboe) | per backend |
+| `discovery` | **mdns-sd done (M2)** | trait `Discovery`; `mdns-sd` backend (desktop, Android with multicast lock); on Apple a **foreign trait implemented in Swift** with Network.framework | `mdns-sd` |
 | `bt-control` | | BTI state machine (pure, injected clock) + backends: IOBluetooth (objc2), BlueZ (`zbus`), Windows best-effort | per backend |
 | `dsp` | | EQ, AutoEQ preset import, loudness compensation, leveler, limiter (clean-room, M7) | none |
 | `peer-link` | | PH peer protocol: pairing and an authenticated, encrypted session (clean-room, M8) | RustCrypto |
@@ -103,7 +103,7 @@ Revisit the decision if:
 
 | Target | Toolchain | Artefact | Status here |
 |---|---|---|---|
-| macOS arm64/x86_64 | Rust + Apple clang | static lib → XCFramework slice; `uniffi-bindgen` Swift | arm64 **built and tested** (`cargo test`: 207 pass, 70 before M1). x86_64 not built [Certain] |
+| macOS arm64/x86_64 | Rust + Apple clang | static lib → XCFramework slice; `uniffi-bindgen` Swift | arm64 **built and tested** (`cargo test`: 301 pass; 207 after M1, 70 after M0). x86_64 not built [Certain] |
 | iOS arm64 (+ sim) | Rust `aarch64-apple-ios`, `aarch64-apple-ios-sim`; **needs full Xcode** for the iphoneos SDK | XCFramework | `bridge-core` `cargo check` **passes**. `bridge-opus` **fails: no iphoneos SDK** (only Command Line Tools installed) [Certain] |
 | Android arm64 (+ armv7, x86_64) | Rust + NDK r27 clang (`cargo-ndk` later) | `.so` per ABI + UniFFI Kotlin | `bridge-core` check passes. Whole workspace **compiles and links** for `aarch64-linux-android` (test binaries are ARM64 ELF). **Not executed** (no device run) [Certain] |
 | Windows x64/arm64 | MSVC; `cc` builds libopus with cl.exe | Tauri bundle (MSI/NSIS) | `bridge-core` check passes. `bridge-opus` **not checked** (needs MSVC or cross toolchain) [Certain] |
@@ -148,7 +148,7 @@ libopus decision:
 |---|---|---|---|
 | M0 | **Core + Opus + Swift compatibility** (done) | `cargo test` green, `compat-check.sh` green | foundation, proves wire compatibility |
 | M1 | `bridge-proto` (**done**) | control envelopes, framing, mic datagram, keepalive golden-tested against Swift (extend `tools/swift-golden`) | everything that talks to the existing apps needs it |
-| M2 | Desktop **receiver** CLI (`cpal` output) on macOS/Windows/Linux | plays a stream from today's Mac sender, Bonjour + control session with the Mac | first cross-platform user value, at zero risk to the existing apps |
+| M2 | Desktop **receiver** CLI (**done on macOS**; Windows/Linux not run) (`cpal` output) on macOS/Windows/Linux | plays a stream from today's Mac sender, Bonjour + control session with the Mac | first cross-platform user value, at zero risk to the existing apps |
 | M3 | Desktop **sender** on Windows (WASAPI loopback) and Linux (PipeWire monitor) | today's iPhone app plays Windows/Linux audio unchanged | the main new capability: MAB beyond the Mac |
 | M4 | `suite-ffi` + iOS app uses the Rust receiver behind a flag; Android receiver app | A/B listening tests equal; golden tests pass inside the app | migration with a rollback switch |
 | M5 | Tauri 2 tray app for Windows/Linux | device list, connect, quality, volume | UI only after the engine works |
