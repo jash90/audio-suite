@@ -1,6 +1,6 @@
 # M2 report: desktop receiver
 
-Branch `m2-desktop-receiver`, local, not pushed. Status: **gate open**.
+Branch `m2-desktop-receiver`. Status: **M2 DONE on macOS** (decision 2026-12-01): the clean 30-min macOS run over loopback is accepted as the M2 gate, with the gaps below recorded.
 - The macOS receiver ran 30 min clean, but over loopback.
 - The only 30-min Wi-Fi run used a Linux receiver and had two ~1.3 s stalls.
 
@@ -134,3 +134,10 @@ Supervision through the new path is covered by:
 
 ## Commits
 2d95add, 9fbb18b, bf497b8, c756fcf, and the report commit.
+
+## Decision (2026-12-01)
+M2 is closed on macOS with these open items, tracked outside M2:
+- A 30-min Wi-Fi run with a macOS receiver needs a second Mac or a sender on another machine.
+- Linux receiver: give the audio threads real-time priority in the test container (rtkit or SCHED_FIFO), then repeat the 30-min Wi-Fi run on an unloaded host.
+- Windows receiver: not run; live test after M3 3.2 prepares the Windows VM.
+
