@@ -64,7 +64,7 @@ ring → encoder thread).
 | `bt-control` | | BTI state machine (pure, injected clock) + backends: IOBluetooth (objc2), BlueZ (`zbus`), Windows best-effort | per backend |
 | `dsp` | | EQ, AutoEQ preset import, loudness compensation, leveler, limiter (clean-room, M7) | none |
 | `peer-link` | | PH peer protocol: pairing and an authenticated, encrypted session (clean-room, M8) | RustCrypto |
-| `suite-ffi` | | UniFFI facade for Swift and Kotlin: engine handles, status callbacks, foreign traits for the audio session and discovery | `uniffi` |
+| `suite-ffi` | **receiver facade done (M4.1)** | UniFFI 0.33 (proc macros) for Swift and Kotlin: `Receiver` session (UDP ingest, jitter buffer, one control client, watchdog, events to a foreign `ReceiverListener`), control actions, stats snapshot and JSON stats line; `Renderer` pulled by the app's audio callback through the C function `suite_ffi_render` (no allocation, no locks beyond the jitter buffer's); discovery and the audio session stay native (see [reports/m4-1-report.md](reports/m4-1-report.md)) | `uniffi` |
 | `apps/desktop` | | Tauri 2 shell for Windows and Linux (tray, settings) | `tauri` |
 | `apps/apple`, `apps/android` | | native UIs (SwiftUI, Compose) over `suite-ffi` | Xcode, Gradle |
 
@@ -120,7 +120,7 @@ Revisit the decision if:
 | Target | Toolchain | Artefact | Status here |
 |---|---|---|---|
 | macOS arm64/x86_64 | Rust + Apple clang | static lib → XCFramework slice; `uniffi-bindgen` Swift | arm64 **built and tested** (`cargo test`: 301 pass; 207 after M1, 70 after M0). x86_64 not built [Certain] |
-| iOS arm64 (+ sim) | Rust `aarch64-apple-ios`, `aarch64-apple-ios-sim`; **needs full Xcode** for the iphoneos SDK | XCFramework | `bridge-core` `cargo check` **passes**. `bridge-opus` **fails: no iphoneos SDK** (only Command Line Tools installed) [Certain] |
+| iOS arm64 (+ sim) | Rust `aarch64-apple-ios`, `aarch64-apple-ios-sim`; **needs full Xcode** for the iphoneos SDK; `IPHONEOS_DEPLOYMENT_TARGET` must be set (18.0) so libopus and Rust agree | XCFramework | Xcode 27.2: whole receiver stack **builds**; `suite-ffi` static libraries for device and Apple-silicon simulator packed as `SuiteFFI.xcframework`, generated Swift bindings compiled and linked against both slices. **Not run**: no iOS Simulator runtime installed [Certain] |
 | Android arm64 (+ armv7, x86_64) | Rust + NDK r27 clang (`cargo-ndk` later) | `.so` per ABI + UniFFI Kotlin | `bridge-core` check passes. Whole workspace **compiles and links** for `aarch64-linux-android` (test binaries are ARM64 ELF). **Not executed** (no device run) [Certain] |
 | Windows x64/arm64 | MSVC; `cc` builds libopus with cl.exe | Tauri bundle (MSI/NSIS) | `bridge-core` check passes. `bridge-opus` **not checked** (needs MSVC or cross toolchain) [Certain] |
 | Linux x64/arm64 | gcc/clang, PipeWire dev headers (later) | Tauri AppImage/deb, Flatpak later | `bridge-core` check passes. `bridge-opus` **not checked** (needs a Linux C cross toolchain) [Certain] |

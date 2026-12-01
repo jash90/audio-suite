@@ -23,6 +23,11 @@ else
   echo "== not a Linux host; skipping cpal (ALSA) for Linux"
 fi
 
+# suite-ffi (UniFFI facade) carries bridge-opus, so it needs a C toolchain for
+# the target: the host here, Android below (in the workspace line), iOS with
+# Xcode below. Windows and Linux are not checked (no cross C toolchain).
+run cargo check -p suite-ffi --all-targets
+
 ndk="${ANDROID_NDK_HOME:-$(ls -d "$HOME"/Library/Android/sdk/ndk/* 2>/dev/null | sort -V | tail -1)}"
 bin="$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin"
 if [[ -x "$bin/aarch64-linux-android26-clang" ]]; then
@@ -35,8 +40,17 @@ else
 fi
 
 if xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1; then
+  # cc builds libopus for this minimum too; without it cc uses the SDK version
+  # while rustc links for iOS 10 and the suite-ffi dylib fails to link.
+  export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-18.0}"
   run cargo build -p bridge-opus --target aarch64-apple-ios
+  run cargo build -p suite-ffi --lib --target aarch64-apple-ios
+  if rustup target list --installed 2>/dev/null | grep -qx aarch64-apple-ios-sim; then
+    run cargo build -p suite-ffi --lib --target aarch64-apple-ios-sim
+  else
+    echo "== Rust target aarch64-apple-ios-sim not installed; skipping suite-ffi for the simulator"
+  fi
 else
-  echo "== iphoneos SDK missing (install Xcode); skipping bridge-opus for iOS"
+  echo "== iphoneos SDK missing (install Xcode); skipping bridge-opus and suite-ffi for iOS"
 fi
 exit $status
