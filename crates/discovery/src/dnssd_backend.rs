@@ -6,8 +6,16 @@
 //! (the Mac sender's `NWBrowser` ignores it). Registering with the daemon
 //! publishes the service with the host's own name and addresses on every
 //! interface, exactly like an iPhone receiver does.
+//!
+//! The daemon renames a service whose name is taken ("Name (2)"), so the
+//! registration waits up to [`REPLY_TIMEOUT`] for the daemon's reply and
+//! reports the name actually registered.
 
-use std::ffi::{c_char, c_void, CString};
+use std::ffi::{c_char, c_int, c_short, c_void, CStr, CString};
+use std::time::Duration;
+
+/// How long `advertise` waits for the registration reply.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 
 use crate::{Advertisement, AdvertisementHandle, DiscoveryError};
 
@@ -29,6 +37,45 @@ extern "C" {
         context: *mut c_void,
     ) -> i32;
     fn DNSServiceRefDeallocate(sd_ref: DnsServiceRef);
+    fn DNSServiceRefSockFD(sd_ref: DnsServiceRef) -> c_int;
+    fn DNSServiceProcessResult(sd_ref: DnsServiceRef) -> i32;
+    fn poll(fds: *mut PollFd, count: u32, timeout_ms: c_int) -> c_int;
+}
+
+#[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: c_short,
+    revents: c_short,
+}
+
+const POLLIN: c_short = 0x0001;
+
+/// What the registration reply said: the registered name or an error.
+#[derive(Default)]
+struct Reply {
+    name: Option<String>,
+    error: i32,
+}
+
+/// `DNSServiceRegisterReply`.
+extern "C" fn register_reply(
+    _sd_ref: DnsServiceRef,
+    _flags: u32,
+    error: i32,
+    name: *const c_char,
+    _regtype: *const c_char,
+    _domain: *const c_char,
+    context: *mut c_void,
+) {
+    // SAFETY: `context` is the `Reply` that `advertise` keeps alive while it
+    // processes the result; `name` is a C string owned by the daemon library
+    // for the duration of the callback.
+    let reply = unsafe { &mut *context.cast::<Reply>() };
+    reply.error = error;
+    if error == 0 && !name.is_null() {
+        reply.name = Some(unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned());
+    }
 }
 
 /// A live registration; dropping it withdraws the service.
@@ -76,8 +123,10 @@ pub fn advertise(ad: &Advertisement) -> Result<DnssdAdvertisement, DiscoveryErro
     let txt = txt_record(&ad.txt)?;
     let txt_len = u16::try_from(txt.len()).map_err(|_| DiscoveryError::InvalidName("TXT record too long".into()))?;
     let mut sd_ref: DnsServiceRef = std::ptr::null_mut();
-    // SAFETY: all pointers are valid for the call; a null callback is allowed
-    // (the daemon then needs no result processing on our side).
+    let mut reply = Box::new(Reply::default());
+    let context: *mut Reply = &mut *reply;
+    // SAFETY: all pointers are valid for the call. The callback runs only
+    // inside DNSServiceProcessResult below, while `reply` is alive.
     let error = unsafe {
         DNSServiceRegister(
             &mut sd_ref,
@@ -90,14 +139,31 @@ pub fn advertise(ad: &Advertisement) -> Result<DnssdAdvertisement, DiscoveryErro
             ad.port.to_be(),
             txt_len,
             txt.as_ptr().cast(),
-            std::ptr::null(),
-            std::ptr::null_mut(),
+            register_reply as *const c_void,
+            context.cast(),
         )
     };
     if error != 0 || sd_ref.is_null() {
         return Err(DiscoveryError::Backend(format!("DNSServiceRegister failed: {error}")));
     }
-    Ok(DnssdAdvertisement { sd_ref, instance_name: ad.instance_name.clone() })
+    let advertisement = DnssdAdvertisement { sd_ref, instance_name: ad.instance_name.clone() };
+    // SAFETY: `sd_ref` is a live registration; `poll` gets one valid pollfd.
+    let ready = unsafe {
+        let mut fd = PollFd { fd: DNSServiceRefSockFD(sd_ref), events: POLLIN, revents: 0 };
+        fd.fd >= 0 && poll(&mut fd, 1, REPLY_TIMEOUT.as_millis() as c_int) > 0
+    };
+    if !ready {
+        // No reply yet: keep the requested name.
+        return Ok(advertisement);
+    }
+    // SAFETY: the socket is readable, so this does not block; it calls
+    // `register_reply` with `context`, which `reply` still owns.
+    let processed = unsafe { DNSServiceProcessResult(sd_ref) };
+    if processed != 0 || reply.error != 0 {
+        return Err(DiscoveryError::Backend(format!("registration failed: {}", reply.error.min(processed))));
+    }
+    let instance_name = reply.name.take().unwrap_or(advertisement.instance_name.clone());
+    Ok(DnssdAdvertisement { instance_name, ..advertisement })
 }
 
 #[cfg(test)]
