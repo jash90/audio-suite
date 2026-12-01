@@ -113,6 +113,8 @@ fn socket(address: SocketAddr) -> io::Result<UdpSocket> {
     let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
     if address.is_ipv6() {
         socket.set_only_v6(true)?;
+        // socket2 has no traffic-class setter on Windows.
+        #[cfg(not(windows))]
         let _ = socket.set_tclass_v6(TOS_EXPEDITED_FORWARDING);
     } else {
         let _ = socket.set_tos_v4(TOS_EXPEDITED_FORWARDING);
