@@ -146,8 +146,8 @@ libopus decision:
 
 | # | Milestone | Done when | Why this order |
 |---|---|---|---|
-| M0 | **Core + Opus + Swift compatibility** (this session) | `cargo test` green, `compat-check.sh` green | foundation, proves wire compatibility |
-| M1 | `bridge-proto` | control envelopes, framing, mic datagram, keepalive golden-tested against Swift (extend `tools/swift-golden`) | everything that talks to the existing apps needs it |
+| M0 | **Core + Opus + Swift compatibility** (done) | `cargo test` green, `compat-check.sh` green | foundation, proves wire compatibility |
+| M1 | `bridge-proto` (**done**) | control envelopes, framing, mic datagram, keepalive golden-tested against Swift (extend `tools/swift-golden`) | everything that talks to the existing apps needs it |
 | M2 | Desktop **receiver** CLI (`cpal` output) on macOS/Windows/Linux | plays a stream from today's Mac sender, Bonjour + control session with the Mac | first cross-platform user value, at zero risk to the existing apps |
 | M3 | Desktop **sender** on Windows (WASAPI loopback) and Linux (PipeWire monitor) | today's iPhone app plays Windows/Linux audio unchanged | the main new capability: MAB beyond the Mac |
 | M4 | `suite-ffi` + iOS app uses the Rust receiver behind a flag; Android receiver app | A/B listening tests equal; golden tests pass inside the app | migration with a rollback switch |
@@ -167,7 +167,7 @@ libopus decision:
   update. The Rust port inherits the same risk. [Certain]
 - **Toolchain on this Mac:** full Xcode is needed for iOS C builds and
   XCFrameworks. [Certain]
-- **Loss-horizon coverage:** the 25 ported Swift unit tests do not exercise
+- **Loss-horizon coverage:** the 25 bridge-core Swift unit tests ported in M0 do not exercise
   the jitter buffer's loss-horizon boundary. Only the added golden trace
   `lossy-no-redundancy` does (a mutation there was caught after adding it).
   [Certain]

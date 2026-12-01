@@ -7,9 +7,13 @@ This document is extracted from the Swift code of mac-audio-bridge at commit
 Where the code and the original brief disagree, the code wins. The
 differences are listed in [Discrepancies](#discrepancies).
 
-Rust status: **everything in this document is implemented in Rust** and
-checked against Swift in both directions by `scripts/compat-check.sh` (one
-fixture, `crates/bridge-core/tests/fixtures/swift_golden.json`):
+Rust status: **everything in this document is implemented in Rust.** The
+wire formats (datagrams, keepalive, control payloads and framing) and the
+quality and data-rate numbers are checked against Swift in both directions by
+`scripts/compat-check.sh` (one fixture,
+`crates/bridge-core/tests/fixtures/swift_golden.json`, coverage table in
+section 8). The trust rule, receiver naming, TXT checks and the state machines
+are covered by ported Swift unit tests only, not by golden data:
 
 - `crates/bridge-core`: the audio format (section 1), the playback datagram
   and redundancy packer (section 2), the jitter buffer (section 7).
