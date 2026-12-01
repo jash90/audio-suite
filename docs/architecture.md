@@ -1,0 +1,169 @@
+# Architecture
+
+Goal: one Rust code base that covers two macOS tools and two new feature groups (MAB, BTI, PAA, PH;
+see [feature-matrix.md](feature-matrix.md)) and runs on macOS, Windows, Linux,
+iOS and Android. It stays wire-compatible with today's Swift BridgeCore
+([protocol.md](protocol.md)).
+
+Confidence tags: **[Certain]** checked here (code read or run, or docs looked
+up today), **[Likely]** from experience and not checked in this session,
+**[Guessing]** an estimate.
+
+## 1. The core/platform boundary
+
+The rule: **anything that touches an OS API is platform code. Everything else
+is core and must build for all five targets with `cargo check` and no C
+toolchain.** `bridge-opus` is the single exception, because it carries C.
+
+Core crates must be:
+
+- **Deterministic:** no clock reads (time is passed in as `arrival_time: f64`
+  or an injected clock), no randomness, no I/O.
+- **Realtime-safe on the audio path:** no allocation, no locks held across a
+  callback, and no syscalls in `pop_into` or `SpscConsumer::read`. The
+  jitter buffer keeps Swift's two short mutexes (playout state and
+  estimator), which matches today's behaviour. [Certain]
+- **Golden-tested against Swift** wherever Swift has the same logic
+  (`scripts/compat-check.sh`).
+
+The realtime boundary sits between the network thread and the audio callback:
+
+```
+UDP socket thread                    audio device callback (OS thread)
+  datagram → AudioDatagram::decode     SpscConsumer::read(f32) ─► device
+  → JitterBuffer::insert                     ▲
+  playout thread: pop_into → Opus decode ────┘ SpscProducer::write(f32)
+```
+
+## 2. Crates
+
+| Crate | State | Contents | Platform deps |
+|---|---|---|---|
+| `bridge-core` | **done** | AudioFormat, AudioPacket/AudioDatagram v6, RedundancyPacker, DelayHistogram, JitterBuffer, SPSC ring | none |
+| `bridge-opus` | **done** | vendored libopus 1.5.2 built by `cc`, handwritten FFI, safe Encoder/Decoder | C compiler for target |
+| `bridge-proto` | next | ControlProtocol v5 (envelopes, framing decoder), MicDatagram v5, keepalive, trust rule, quality ladders, NowPlaying | `serde`, `serde_json` |
+| `bridge-engine` | | sender and receiver pipelines (threads, sockets, encoder/decoder, packer, playout clock, path failover, source arbitration), all behind traits | `socket2` |
+| `audio-io` | | traits `AudioSink`, `AudioSource`, `SystemCapture`; default-device playback/capture via `cpal`; feature-gated backends: `macos-tap` (objc2 + CATapDescription), `wasapi-loopback` / `wasapi-process-loopback` (`windows` crate), `pipewire` (`pipewire-rs`), `aaudio` (through cpal/oboe) | per backend |
+| `discovery` | | trait `Discovery`; `mdns-sd` backend (desktop, Android with multicast lock); on Apple a **foreign trait implemented in Swift** with Network.framework | `mdns-sd` |
+| `bt-control` | | BTI state machine (pure, injected clock) + backends: IOBluetooth (objc2), BlueZ (`zbus`), Windows best-effort | per backend |
+| `dsp` | | EQ, AutoEQ preset import, loudness compensation, leveler, limiter (clean-room, M7) | none |
+| `peer-link` | | PH peer protocol: pairing and an authenticated, encrypted session (clean-room, M8) | RustCrypto |
+| `suite-ffi` | | UniFFI facade for Swift and Kotlin: engine handles, status callbacks, foreign traits for the audio session and discovery | `uniffi` |
+| `apps/desktop` | | Tauri 2 shell for Windows and Linux (tray, settings) | `tauri` |
+| `apps/apple`, `apps/android` | | native UIs (SwiftUI, Compose) over `suite-ffi` | Xcode, Gradle |
+
+The macOS AudioServerPlugIn driver **stays as it is**: C in coreaudiod, out of
+Rust, in the mac-audio-bridge repo. A Rust plug-in would gain nothing, and
+the driver must stay tiny and stable. [Likely]
+
+## 3. UI and bindings: options compared
+
+| | A: Tauri 2 everywhere | B: native UI everywhere + UniFFI | **C: hybrid (chosen)** |
+|---|---|---|---|
+| UI tech | Web UI in system webview, Rust backend | SwiftUI (macOS, iOS), Compose (Android), WinUI/C# (Windows), GTK4 (Linux) | SwiftUI + Compose over UniFFI on Apple/Android; Tauri 2 on Windows + Linux |
+| Mobile OS integration | Must be written as Tauri **mobile plugins in Swift/Kotlin** anyway (`Plugin` subclass, `@objc func cmd(_ invoke: Invoke)` / `@TauriPlugin` + `@Command`) [Certain, Tauri v2 docs] | Direct | Direct |
+| Reuse of today's apps | Throws away the shipped SwiftUI iOS and macOS apps | Keeps them | Keeps them; Swift BridgeCore is replaced by Rust step by step behind the same UI |
+| Calls from Rust to Swift/Kotlin (audio-session events, discovery) | Plugin events/commands (stringly JSON) | UniFFI foreign traits (`#[uniffi::export(with_foreign)]`, implemented as Swift/Kotlin classes) [Certain, UniFFI docs] | as B |
+| Number of UIs | 1 | 5 | 3 (Apple shared SwiftUI, Android, one Tauri) |
+| Menu-bar / tray utility feel | OK on desktop, webview memory cost [Likely] | Best | Best on Mac; OK on Win/Linux |
+| Risk | Background audio + mic in a webview app on iOS/Android is the least-trodden path [Likely] | Two extra native desktop UIs that nobody maintains today [Certain] | Two UI stacks (native + web) to keep consistent [Certain] |
+
+**Decision: C.** Reasons, in order:
+
+1. **The hard parts on mobile are lifecycle, not UI.**
+   - On iOS that means AVAudioSession categories, `UIBackgroundModes audio`,
+     the "mic cannot start in background" rule, and the local-network
+     permission plus NWBrowser.
+   - On Android it means foreground service types `mediaPlayback` and
+     `microphone`.
+   - With Tauri all of this is Swift/Kotlin plugin code anyway, so Tauri
+     saves nothing on mobile and adds a webview to an audio app. [Certain
+     for the plugin model, Likely for the cost]
+2. **Incremental migration.** The iOS and macOS apps exist and work. Option C
+   lets us replace `BridgeCore` (Swift) with `suite-ffi` (Rust) inside them,
+   one module at a time (jitter buffer → receiver → sender), with the golden
+   tests proving equality. No big-bang rewrite. [Certain]
+3. **Windows and Linux have no app today.** One Tauri tray app covers both
+   with one UI. Native WinUI + GTK would double that for no user-visible gain
+   in a settings-and-tray utility. [Likely]
+
+**Rejected alternative: A (Tauri 2 everywhere).** It is the simplest story on
+paper, but it discards the working Apple apps and still requires Swift/Kotlin
+plugins for every mobile capability that matters. B is also rejected,
+because of cost on desktop.
+
+Revisit the decision if:
+
+- the macOS app should become identical to Windows/Linux (then move macOS to
+  Tauri too), or
+- Android needs no UI beyond a notification (then a minimal Kotlin shell is
+  enough). [Guessing]
+
+## 4. Build strategy
+
+| Target | Toolchain | Artefact | Status here |
+|---|---|---|---|
+| macOS arm64/x86_64 | Rust + Apple clang | static lib → XCFramework slice; `uniffi-bindgen` Swift | **built and tested** (`cargo test`: 70 pass) [Certain] |
+| iOS arm64 (+ sim) | Rust `aarch64-apple-ios`, `aarch64-apple-ios-sim`; **needs full Xcode** for the iphoneos SDK | XCFramework | `bridge-core` `cargo check` **passes**. `bridge-opus` **fails: no iphoneos SDK** (only Command Line Tools installed) [Certain] |
+| Android arm64 (+ armv7, x86_64) | Rust + NDK r27 clang (`cargo-ndk` later) | `.so` per ABI + UniFFI Kotlin | `bridge-core` check passes. Whole workspace **compiles and links** for `aarch64-linux-android` (test binaries are ARM64 ELF). **Not executed** (no device run) [Certain] |
+| Windows x64/arm64 | MSVC; `cc` builds libopus with cl.exe | Tauri bundle (MSI/NSIS) | `bridge-core` check passes. `bridge-opus` **not checked** (needs MSVC or cross toolchain) [Certain] |
+| Linux x64/arm64 | gcc/clang, PipeWire dev headers (later) | Tauri AppImage/deb, Flatpak later | `bridge-core` check passes. `bridge-opus` **not checked** (needs a Linux C cross toolchain) [Certain] |
+
+Scripts:
+
+- `scripts/check-targets.sh`: all cross checks. It finds the NDK and skips
+  iOS C builds when no SDK is present.
+- `scripts/compat-check.sh`: regenerates the Swift fixture and runs both
+  compatibility directions.
+
+CI plan [Likely]: one macOS runner (Apple slices, Android via NDK, the Swift
+golden), one Linux, one Windows. The Opus bit-exact check runs on arm64
+macOS only. Everywhere else it uses the tolerance path (see
+`crates/bridge-opus/tests/opus.rs`).
+
+libopus decision:
+
+- **What we use:** our own `bridge-opus` crate. It builds the same vendored
+  libopus 1.5.2 sources as the Swift package, with the same defines
+  (`OPUS_BUILD USE_ALLOCA HAVE_LRINT(F)`, `-O2`, float path, no dnn/), through
+  the `cc` crate, with about 15 handwritten FFI declarations.
+  - Rust and Swift run the same codec version and flags, which made the
+    output bit-identical on this Mac [Certain].
+  - No cmake, no libclang, no system libopus.
+  - C varargs `opus_*_ctl` can be called directly from Rust.
+- **Rejected: `audiopus` / `opus` crates.** `audiopus_sys` bundles an older
+  libopus and builds it with cmake [Likely, from the crate's build script
+  seen in the past; not re-checked today]. A version mismatch would break
+  the bit-exact guarantee.
+- **Rejected: bindgen.** It needs libclang on every build host for an API
+  of six functions.
+
+## 5. Milestones (order and why)
+
+| # | Milestone | Done when | Why this order |
+|---|---|---|---|
+| M0 | **Core + Opus + Swift compatibility** (this session) | `cargo test` green, `compat-check.sh` green | foundation, proves wire compatibility |
+| M1 | `bridge-proto` | control envelopes, framing, mic datagram, keepalive golden-tested against Swift (extend `tools/swift-golden`) | everything that talks to the existing apps needs it |
+| M2 | Desktop **receiver** CLI (`cpal` output) on macOS/Windows/Linux | plays a stream from today's Mac sender, Bonjour + control session with the Mac | first cross-platform user value, at zero risk to the existing apps |
+| M3 | Desktop **sender** on Windows (WASAPI loopback) and Linux (PipeWire monitor) | today's iPhone app plays Windows/Linux audio unchanged | the main new capability: MAB beyond the Mac |
+| M4 | `suite-ffi` + iOS app uses the Rust receiver behind a flag; Android receiver app | A/B listening tests equal; golden tests pass inside the app | migration with a rollback switch |
+| M5 | Tauri 2 tray app for Windows/Linux | device list, connect, quality, volume | UI only after the engine works |
+| M6 | BT idle disconnect | Linux (BlueZ) full, macOS full, Windows best-effort | small, independent, easy to test with an injected clock |
+| M7 | DSP + per-app audio (PAA, clean-room) | Linux PipeWire first, then Windows process loopback (20348+), then macOS tap | DSP is pure; per-app needs the most platform work |
+| M8 | Peer handoff (PH, clean-room) | macOS ↔ Linux ↔ Windows handoff of a Magic Keyboard | depends on the `peer-link` protocol + per-OS BT pairing |
+| M9 | Virtual devices off-Mac | Linux PipeWire virtual sink/source; Windows: decide on a signed driver (EV cert + attestation/WHCP) or stay with loopback | most expensive, least certain; last |
+
+## 6. Known risks
+
+- **Windows virtual device** needs a signed kernel driver. Without it,
+  Windows can send only "what plays on the default device" (loopback), not a
+  selectable "Phone" output. [Certain, MS signing docs]
+- **macOS private APIs** (MediaRemote in MAB; monitor DDC on Apple Silicon
+  and releasing a paired peripheral for PAA/PH) can break with any macOS
+  update. The Rust port inherits the same risk. [Certain]
+- **Toolchain on this Mac:** full Xcode is needed for iOS C builds and
+  XCFrameworks. [Certain]
+- **Loss-horizon coverage:** the 25 ported Swift unit tests do not exercise
+  the jitter buffer's loss-horizon boundary. Only the added golden trace
+  `lossy-no-redundancy` does (a mutation there was caught after adding it).
+  [Certain]
