@@ -60,8 +60,8 @@ After the window, `afplay` was stopped and the default output switched to "SMI U
 Compared with the 1-hour run at the start of the closeout (11 device gaps of up to 30 ms, buffers growing to 105 + 95 ms), the callback renderer had no device gap in 30 min, and latency did not ratchet.
 
 ### Run 2: Linux receiver over Wi-Fi, 30 min
-This was the only receiver I could reach over Wi-Fi from this Mac: a container (`audio-pw` on linux-desktop) running Ubuntu with PipeWire, on a real HDA card. The Mac sends over Wi-Fi; linux-desktop is on the same LAN.
-The brief scopes the M2 gate to a macOS receiver, so this run stands in for it and does not meet it.
+This was the only receiver reachable over Wi-Fi from this Mac: a container (`audio-pw` on linux-desktop) running Ubuntu with PipeWire, on a real HDA card. The Mac sends over Wi-Fi; linux-desktop is on the same LAN.
+The M2 plan scopes the M2 gate to a macOS receiver, so this run stands in for it and does not meet it.
 In the container no audio thread runs realtime: `suite` and PipeWire's `pw-data-loop` are all SCHED_OTHER. linux-desktop's load rose from 7 (19:34) to 39 (19:51). A `ps` after the run showed another project's test binaries and a qemu VM at the top, so they are a likely but unproven cause.
 
 | | |
@@ -126,7 +126,7 @@ Supervision through the new path is covered by:
 - iOS's device term on a phone was not measured here, so "not higher than iOS" is shown for the jitter part only, and for the total only up to the device latency of each output.
 
 ## Gaps
-- **The brief's gate has not been run.** It asks for a macOS receiver, 30 min, Wi-Fi, with you changing settings from the menu. On one Mac the receiver can only use loopback. Closing it needs a second Mac (or a Mac receiver with the sender elsewhere) and an unloaded machine.
+- **The M2 plan's gate has not been run.** It asks for a macOS receiver, 30 min, Wi-Fi, with you changing settings from the menu. On one Mac the receiver can only use loopback. Closing it needs a second Mac (or a Mac receiver with the sender elsewhere) and an unloaded machine.
 - **Linux:** run for 30 min in a container without realtime scheduling. It had 2 stalls, about 2.6 s of audio missing, and 63 xruns. Not compared with macOS under equal load (different machines).
 - **Windows:** `cargo check` with cpal for x86_64-pc-windows-msvc only. Never run.
 - **iOS device latency:** not measured.

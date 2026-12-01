@@ -26,8 +26,8 @@ Every rating carries a confidence mark:
 - **I** (inferred) marks pure logic with no OS API involved (crypto, DSP,
   state machines, trust rule). It is portable Rust by construction, but it
   has not been written or run in Rust yet. [Likely]
-- **U** (unverified) means it comes from my knowledge of the platform API and
-  was not checked in this session. Treat U as [Likely], not [Certain].
+- **U** (unverified) means it comes from general knowledge of the platform API and
+  was not verified during analysis. Treat U as [Likely], not [Certain].
 
 Clean-room note: PAA (per-app audio, M7) and PH (peripheral handoff, M8) are
 new features of this project, described here at product level only. They are

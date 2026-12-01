@@ -6,7 +6,7 @@ iOS and Android. It stays wire-compatible with today's Swift BridgeCore
 ([protocol.md](protocol.md)).
 
 Confidence tags: **[Certain]** checked here (code read or run, or docs looked
-up today), **[Likely]** from experience and not checked in this session,
+up today), **[Likely]** from experience and not verified during analysis,
 **[Guessing]** an estimate.
 
 ## 1. The core/platform boundary
@@ -155,7 +155,7 @@ libopus decision:
   host.
 - **Rejected: bindgen.** It needs libclang on every build host for an API
   of nine functions.
-- This is a third route beside the brief's two options ("existing crate or
+- This is a third route beside the two options considered in the M2 plan ("existing crate or
   bindgen"): `cc` + handwritten FFI.
 
 ## 5. Milestones (order and why)

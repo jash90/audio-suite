@@ -2,3 +2,5 @@
 /tools/swift-golden/.build/
 /tools/swift-golden/.swiftpm/
 .DS_Store
+.claude/
+docs/briefs/

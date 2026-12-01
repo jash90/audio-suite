@@ -29,3 +29,7 @@ scripts/check-targets.sh
 
 `compat-check.sh` needs `../mac-audio-bridge` (read-only) and Swift 6. iOS
 builds of `bridge-opus` need full Xcode.
+
+## License
+
+Licensed under either of Apache License 2.0 or MIT license at your option.
