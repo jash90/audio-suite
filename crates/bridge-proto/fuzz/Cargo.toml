@@ -1,0 +1,22 @@
+[package]
+name = "bridge-proto-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+bridge-proto = { path = ".." }
+
+# Not a member of the parent workspace (it is in its `exclude` list).
+[workspace]
+
+[[bin]]
+name = "control_frames"
+path = "fuzz_targets/control_frames.rs"
+test = false
+doc = false
+bench = false
