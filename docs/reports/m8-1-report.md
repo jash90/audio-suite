@@ -8,8 +8,8 @@ Status: **protocol, pairing, state machine, macOS adapters and CLI done and
 unit-tested with fakes; nothing was run against real devices or the real
 keychain; the live test needs the user and a second Mac.**
 
-## Gates (on the report commit, clean tree)
-- `cargo test --workspace`: 398 passed, 0 failed (313 at `3d67947`)
+## Gates (on `36fe4ab` plus this report-only commit, clean tree)
+- `cargo test --workspace`: 401 passed, 0 failed (313 at `3d67947`)
   - `peer-link`: 78 tests (handoff 24, connection 16, pairing 8, session 7, messages 4, devices 6, keychain adapter 2, IOBluetooth adapter 4, store 2, frame 2, discovery 2, peer id 1)
   - `suite-cli`: 10 new (`suite peer` argument parsing 2; over 127.0.0.1 with fakes 8: pairing + pull, push, dry run, rollback with the HID fallback text, multipoint pull, pull of a device that is only here, wrong code, an unpaired computer)
 - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings
@@ -49,4 +49,4 @@ A **second Mac is required**. One Mac cannot pair with itself: both processes sh
 - `docs/architecture.md`: both edit crate and milestone rows. Resolution: take each branch's own rows.
 
 ## Commits
-`43eb92c` docs, `4d04f4c` core, `9bdefeb` macOS adapters, `5ee5193` CLI, plus the report commit.
+`43eb92c` docs, `4d04f4c` core, `9bdefeb` macOS adapters, `5ee5193` CLI, `ccfc9ad` report, `36fe4ab` review fixes, plus this report update.
