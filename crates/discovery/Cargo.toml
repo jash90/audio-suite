@@ -13,3 +13,11 @@ mdns = ["dep:mdns-sd"]
 
 [dependencies]
 mdns-sd = { version = "0.22", optional = true }
+
+[[example]]
+name = "advertise"
+required-features = ["mdns"]
+
+[[example]]
+name = "browse"
+required-features = ["mdns"]

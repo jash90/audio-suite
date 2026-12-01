@@ -14,3 +14,7 @@ cpal = ["dep:cpal"]
 [dependencies]
 bridge-core = { path = "../bridge-core" }
 cpal = { version = "0.18", optional = true }
+
+[[example]]
+name = "sine"
+required-features = ["cpal"]

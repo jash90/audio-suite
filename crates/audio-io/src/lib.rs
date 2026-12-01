@@ -1,11 +1,26 @@
 //! Audio device boundary of the suite.
 //!
 //! - [`AudioSink`]: an output device. Its realtime callback reads interleaved
-//!   `f32` samples from an [`SpscConsumer`] and never allocates or locks.
+//!   stereo `f32` samples from an [`SpscConsumer`] and never allocates or locks.
 //! - [`AudioSource`]: an input device that writes into an [`SpscProducer`] (M3).
 //! - [`Clock`]: monotonic seconds, injected so pipelines can run on a virtual clock.
 //!
 //! Backends live behind features (`cpal`), so the traits compile on every target.
+//!
+//! # Ring format contract
+//!
+//! The ring between the engine and a sink always carries interleaved
+//! **stereo** `f32` frames (`L R L R ...`) at the **device sample rate**
+//! reported by [`AudioSink::config`]. The sink maps stereo to the device's
+//! channel count (see [`render`]), so producers never depend on the device
+//! layout. A producer should write whole frames (an even number of samples).
+
+pub mod render;
+
+#[cfg(feature = "cpal")]
+mod cpal_backend;
+#[cfg(feature = "cpal")]
+pub use cpal_backend::{default_output_device_name, output_device_names, CpalSink, CpalSource};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -59,8 +74,11 @@ pub struct StreamCounters {
     pub frames_played: AtomicU64,
     /// Frames the ring could not supply; the callback wrote silence instead.
     pub underrun_frames: AtomicU64,
-    /// Backend errors reported by the device (device lost, stream invalidated).
+    /// Fatal backend errors (device lost, stream invalidated, host gone).
+    /// Any increase means the stream is dead and must be rebuilt.
     pub errors: AtomicU64,
+    /// Non-fatal glitches the backend reported (xruns). The stream keeps running.
+    pub xruns: AtomicU64,
 }
 
 impl StreamCounters {
@@ -70,6 +88,7 @@ impl StreamCounters {
             frames_played: self.frames_played.load(Ordering::Relaxed),
             underrun_frames: self.underrun_frames.load(Ordering::Relaxed),
             errors: self.errors.load(Ordering::Relaxed),
+            xruns: self.xruns.load(Ordering::Relaxed),
         }
     }
 }
@@ -80,6 +99,7 @@ pub struct StreamCountersSnapshot {
     pub frames_played: u64,
     pub underrun_frames: u64,
     pub errors: u64,
+    pub xruns: u64,
 }
 
 #[derive(Debug)]
@@ -106,15 +126,20 @@ pub trait AudioSink {
     /// Format of the device `start` will open (the current default when no
     /// device was named).
     fn config(&self) -> Result<DeviceConfig, AudioError>;
-    /// Starts playback. The callback reads interleaved samples with
-    /// `config().channels` channels from `ring`, writes silence for what is
-    /// missing and counts it in `counters`.
+    /// Starts playback and returns the format actually opened.
+    ///
+    /// The callback reads interleaved **stereo** `f32` frames at the device
+    /// sample rate from `ring` (whatever `channels` the device has), maps them
+    /// to the device channels, writes silence for missing frames and counts
+    /// them in [`StreamCounters::underrun_frames`]. Fatal backend errors are
+    /// counted in [`StreamCounters::errors`].
     fn start(&mut self, ring: SpscConsumer, counters: Arc<StreamCounters>) -> Result<DeviceConfig, AudioError>;
     /// Stops playback and gives the ring back so a restart can reuse it.
     fn stop(&mut self) -> Option<SpscConsumer>;
 }
 
-/// An input device (used by the sender in M3).
+/// An input device (used by the sender in M3). Same stereo ring contract as
+/// [`AudioSink`], in the other direction.
 pub trait AudioSource {
     fn config(&self) -> Result<DeviceConfig, AudioError>;
     fn start(&mut self, ring: SpscProducer, counters: Arc<StreamCounters>) -> Result<DeviceConfig, AudioError>;

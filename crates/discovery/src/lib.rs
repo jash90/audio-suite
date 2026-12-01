@@ -4,6 +4,11 @@
 //! `_macaudiosrc._tcp` (see `docs/protocol.md`, section 6). Backends live
 //! behind features (`mdns`), so the trait compiles on every target.
 
+#[cfg(feature = "mdns")]
+mod mdns_backend;
+#[cfg(feature = "mdns")]
+pub use mdns_backend::{host_label, qualified_type, MdnsDiscovery};
+
 use std::net::IpAddr;
 use std::sync::mpsc::Receiver;
 
