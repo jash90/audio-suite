@@ -20,7 +20,10 @@ use bridge_core::{
 use serde::Deserialize;
 use support::{base64_decode, OpusPlayoutDecoder};
 
-const BIT_EXACT: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+// Bit-exact only on the machine class the fixture came from; CI runners use a different Xcode/clang.
+fn bit_exact() -> bool {
+    cfg!(all(target_os = "macos", target_arch = "aarch64")) && std::env::var_os("CI").is_none()
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -203,7 +206,7 @@ fn replay(scenario: &ScenarioJson) {
     assert_eq!(output.len(), expected.len(), "{name}: samples read");
     let first_difference = output.iter().zip(&expected).position(|(a, b)| a.to_bits() != b.to_bits());
     let max_diff = output.iter().zip(&expected).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
-    if BIT_EXACT {
+    if bit_exact() {
         assert!(
             first_difference.is_none(),
             "{name}: Rust output differs from Swift from sample {:?} (slot {:?}), max |diff| = {max_diff}",
