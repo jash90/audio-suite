@@ -1,5 +1,4 @@
-# CI plan from docs/architecture.md section 4. The repository has no remote
-# yet, so this file is not exercised; it is the agreed job layout.
+# CI plan from docs/architecture.md section 4.
 name: ci
 
 on:
@@ -18,49 +17,69 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, ubuntu-24.04, windows-2022]
+        os: [macos-15, ubuntu-24.04, windows-2022]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Linux audio dependencies (ALSA for cpal)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
+      # Passing tests hide their output; show the Rust-vs-Swift max difference so drift is visible.
+      - name: Opus golden drift (max |Rust - Swift|)
+        shell: bash
+        run: cargo test -p bridge-core -p bridge-opus --test swift_playout --test opus -- --nocapture 2>&1 | grep 'max |Rust - Swift|'
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   compat:
     # Swift BridgeCore golden data, both directions. Needs the sibling
     # mac-audio-bridge checkout at the commit the fixture was generated from.
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
           path: audio-suite
       - uses: actions/checkout@v4
         with:
-          repository: ${{ vars.MAC_AUDIO_BRIDGE_REPOSITORY }}
-          ref: 7fa376c
+          repository: ${{ vars.MAC_AUDIO_BRIDGE_REPOSITORY || 'jash90/mac-audio-bridge' }}
+          ref: 7fa376cc125ca87ea8e6e671f0678a072f7fafc4
           path: mac-audio-bridge
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: audio-suite
       - run: audio-suite/scripts/compat-check.sh
 
   targets:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios,aarch64-linux-android,x86_64-unknown-linux-gnu,x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
       - uses: nttld/setup-ndk@v1
+        id: ndk
         with:
           ndk-version: r27c
+      - name: Point check-targets.sh at the NDK
+        run: echo "ANDROID_NDK_HOME=${{ steps.ndk.outputs.ndk-path }}" >> "$GITHUB_ENV"
       - run: scripts/check-targets.sh
 
   fuzz:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Linux audio dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
       - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/bridge-proto/fuzz
       - run: cargo install cargo-fuzz --locked
       - name: control frame decoder
         working-directory: crates/bridge-proto

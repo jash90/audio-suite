@@ -20,7 +20,20 @@ use bridge_core::{
 use serde::Deserialize;
 use support::{base64_decode, OpusPlayoutDecoder};
 
-const BIT_EXACT: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+/// Bit equality is required only on the machine class the fixture came from
+/// (arm64 macOS) and never on CI, whose Xcode/clang builds libopus with
+/// different float code generation.
+fn bit_exact() -> bool {
+    cfg!(all(target_os = "macos", target_arch = "aarch64")) && std::env::var_os("CI").is_none()
+}
+
+/// Largest |Rust - Swift| sample difference tolerated where bit equality is
+/// not required. Full scale is 1.0. CI measured about 1.5e-5 (a few float
+/// ulps of libopus' decoder, below one 16-bit LSB = 3.05e-5); 1e-4 leaves
+/// ~6x headroom for toolchain variation while staying 80 dB below full
+/// scale, so a real decoder, PLC or crossfade regression still fails. The
+/// value is the same in bridge-opus/tests/opus.rs.
+const MAX_ABS_DIFF: f32 = 1e-4;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -203,7 +216,12 @@ fn replay(scenario: &ScenarioJson) {
     assert_eq!(output.len(), expected.len(), "{name}: samples read");
     let first_difference = output.iter().zip(&expected).position(|(a, b)| a.to_bits() != b.to_bits());
     let max_diff = output.iter().zip(&expected).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
-    if BIT_EXACT {
+    eprintln!(
+        "swift_playout {name}: {} samples, max |Rust - Swift| = {max_diff:e} (bit-exact required: {})",
+        output.len(),
+        bit_exact()
+    );
+    if bit_exact() {
         assert!(
             first_difference.is_none(),
             "{name}: Rust output differs from Swift from sample {:?} (slot {:?}), max |diff| = {max_diff}",
@@ -211,7 +229,10 @@ fn replay(scenario: &ScenarioJson) {
             first_difference.map(|i| i / 480)
         );
     } else {
-        assert!(max_diff < 1e-3, "{name}: output drifts from Swift: max |diff| = {max_diff}");
+        assert!(
+            max_diff <= MAX_ABS_DIFF,
+            "{name}: output drifts from Swift: max |diff| = {max_diff:e} > {MAX_ABS_DIFF:e}"
+        );
     }
 
     let s = reader.stats();

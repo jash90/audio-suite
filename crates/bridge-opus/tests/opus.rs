@@ -80,7 +80,18 @@ fn round_trip_and_concealment() {
 /// them. The fixture comes from Apple clang on arm64 macOS, so bit equality
 /// is required there; elsewhere packets must have the CBR size and decoded
 /// PCM must stay within a small tolerance of Swift's.
-const BIT_EXACT: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+///
+/// Bit equality is also skipped on CI (different Xcode/clang float code
+/// generation), where the tolerance below applies instead.
+fn bit_exact() -> bool {
+    cfg!(all(target_os = "macos", target_arch = "aarch64")) && std::env::var_os("CI").is_none()
+}
+
+/// Largest |Rust - Swift| decoded sample difference tolerated where bit
+/// equality is not required. Full scale is 1.0. CI measured about 1.5e-5
+/// (below one 16-bit LSB = 3.05e-5); 1e-4 leaves ~6x headroom and sits 80 dB
+/// below full scale. The value is the same in bridge-core/tests/swift_playout.rs.
+const MAX_ABS_DIFF: f32 = 1e-4;
 
 #[test]
 fn encodes_and_decodes_like_swift() {
@@ -94,7 +105,7 @@ fn encodes_and_decodes_like_swift() {
         let packet = encoder.encode(&pcm[f * n..(f + 1) * n]).unwrap().to_vec();
         let swift_packet = unhex(&g.packets[f]);
         assert_eq!(packet.len(), swift_packet.len(), "frame {f}: CBR size");
-        if BIT_EXACT {
+        if bit_exact() {
             assert_eq!(hex(&packet), g.packets[f], "frame {f}: Rust packet differs from Swift");
         }
         // Decode Swift's packet (not ours) to test the decoder on its own.
@@ -102,10 +113,16 @@ fn encodes_and_decodes_like_swift() {
     }
     let expected: Vec<f32> = g.decoded_bits.iter().map(|b| f32::from_bits(*b)).collect();
     let max_diff = decoded.iter().zip(&expected).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
-    if BIT_EXACT {
+    assert_eq!(decoded.len(), expected.len(), "decoded sample count");
+    eprintln!(
+        "opus: {} samples, max |Rust - Swift| = {max_diff:e} (bit-exact required: {})",
+        decoded.len(),
+        bit_exact()
+    );
+    if bit_exact() {
         let identical = decoded.iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits());
         assert!(identical, "decoded PCM differs from Swift, max |diff| = {max_diff}");
     } else {
-        assert!(max_diff < 1e-3, "decoded PCM drifts from Swift: max |diff| = {max_diff}");
+        assert!(max_diff <= MAX_ABS_DIFF, "decoded PCM drifts from Swift: max |diff| = {max_diff:e} > {MAX_ABS_DIFF:e}");
     }
 }
