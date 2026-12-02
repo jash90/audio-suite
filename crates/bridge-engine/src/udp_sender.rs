@@ -216,6 +216,9 @@ impl UdpSender {
         self.shared.target_generation.fetch_add(1, Ordering::Release);
         self.shared.last_keepalive.store(NONE, Ordering::Relaxed);
         self.shared.unanswered_since.store(NONE, Ordering::Relaxed);
+        // The flags describe the old peer's path (an expensive tailnet
+        // path must not carry over to a LAN target).
+        self.shared.peer_flags.store(KeepaliveFlags::NONE.0, Ordering::Relaxed);
     }
 
     pub fn target(&self) -> Option<SocketAddr> {
@@ -362,7 +365,10 @@ fn receive_loop(socket: &UdpSocket, shared: &Shared) {
             Err(_) => continue,
         };
         let from = canonical(from);
-        if shared.lock().target.map(|t| (t.ip(), t.port())) != Some((from.ip(), from.port())) {
+        // Held while recording, so a datagram from the old target cannot
+        // land after `set_target` reset the link state.
+        let link = shared.lock();
+        if link.target.map(|t| (t.ip(), t.port())) != Some((from.ip(), from.port())) {
             continue;
         }
         let data = &buffer[..length];
@@ -413,6 +419,42 @@ mod tests {
         sender.set_target(None);
         sender.refresh(&mut cache);
         assert_eq!(cache.target(), None);
+    }
+
+    /// The expensive-path flag belongs to the peer that sent it: a new
+    /// target (or a failover back to the LAN) starts without it, and a late
+    /// keepalive from the old target cannot bring it back.
+    #[test]
+    fn peer_flags_do_not_carry_over_to_a_new_target() {
+        use bridge_proto::keepalive::{KeepaliveFlags, ReceiverKeepalive};
+        use std::net::UdpSocket;
+        use std::time::{Duration, Instant};
+
+        let sender = UdpSender::start(Arc::new(SystemClock::new())).unwrap();
+        let to_sender = SocketAddr::from((Ipv4Addr::LOCALHOST, sender.local_port_v4()));
+        let old_peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let new_peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let wait_for_keepalives = |count: u64| {
+            let start = Instant::now();
+            while sender.received_counts().0 < count {
+                assert!(start.elapsed() < Duration::from_secs(10), "keepalive {count} not received");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        sender.set_target(Some(old_peer.local_addr().unwrap()));
+        old_peer.send_to(&ReceiverKeepalive::encode(KeepaliveFlags::EXPENSIVE_PATH), to_sender).unwrap();
+        wait_for_keepalives(1);
+        assert!(sender.snapshot().peer_flags.contains(KeepaliveFlags::EXPENSIVE_PATH));
+
+        sender.set_target(Some(new_peer.local_addr().unwrap()));
+        assert!(sender.snapshot().peer_flags.is_empty(), "cleared with the target");
+        old_peer.send_to(&ReceiverKeepalive::encode(KeepaliveFlags::EXPENSIVE_PATH), to_sender).unwrap();
+        new_peer.send_to(&ReceiverKeepalive::encode(KeepaliveFlags::NONE), to_sender).unwrap();
+        wait_for_keepalives(2);
+        // Give a stray datagram from the old peer time to (wrongly) land.
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(sender.received_counts().0, 2, "the old peer is ignored");
+        assert!(sender.snapshot().peer_flags.is_empty());
     }
 
     #[test]

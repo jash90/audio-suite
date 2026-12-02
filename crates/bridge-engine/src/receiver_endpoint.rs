@@ -30,11 +30,42 @@ pub struct ReceiverEndpoint {
     current: Option<SocketAddr>,
     /// Addresses of this target that timed out (liveness Reconnect).
     failed: Vec<SocketAddr>,
+    /// Leave tailnet addresses out (the local path of [`ReceiverPath`]:
+    /// the tailnet is its remote path).
+    ///
+    /// [`ReceiverPath`]: crate::receiver_path::ReceiverPath
+    local_only: bool,
 }
 
 impl ReceiverEndpoint {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Only LAN, loopback and other addresses, never the tailnet.
+    pub fn local_only() -> Self {
+        Self { local_only: true, ..Self::default() }
+    }
+
+    /// Forgets the chosen address and the timed-out ones: the next
+    /// [`Self::update`] resolves afresh, as for a new target.
+    pub fn restart(&mut self) {
+        self.target = None;
+        self.current = None;
+        self.failed.clear();
+    }
+
+    /// The browsed port of `name` (`None`: not browsed).
+    pub fn port_of(&self, name: &str) -> Option<u16> {
+        self.receivers.get(name).map(|e| e.port)
+    }
+
+    /// Whether `name` is browsed with an address usable from here (not
+    /// link-local; not the tailnet when local-only).
+    pub fn has_usable_address(&self, name: &str) -> bool {
+        self.receivers.get(name).is_some_and(|e| {
+            e.addresses.iter().any(|ip| !is_link_local(ip) && (!self.local_only || kind_rank(*ip) != TAILNET_RANK))
+        })
     }
 
     /// The address the UDP sender is pointed at.
@@ -92,6 +123,9 @@ impl ReceiverEndpoint {
         list.sort_by_key(|(address, source)| (kind_rank(address.ip()), *source, u8::from(address.is_ipv6())));
         let mut addresses: Vec<SocketAddr> = Vec::new();
         for (address, _) in list {
+            if self.local_only && kind_rank(address.ip()) == TAILNET_RANK {
+                continue;
+            }
             if !addresses.contains(&address) {
                 addresses.push(address);
             }

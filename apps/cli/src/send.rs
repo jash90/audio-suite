@@ -12,6 +12,8 @@ use bridge_core::spsc_ring;
 use bridge_engine::sender_control::SenderIdentity;
 use bridge_engine::sender_core::{RingSource, SenderSource, ToneSource};
 use bridge_engine::sender_service::{SenderService, SenderServiceConfig, SenderStatus};
+use bridge_engine::tailscale_monitor::CliTailscaleProbe;
+use bridge_proto::quality::StreamProfileExt;
 use bridge_proto::control::ControlProtocol;
 use bridge_proto::quality::StreamQuality;
 use discovery::{Advertisement, Discovery, MdnsDiscovery, RECEIVER_SERVICE_TYPE, SOURCE_SERVICE_TYPE};
@@ -92,11 +94,22 @@ fn status_line(status: &SenderStatus) -> String {
         (Some(state), None) => state.raw_value().to_owned(),
         _ => "-".into(),
     };
+    let to = match (&status.streaming_to, &status.used_by) {
+        (Some(receiver), _) => receiver.clone(),
+        (None, Some(other)) => format!("nobody (used by {other})"),
+        (None, None) if status.released => "nobody (released)".into(),
+        (None, None) => "nobody".into(),
+    };
+    let via = match status.path {
+        Some(path) => format!(" via {} ({})", path.display_name(), status.profile.stats_name()),
+        None => String::new(),
+    };
     format!(
-        "[{}] to: {} at {} | link {}{} | {} vol {:.2}{} | frames {} (zero {}) | {} | tick max {:.1} ms | phones {}",
+        "[{}] to: {} at {}{} | link {}{} | {} vol {:.2}{} | frames {} (zero {}) | {} | tick max {:.1} ms | phones {}",
         status.name,
-        status.streaming_to.as_deref().unwrap_or("nobody"),
+        to,
         status.endpoint.map(|a| a.to_string()).unwrap_or_else(|| "-".into()),
+        via,
         link,
         if status.send_errors > 0 { format!(" | SEND ERRORS {}", status.send_errors) } else { String::new() },
         status.quality.raw_value(),
@@ -136,6 +149,8 @@ pub fn run(options: SendOptions) -> Result<(), String> {
     config.stored_receiver = options.receiver.clone();
     config.stats_path = options.log_dir.as_ref().map(|dir| dir.join("sender-stats.jsonl"));
     config.events_path = options.log_dir.as_ref().map(|dir| dir.join("sender-events.jsonl"));
+    // Internet mode: own tailnet addresses and direct/relay paths (read-only).
+    config.tailscale_probe = Some(Arc::new(CliTailscaleProbe::new()));
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     let source = std::mem::replace(&mut capture.source, Box::new(ToneSource::new()));
     let service = SenderService::start(config, source, browse_rx, clock).map_err(|e| format!("sender: {e}"))?;
