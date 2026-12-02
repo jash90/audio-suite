@@ -67,8 +67,11 @@ runtimes = [r for r in simctl("runtimes", "available")["runtimes"]
 runtimes.sort(key=lambda r: version(r["version"]), reverse=True)
 devices = simctl("devices", "available")["devices"]
 for runtime in runtimes:
+    # By device type, not name: the simulator created below is named
+    # "SuiteCore Tests" and must be found again on the next run.
     phones = sorted((d for d in devices.get(runtime["identifier"], [])
-                     if d.get("isAvailable") and d["name"].startswith("iPhone")), key=lambda d: d["name"])
+                     if d.get("isAvailable") and ".iPhone" in d.get("deviceTypeIdentifier", "")),
+                    key=lambda d: d["name"])
     if phones:
         print(phones[-1]["udid"])
         sys.exit(0)
@@ -116,6 +119,7 @@ status=0
     -destination "platform=iOS Simulator,id=$simulator" \
     -derivedDataPath "$work/DerivedData" \
     -resultBundlePath "$work/result.xcresult" \
+    -parallel-testing-enabled NO \
     -skipPackagePluginValidation
 ) >"$log" 2>&1 || status=$?
 
