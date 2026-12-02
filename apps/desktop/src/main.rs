@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use suite_desktop_core::live::LiveEngine;
 use suite_desktop_core::model::UiState;
+use suite_desktop_core::tray::TrayState;
 use suite_desktop_core::{AppCore, FileSettingsStore, LoginItem};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -177,6 +178,36 @@ fn toggle_window(app: &AppHandle, rect: Option<Rect>) {
     }
 }
 
+const TRAY_IDLE: &[u8] = include_bytes!("../icons/tray.png");
+const TRAY_ACTIVE: &[u8] = include_bytes!("../icons/tray-active.png");
+
+/// Swaps the tray icon and tooltip for `state` (both icons are templates).
+fn apply_tray_state(app: &AppHandle, state: TrayState) {
+    let Some(tray) = app.tray_by_id("main") else { return };
+    let bytes = if state.is_active() { TRAY_ACTIVE } else { TRAY_IDLE };
+    if let Ok(icon) = tauri::image::Image::from_bytes(bytes) {
+        let _ = tray.set_icon_templated(Some(icon));
+    }
+    let _ = tray.set_tooltip(Some(state.tooltip()));
+}
+
+/// Keeps the tray icon in step with the engine, whether or not the window
+/// is open. Changes the icon only when the state changes.
+fn watch_tray(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut shown = TrayState::Idle;
+        loop {
+            std::thread::sleep(Duration::from_millis(750));
+            let Some(state) = app.try_state::<AppState>() else { continue };
+            let now = TrayState::from_state(&lock(&state.core).state());
+            if now != shown {
+                apply_tray_state(&app, now);
+                shown = now;
+            }
+        }
+    });
+}
+
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
@@ -214,7 +245,7 @@ fn main() {
             let menu = MenuBuilder::new(app).items(&[&open, &stop]).separator().item(&quit).build()?;
             TrayIconBuilder::with_id("main")
                 // A template image: macOS tints it for the menu bar.
-                .icon_templated(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+                .icon_templated(tauri::image::Image::from_bytes(TRAY_IDLE)?)
                 .tooltip("Audio Suite")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -236,6 +267,7 @@ fn main() {
                     }
                 })
                 .build(app)?;
+            watch_tray(app.handle().clone());
 
             if let Some(window) = app.get_webview_window("main") {
                 // For screenshots and UI checks: open the window at launch,

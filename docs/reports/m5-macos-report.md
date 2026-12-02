@@ -81,7 +81,7 @@ Not exercised: Start sending and Play here (no audio, no streaming), and the lau
   - the menu-bar icon appeared, no Dock icon;
   - an AX press on the status item hid the open window, and a second press showed it again, placed under the icon;
   - the Send and Receive tabs rendered.
-- Not run: `cargo tauri build` (bundle, `Info.plist` merge with `LSUIElement` and the usage strings), the tray menu (Open / Stop / Quit), and hide-on-blur. Also unknown: whether the window takes the key focus after a real click on the icon. When the AX press opened it, the frontmost app did not change, so a click elsewhere may not hide it until the icon is clicked again.
+- Not run: the tray menu (Open / Stop / Quit), and hide-on-blur. Also unknown: whether the window takes the key focus after a real click on the icon. When the AX press opened it, the frontmost app did not change, so a click elsewhere may not hide it until the icon is clicked again.
 
 ## Gaps
 - **Not live-tested.** Following the task rules, no audio was played and no stream was started from the app. The receiver socket (UDP 49000) and the sender's control port (TCP 49001) were never bound during development.
@@ -90,9 +90,8 @@ Not exercised: Start sending and Play here (no audio, no streaming), and the lau
 - No Internet mode or manual address (Swift "Manual address", Tailscale peers). The engine is LAN-only (M3 3.6).
 - No media keys, Now Playing or microphone section (M3 3.7, other agents' branches).
 - The popover is a plain undecorated window, not an `NSPopover`: it has no arrow and no vibrancy (that would need `macOSPrivateApi` or a native plugin).
-- The tray icon does not change while streaming. The status shows only in the window.
 - The UI layer (HTML/JS) has no automated tests. Only the Rust state and command layer is tested.
-- There is no signed bundle. `cargo tauri build` would make an unsigned `.app`, which needs a right-click → Open the first time. The System Audio Recording and Local Network permissions are granted per binary, so a `cargo run` build and a bundle each ask once.
+- The bundle is signed and notarized only by the local release script on a Mac that has the Developer ID certificate and a notarytool profile. CI does not build it. The System Audio Recording and Local Network permissions are granted per signed binary, so a `cargo run` build and the installed app each ask once.
 - Windows and Linux: not built. Tauri on Linux needs webkit2gtk, so `scripts/check-targets.sh` excludes both desktop crates from the Android workspace check (documented there). The desktop crates are host-only, like `suite-cli`.
 - CI: the `core` job on Windows and Linux runs `cargo test`/`clippy` with `--exclude suite-desktop` (no `icon.ico`, no gtk/webkit2gtk packages there); `suite-desktop-core` is still built and tested on all three OSes, and the Tauri shell on macOS-15.
 
@@ -102,9 +101,28 @@ Not exercised: Start sending and Play here (no audio, no streaming), and the lau
 cargo run -p suite-desktop
 # or build once and start the binary:
 cargo build -p suite-desktop && target/debug/audio-suite
-# A bundle (.app with LSUIElement and the usage strings) needs the Tauri CLI:
-cd apps/desktop && cargo tauri build --bundles app
 ```
+
+## Release build (signed, notarized DMG)
+```sh
+# NOTARY_PROFILE: a notarytool keychain profile (xcrun notarytool store-credentials).
+# SIGN_IDENTITY: optional, SHA-1 of a "Developer ID Application" certificate
+# (default: the first one in the login keychain). OUT_DIR: where the DMG goes.
+NOTARY_PROFILE=<profile> OUT_DIR=<dir> scripts/release-macos-tray.sh   # --zip for a zip
+```
+The script builds the release binary (paths remapped, then stripped), bundles `Audio Suite.app` with `cargo tauri bundle` (the Tauri CLI is installed under the target directory if `cargo tauri` is missing), signs it with the hardened runtime and `apps/desktop/Entitlements.plist` (audio input only; no sandbox), notarizes and staples the app, packs `AudioSuite-<version>-macos-<arch>.dmg` with an Applications link, signs, notarizes and staples the DMG, and verifies. Without a usable `NOTARY_PROFILE` it signs only and says so. The Team ID is never stored in the repository.
+It does not use `cargo tauri build` for the compile: that command makes cargo strip every artifact, which corrupts the proc-macro dylibs on current macOS (`mis-aligned LINKEDIT`).
+
+Run on 2026-12-02: app and DMG notarized (Accepted) and stapled. `codesign --verify --deep --strict` passes; `spctl -a -vv` says "accepted, source=Notarized Developer ID" for the app and the DMG. `Info.plist` has `LSUIElement`, the three usage strings and `NSBonjourServices`. `strings` on the binary: 0 hits for `/Users/` and 0 for the user name.
+
+### Install (for the person using it)
+1. Open `AudioSuite-<version>-macos-arm64.dmg`.
+2. Drag "Audio Suite" onto Applications (quit an older copy from the menu bar first, choose Replace).
+3. Open it from Applications. The icon appears in the menu bar; there is no Dock icon.
+4. Answer Allow when macOS asks: Local Network when the window first lists Macs or a stream starts, and System Audio Recording the first time a Mac's output is captured to send. A microphone prompt appears only if you pick a microphone as the source. A missed one can be changed in System Settings > Privacy & Security.
+
+## Tray icon state
+`suite_desktop_core::tray::TrayState` (Idle, Sending, Receiving, Both) is derived from the two views' `running` flags, so the icon follows Start and Stop. The shell polls the core every 750 ms on its own thread, whether or not the window is open, and swaps between `icons/tray.png` and `icons/tray-active.png` (the same bars with a dot) only when the state changes. Both are template images, so macOS tints them. The tooltip names the state. The mapping has 3 unit tests; the swap itself was not watched live (no stream was started).
 The app shows a menu-bar icon (five level bars) and no Dock icon. A left click opens the window. A right click opens the menu (Open, Stop Sending and Receiving, Quit).
 
 ## Live-test steps for the user
