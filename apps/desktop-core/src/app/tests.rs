@@ -405,7 +405,8 @@ fn activity_is_a_cheap_read_of_the_running_flags() {
     assert_eq!(core.activity(), (false, false));
     core.start_receiving(None).unwrap();
     assert_eq!(core.activity(), (false, true));
-    let mut snapshot = SenderSnapshot::default();
+    core.start_sending(None).unwrap();
+    let mut snapshot = core.engine.sender.clone().unwrap();
     snapshot.status.datagrams = 1_000;
     snapshot.status.streaming_to = Some("Phone ABCD".into());
     snapshot.at = 10.0;
