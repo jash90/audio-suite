@@ -152,14 +152,16 @@ function resetManualAddress() {
 
 async function useManualAddress() {
   const input = $("manual-address");
+  const typed = input.value;
   try {
-    render(await invoke("use_manual_address", { address: input.value }));
+    render(await invoke("use_manual_address", { address: typed }));
     delete input.dataset.dirty;
     input.removeAttribute("aria-invalid");
     input.value = state.internet.manualAddress ?? "";
     showError("");
   } catch (error) {
-    input.setAttribute("aria-invalid", "true");
+    // Not when the field was reset meanwhile (it shows the saved address).
+    if (input.value === typed) input.setAttribute("aria-invalid", "true");
     showError(String(error));
   }
 }
