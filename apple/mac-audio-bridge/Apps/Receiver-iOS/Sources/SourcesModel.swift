@@ -207,8 +207,10 @@ final class SourcesModel: ObservableObject {
 
     /// Local playback's say in a command before it goes to the Mac: resumes
     /// the phone's output when the user asks for it after an interruption,
-    /// and returns the command to forward (nil: consumed).
-    var localMediaHandler: ((MediaCommand) -> MediaCommand?)?
+    /// and returns the command to forward (nil: consumed). Gets the active
+    /// Mac's play state when that Mac takes commands (nil otherwise or
+    /// unknown), so a toggle can also start a paused Mac.
+    var localMediaHandler: ((MediaCommand, Bool?) -> MediaCommand?)?
     /// Restarts local playback after an interruption (the in-app Resume).
     var localResumeHandler: (() -> Void)?
 
@@ -237,7 +239,10 @@ final class SourcesModel: ObservableObject {
     /// AirPods): to the active Mac's player when it takes commands,
     /// otherwise play / pause unmute / mute it.
     func media(_ command: MediaCommand) {
-        let forwarded = localMediaHandler.map { $0(command) } ?? command
+        let active = arbiter.active
+        let macIsPlaying = mediaRouter.canControl(active)
+            ? active.flatMap { mediaRouter.nowPlaying[$0.id] }?.isPlaying : nil
+        let forwarded = localMediaHandler.map { $0(command, macIsPlaying) } ?? command
         guard let command = forwarded else { return }
         switch mediaRouter.route(command, active: arbiter.active) {
         case .mac(let id, let command):

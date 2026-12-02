@@ -39,16 +39,22 @@ enum AudioSystemEvent: Sendable {
 /// (`setActive(true)`) pauses whichever app holds the audio. Once an
 /// interruption begins (a video, another player, a call, Siri) the
 /// controller yields (`AudioFocusPolicy`): none of the automatic paths above
-/// starts the engine, and the network session keeps running. Playback comes
-/// back on `.shouldResume`, on the user's play / toggle (`handleMediaCommand`)
-/// or in-app Resume (`resumeLocalPlayback`), when the app becomes active
-/// while no other app is playing, or — while the app stays in the
-/// foreground — when the other app's audio stops (the secondary-audio hint,
-/// best effort; a 1 Hz `isOtherAudioPlaying` re-check). A `.shouldResume`
-/// resume that fails is retried in the background, paced 1 … 30 s, until it
-/// works, the user acts or another app is seen playing. `onYieldedChanged`
-/// reports the state so the UI offers Resume and the lock screen shows the
-/// receiver paused.
+/// starts the engine. The network session keeps running only while the app
+/// does: in the foreground, or in the background for as long as iOS keeps a
+/// yielded app (which plays and records nothing) running — usually only
+/// briefly. Playback comes back on `.shouldResume`, on the user's play /
+/// toggle (`handleMediaCommand`) or in-app Resume (`resumeLocalPlayback`),
+/// when the app becomes active while no other app is playing, or — while
+/// the app stays in the foreground — when the other app's audio stops (the
+/// secondary-audio hint, best effort; a 1 Hz `isOtherAudioPlaying`
+/// re-check). A `.shouldResume` resume that fails is retried in the
+/// background, paced 1 … 30 s, until it works, the user acts or another app
+/// is seen playing — within the finite background time held for the series
+/// (`BackgroundTimeHolder`, `UIApplication.beginBackgroundTask`); when that
+/// runs out the series pauses and continues at the next wake-up (an
+/// interruption ending with `.shouldResume`, a foreground return, a route
+/// change). `onYieldedChanged` reports the state so the UI offers Resume and
+/// the lock screen shows the receiver paused.
 ///
 /// Capture ("Talk through iPhone"): `setCaptureEnabled` fades the output
 /// out, rebuilds the engine with or without the input (the category switch
@@ -87,8 +93,17 @@ final class PlaybackController {
     private var focus = AudioFocusPolicy() {
         didSet {
             if focus.showsYielded != oldValue.showsYielded { onYieldedChanged?(focus.showsYielded) }
+            if focus.needsBackgroundTime != oldValue.needsBackgroundTime {
+                backgroundTime.hold(focus.needsBackgroundTime)
+            }
         }
     }
+    /// Finite background time for the retry of a failed system resume: a
+    /// yielded app plays and records nothing, so without it iOS suspends the
+    /// app soon after the resume failed. Held while the series is pending
+    /// (also in the foreground, where it costs nothing and the time does not
+    /// run); ended when the series ends or the time expires.
+    private let backgroundTime: BackgroundTimeHolder
     /// Called on the main actor whenever the yielded state the UI and the
     /// lock screen show flips (it stays yielded until a resume has started
     /// the engine, so a failed resume does not flicker).
@@ -139,9 +154,34 @@ final class PlaybackController {
     /// (a route change is usually followed by a configuration change): 50 ms.
     private static let recoveryDelay: Duration = .milliseconds(50)
 
-    init(jitterBuffer: JitterBuffer) {
+    /// What a capture change ended in (`setCaptureEnabled`).
+    enum CaptureResult: Equatable {
+        /// Capture runs.
+        case running
+        /// Capture is off (disarmed).
+        case off
+        /// Not armed: another app holds the audio (a video, another player,
+        /// a call). A re-arm stays pending; the mic starts once the audio is
+        /// this app's again, in the foreground.
+        case refusedOtherAppAudio
+        /// The capture did not start (playback continues without it).
+        case failed
+    }
+
+    init(
+        jitterBuffer: JitterBuffer,
+        backgroundTimeProvider: any BackgroundTimeProviding = ApplicationBackgroundTime()
+    ) {
         self.jitterBuffer = jitterBuffer
         output = AudioOutput(jitterBuffer: jitterBuffer)
+        backgroundTime = BackgroundTimeHolder(
+            provider: backgroundTimeProvider, name: "Retry the audio resume")
+        backgroundTime.onExpired = { [weak self] in
+            guard let self else { return }
+            self.logger.notice(
+                "background time for the resume retry ran out: paused until the next wake-up (attempts so far \(self.focus.failedResumeRetries))")
+            self.focus.backgroundTimeExpired()
+        }
     }
 
     deinit {
@@ -157,8 +197,10 @@ final class PlaybackController {
     /// A playback command (app, lock screen, Control Center, AirPods):
     /// resumes local playback when the command asks for it while yielded,
     /// and returns what is left to send to the Mac (nil: consumed).
-    func handleMediaCommand(_ command: MediaCommand) -> MediaCommand? {
-        let decision = focus.media(command)
+    /// `macIsPlaying`: the controllable Mac's reported play state (nil:
+    /// unknown) — a toggle while yielded becomes Play for a paused Mac.
+    func handleMediaCommand(_ command: MediaCommand, macIsPlaying: Bool?) -> MediaCommand? {
+        let decision = focus.media(command, macIsPlaying: macIsPlaying)
         if decision.resumeLocally {
             logger.notice("resuming after interruption: user command \(command.rawValue, privacy: .public)")
             resume(reason: "user \(command.rawValue)", byUser: true)
@@ -207,28 +249,39 @@ final class PlaybackController {
     // MARK: - Capture
 
     /// Arms (true) or disarms the microphone: fade out, rebuild with the new
-    /// session category, start. Returns whether capture runs afterwards
-    /// (false when it was refused — playback then continues without it).
+    /// session category, start. `byUser`: the user's own toggle — only that
+    /// clears a pending re-arm; an automatic arm (restored at launch, on a
+    /// foreground return, a re-arm) leaves it pending. Returns what it ended
+    /// in: an arm refused because another app holds the audio is reported
+    /// apart from one that failed (playback continues without the mic in
+    /// both cases), and leaves a re-arm pending.
     @discardableResult
-    func setCaptureEnabled(_ enabled: Bool, reason: String) async -> Bool {
+    func setCaptureEnabled(_ enabled: Bool, reason: String, byUser: Bool) async -> CaptureResult {
+        if !enabled, byUser { focus.captureSettingChangedByUser() }
         if enabled == output.captureEnabled, !captureSuspended, output.isRunning {
-            return enabled
+            if enabled { focus.captureStarted() }
+            return enabled ? .running : .off
         }
         captureSuspended = false
-        focus.captureSettingChangedByUser()
-        if isYielded, enabled, UIApplication.shared.applicationState == .active,
-            !AVAudioSession.sharedInstance().isOtherAudioPlaying, !callInProgress
-        {
-            // Armed in the foreground (by the user, or restored on launch /
-            // foreground) with nothing else playing and no call up.
-            focus.userRequestedPlayback()
-            watchdog.reset()
-        }
-        if enabled, isYielded {
-            // Another app plays: refuse without arming, so a later resume
-            // does not start the mic the UI reported as failed.
-            logger.notice("capture refused (\(reason, privacy: .public)): yielded to another app's audio")
-            return false
+        if enabled {
+            switch focus.captureArmRequested(
+                byUser: byUser, appActive: UIApplication.shared.applicationState == .active,
+                otherAudioPlaying: isYielded && AVAudioSession.sharedInstance().isOtherAudioPlaying,
+                callInProgress: isYielded && callInProgress)
+            {
+            case .arm:
+                break
+            case .resumeAndArm:
+                // Armed in the foreground (by the user, or restored on
+                // launch / foreground) with nothing else playing and no call up.
+                watchdog.reset()
+            case .refuse:
+                // Another app plays: refuse without arming, so a later resume
+                // does not start a mic the UI reported as off. The re-arm
+                // stays pending.
+                logger.notice("capture refused (\(reason, privacy: .public)): yielded to another app's audio")
+                return .refusedOtherAppAudio
+            }
         }
         if output.isRunning {
             output.beginFadeOut()
@@ -236,15 +289,19 @@ final class PlaybackController {
         }
         if enabled, isYielded {
             // An interruption began during the fade: refuse the same way.
+            focus.captureArmRefused()
             logger.notice("capture refused (\(reason, privacy: .public)): interrupted while fading out")
-            return false
+            return .refusedOtherAppAudio
         }
         output.setCaptureEnabled(enabled)
         output.rebuildEngine()
         // While yielded (disarming only) this just records the setting:
         // starting would take the audio from the app that has it.
         startEngine(reason: reason)
-        return output.captureEnabled && output.isRunning
+        guard enabled else { return .off }
+        guard output.captureEnabled, output.isRunning else { return .failed }
+        focus.captureStarted()
+        return .running
     }
 
     /// Fade, rebuild and start with the current settings (voice processing
@@ -299,6 +356,9 @@ final class PlaybackController {
             }
         case .routeChanged(let reason):
             routeChanges += 1
+            // A wake-up: a retry series paused for lack of background time
+            // continues (with new background time).
+            focus.retryWakeUp(now: elapsedSeconds())
             logger.notice(
                 "route change: \(Self.describeRouteChange(reason), privacy: .public) → \(Self.describeCurrentRoute(), privacy: .public)"
             )
@@ -323,6 +383,9 @@ final class PlaybackController {
             logger.notice("engine configuration change → \(Self.describeCurrentRoute(), privacy: .public)")
             scheduleRecovery(reason: "engine configuration change")
         case .appBecameActive:
+            // A wake-up: a paused retry series continues once the app is in
+            // the background again (the foreground check has it until then).
+            focus.retryWakeUp(now: elapsedSeconds())
             let wasYielded = isYielded
             let otherAudioPlaying = AVAudioSession.sharedInstance().isOtherAudioPlaying
             guard focus.appBecameActive(otherAudioPlaying: otherAudioPlaying, callInProgress: callInProgress) else {
@@ -545,7 +608,8 @@ final class PlaybackController {
     /// Yielded: once a second, while the app is in the foreground, whether
     /// the other app's audio stopped (a PiP video closed or paused after the
     /// app became active) — resumes after the policy's quiet period. In the
-    /// background, the paced retry of a failed system resume.
+    /// background, the paced retry of a failed system resume — only while
+    /// the app still runs there, within the background time held for it.
     private func checkOtherAudio(now: TimeInterval) {
         guard now - lastOtherAudioCheck >= 1 else { return }
         lastOtherAudioCheck = now
@@ -682,6 +746,21 @@ final class PlaybackController {
         let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
         guard !outputs.isEmpty else { return "no output" }
         return outputs.map { "\($0.portName) [\($0.portType.rawValue)]" }.joined(separator: ", ")
+    }
+}
+
+/// `UIApplication`'s background tasks, for `BackgroundTimeHolder`.
+@MainActor
+final class ApplicationBackgroundTime: BackgroundTimeProviding {
+    func beginBackgroundTime(name: String, expiration: @escaping @MainActor @Sendable () -> Void) -> Int? {
+        let identifier = UIApplication.shared.beginBackgroundTask(withName: name) {
+            MainActor.assumeIsolated { expiration() }
+        }
+        return identifier == .invalid ? nil : identifier.rawValue
+    }
+
+    func endBackgroundTime(_ identifier: Int) {
+        UIApplication.shared.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: identifier))
     }
 }
 

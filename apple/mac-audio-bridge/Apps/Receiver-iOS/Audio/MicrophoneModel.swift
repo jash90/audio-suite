@@ -50,6 +50,10 @@ final class MicrophoneModel: ObservableObject {
     /// The Mac that asked for the mic, and its source tag.
     private var requestedBy: (id: String, tag: UInt32)?
     private var problem: String?
+    /// The current problem clears itself: the capture starts again on its
+    /// own (foreground return, or the audio is this app's again) while the
+    /// user leaves the microphone on.
+    private var problemRearms = false
 
     init(playback: PlaybackController, sources: SourcesModel, receiver: UDPReceiver) {
         self.playback = playback
@@ -83,7 +87,7 @@ final class MicrophoneModel: ObservableObject {
         guard UserDefaults.standard.bool(forKey: Self.armedKey),
             UIApplication.shared.applicationState != .background
         else { return }
-        Task { await setArmed(true) }
+        Task { await setArmed(true, byUser: false) }
     }
 
     /// The app came to the foreground: a capture dropped in the background
@@ -92,17 +96,20 @@ final class MicrophoneModel: ObservableObject {
         restartSuspendedCapture()
     }
 
-    /// A capture that was dropped (background start, or a failed resume)
-    /// starts again, if the user left the microphone on.
+    /// A capture that was dropped (background start, a failed resume) or
+    /// refused (another app held the audio) starts again, if the user left
+    /// the microphone on. Automatic: a pending re-arm is kept.
     private func restartSuspendedCapture() {
         guard UserDefaults.standard.bool(forKey: Self.armedKey) else { return }
-        if case .unavailable = phase, problem == Self.foregroundProblem {
-            Task { await setArmed(true) }
+        if case .unavailable = phase, problemRearms {
+            Task { await setArmed(true, byUser: false) }
         }
     }
 
-    /// The toggle.
-    func setArmed(_ on: Bool) async {
+    /// Arms or disarms the microphone. `byUser`: the toggle (only the user's
+    /// own choice drops a pending re-arm); otherwise restored at launch, on
+    /// a foreground return, or a re-arm once the audio is this app's again.
+    func setArmed(_ on: Bool, byUser: Bool) async {
         UserDefaults.standard.set(on, forKey: Self.armedKey)
         if !on {
             stopSending()
@@ -111,8 +118,9 @@ final class MicrophoneModel: ObservableObject {
             meterLoop = nil
             phase = .off
             problem = nil
+            problemRearms = false
             level = 0
-            await playback.setCaptureEnabled(false, reason: "mic off")
+            await playback.setCaptureEnabled(false, reason: "mic off", byUser: byUser)
             publishState()
             return
         }
@@ -123,15 +131,23 @@ final class MicrophoneModel: ObservableObject {
             return
         }
         guard UIApplication.shared.applicationState != .background else {
-            fail(Self.foregroundProblem)
+            fail(Self.foregroundProblem, rearms: true)
             return
         }
-        let running = await playback.setCaptureEnabled(true, reason: "mic armed")
-        guard running else {
+        switch await playback.setCaptureEnabled(
+            true, reason: byUser ? "mic armed" : "mic re-armed", byUser: byUser)
+        {
+        case .running:
+            break
+        case .refusedOtherAppAudio:
+            fail(Self.otherAppAudioProblem, rearms: true)
+            return
+        case .failed, .off:
             fail("The microphone could not start")
             return
         }
         problem = nil
+        problemRearms = false
         echoCancellation = playback.voiceProcessingActive
         sender.start()
         phase = .armed
@@ -178,13 +194,19 @@ final class MicrophoneModel: ObservableObject {
         sender.stop()
         meterLoop?.cancel()
         meterLoop = nil
-        fail(Self.foregroundProblem)
+        fail(Self.foregroundProblem, rearms: true)
     }
 
     private static let foregroundProblem = "Open the app to restart the microphone"
+    /// The arm was refused, not failed: another app (a video, another
+    /// player, a call) holds the audio, and starting the mic would take it.
+    private static let otherAppAudioProblem =
+        "Another app is using the audio — the microphone starts when the Mac plays on this iPhone again"
 
-    private func fail(_ message: String) {
+    /// `rearms`: the capture starts again on its own (`restartSuspendedCapture`).
+    private func fail(_ message: String, rearms: Bool = false) {
         problem = message
+        problemRearms = rearms
         phase = .unavailable(message)
         publishState()
         logger.error("mic unavailable: \(message, privacy: .public)")

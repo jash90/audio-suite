@@ -114,7 +114,8 @@ private struct PlayerCard: View {
 
             if let track {
                 if sources.activeCanControl {
-                    // Yielded: the phone plays nothing, so offer Play (it resumes locally).
+                    // Yielded: the phone plays nothing, so offer Play (it resumes
+                    // locally, and also starts the Mac when the Mac is paused).
                     transport(isPlaying: track.isPlaying && !sources.localPlaybackYielded)
                 } else if !track.canControl {
                     Text("Allow Accessibility for Mac Audio Bridge on the Mac to control playback")
@@ -401,7 +402,7 @@ private struct MicCard: View {
     private var armedBinding: Binding<Bool> {
         Binding(
             get: { mic.isArmed || mic.phase == .arming },
-            set: { on in Task { await mic.setArmed(on) } })
+            set: { on in Task { await mic.setArmed(on, byUser: true) } })
     }
 }
 

@@ -156,6 +156,6 @@ private struct MicrophoneSection: View {
     private var armedBinding: Binding<Bool> {
         Binding(
             get: { mic.isArmed || mic.phase == .arming },
-            set: { on in Task { await mic.setArmed(on) } })
+            set: { on in Task { await mic.setArmed(on, byUser: true) } })
     }
 }

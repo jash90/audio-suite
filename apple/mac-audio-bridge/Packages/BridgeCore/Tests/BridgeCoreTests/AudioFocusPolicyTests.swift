@@ -517,4 +517,218 @@ struct AudioFocusPolicyTests {
         let b25 = changed.takeCaptureRearm(appActive: true, callInProgress: false)
         #expect(!b25)
     }
+
+    // MARK: - A microphone arm while another app holds the audio
+
+    @Test("An arm while owned arms; a user arm drops a pending re-arm, an automatic one keeps it")
+    func captureArmWhileOwned() {
+        var policy = AudioFocusPolicy()
+        policy.captureArmRefused()
+        let automatic = policy.captureArmRequested(byUser: false, appActive: true, otherAudioPlaying: false)
+        #expect(automatic == .arm)
+        #expect(policy.captureRearmPending)
+        let user = policy.captureArmRequested(byUser: true, appActive: true, otherAudioPlaying: false)
+        #expect(user == .arm)
+        #expect(!policy.captureRearmPending)
+    }
+
+    @Test("An arm while yielded in the foreground with nothing else playing resumes, then arms")
+    func captureArmResumesWhenQuiet() {
+        var policy = failedSystemResume()
+        let decision = policy.captureArmRequested(byUser: false, appActive: true, otherAudioPlaying: false)
+        #expect(decision == .resumeAndArm)
+        #expect(policy.allowsAutomaticStart)
+        #expect(!policy.retryPending)
+    }
+
+    @Test("An arm while another app plays, in the background or during a call is refused and leaves a re-arm")
+    func captureArmRefusedWhileYielded() {
+        for (active, other, call) in [(true, true, false), (false, false, false), (true, false, true)] {
+            var policy = yielded()
+            let decision = policy.captureArmRequested(
+                byUser: false, appActive: active, otherAudioPlaying: other, callInProgress: call)
+            #expect(decision == .refuse)
+            #expect(!policy.allowsAutomaticStart)
+            #expect(policy.captureRearmPending)
+        }
+        // The user's own arm, refused the same way, still wants the mic.
+        var policy = yielded()
+        let decision = policy.captureArmRequested(byUser: true, appActive: true, otherAudioPlaying: true)
+        #expect(decision == .refuse)
+        #expect(policy.captureRearmPending)
+    }
+
+    @Test("A re-arm pending from a failed resume survives an automatic arm refused during a PiP video")
+    func rearmSurvivesRefusedAutomaticArm() {
+        // A failed background resume dropped the mic.
+        var policy = failedSystemResume()
+        policy.interruptionBegan()
+        _ = policy.interruptionEnded(shouldResume: true)
+        policy.startFailed(captureDropped: true)
+        #expect(policy.captureRearmPending)
+        // The user opens the app while a PiP video plays: the foreground
+        // re-arm of the dropped mic is refused, the re-arm stays pending.
+        let active = policy.appBecameActive(otherAudioPlaying: true)
+        #expect(!active)
+        let decision = policy.captureArmRequested(byUser: false, appActive: true, otherAudioPlaying: true)
+        #expect(decision == .refuse)
+        #expect(policy.captureRearmPending)
+        // The video stops: the quiet-period check resumes, the engine starts
+        // and the mic is handed back.
+        let q1 = policy.foregroundCheck(now: 0, appActive: true, otherAudioPlaying: false)
+        #expect(!q1)
+        let q2 = policy.foregroundCheck(now: AudioFocusPolicy.foregroundQuietPeriod, appActive: true, otherAudioPlaying: false)
+        #expect(q2)
+        policy.startSucceeded()
+        let rearm = policy.takeCaptureRearm(appActive: true, callInProgress: false)
+        #expect(rearm)
+    }
+
+    @Test("A handed-out re-arm refused again (another interruption meanwhile) is pending again")
+    func handedOutRearmRefusedAgain() {
+        var policy = yielded()
+        policy.captureArmRefused()
+        policy.userRequestedPlayback()
+        policy.startSucceeded()
+        let rearm = policy.takeCaptureRearm(appActive: true, callInProgress: false)
+        #expect(rearm)
+        #expect(!policy.captureRearmPending)
+        policy.interruptionBegan()
+        let decision = policy.captureArmRequested(byUser: false, appActive: true, otherAudioPlaying: true)
+        #expect(decision == .refuse)
+        #expect(policy.captureRearmPending)
+    }
+
+    @Test("A running capture or the user's toggle clears the re-arm")
+    func captureStartedClearsRearm() {
+        var policy = AudioFocusPolicy()
+        policy.captureArmRefused()
+        policy.captureStarted()
+        #expect(!policy.captureRearmPending)
+        policy.captureArmRefused()
+        policy.captureSettingChangedByUser()
+        #expect(!policy.captureRearmPending)
+    }
+
+    // MARK: - Background time for the retry series
+
+    @Test("Background time is wanted while a retry series is pending, including during an attempt")
+    func backgroundTimeFollowsSeries() {
+        var policy = yielded()
+        #expect(!policy.needsBackgroundTime)
+        _ = policy.interruptionEnded(shouldResume: true)
+        #expect(!policy.needsBackgroundTime)
+        policy.startFailed()
+        #expect(policy.needsBackgroundTime)
+        _ = policy.backgroundRetryCheck(now: 0, appActive: false, otherAudioPlaying: false)
+        let attempt = policy.backgroundRetryCheck(now: 1, appActive: false, otherAudioPlaying: false)
+        #expect(attempt)
+        // The attempt is not settled yet: keep the time.
+        #expect(policy.needsBackgroundTime)
+        policy.startSucceeded()
+        #expect(!policy.needsBackgroundTime)
+    }
+
+    @Test("Expired background time pauses the series without dropping it; no attempt until a wake-up")
+    func expiryPausesSeries() {
+        var policy = failedSystemResume()
+        _ = policy.backgroundRetryCheck(now: 0, appActive: false, otherAudioPlaying: false)
+        policy.backgroundTimeExpired()
+        #expect(policy.retryPending)
+        #expect(policy.retryPaused)
+        #expect(!policy.needsBackgroundTime)
+        let late = policy.backgroundRetryCheck(now: 100, appActive: false, otherAudioPlaying: false)
+        #expect(!late)
+        #expect(!policy.allowsAutomaticStart)
+    }
+
+    @Test("A route change or a foreground return wakes a paused series: the next attempt is due at once")
+    func wakeUpContinuesPausedSeries() {
+        var policy = failedSystemResume()
+        policy.backgroundTimeExpired()
+        policy.retryWakeUp(now: 500)
+        #expect(!policy.retryPaused)
+        #expect(policy.needsBackgroundTime)
+        let attempt = policy.backgroundRetryCheck(now: 500, appActive: false, otherAudioPlaying: false)
+        #expect(attempt)
+        policy.startFailed()
+        #expect(policy.failedResumeRetries == 2)
+        #expect(policy.needsBackgroundTime)
+    }
+
+    @Test("A wake-up leaves a running series' schedule alone and does nothing without a series")
+    func wakeUpWithoutPause() {
+        var policy = failedSystemResume()
+        _ = policy.backgroundRetryCheck(now: 10, appActive: false, otherAudioPlaying: false)
+        policy.retryWakeUp(now: 10.5)
+        let early = policy.backgroundRetryCheck(now: 10.5, appActive: false, otherAudioPlaying: false)
+        #expect(!early)
+        let due = policy.backgroundRetryCheck(now: 11, appActive: false, otherAudioPlaying: false)
+        #expect(due)
+        var idle = yielded()
+        idle.retryWakeUp(now: 0)
+        #expect(!idle.retryPending)
+        #expect(!idle.needsBackgroundTime)
+    }
+
+    @Test("An interruption ending with shouldResume wakes a paused series and is its next attempt")
+    func shouldResumeWakesPausedSeries() {
+        var policy = failedSystemResume()
+        policy.backgroundTimeExpired()
+        let resume = policy.interruptionEnded(shouldResume: true)
+        #expect(resume)
+        #expect(policy.needsBackgroundTime)
+        policy.startFailed()
+        #expect(policy.failedResumeRetries == 2)
+        #expect(!policy.retryPaused)
+    }
+
+    @Test("A paused series still ends on success, a user command, a new interruption or other audio")
+    func pausedSeriesEnds() {
+        var success = failedSystemResume()
+        success.backgroundTimeExpired()
+        success.userRequestedPlayback()
+        success.startSucceeded()
+        #expect(!success.retryPending && !success.retryPaused)
+        var command = failedSystemResume()
+        command.backgroundTimeExpired()
+        _ = command.media(.pause)
+        #expect(!command.retryPending && !command.retryPaused)
+        var interrupted = failedSystemResume()
+        interrupted.backgroundTimeExpired()
+        interrupted.interruptionBegan()
+        #expect(!interrupted.retryPending && !interrupted.retryPaused)
+        var other = failedSystemResume()
+        other.backgroundTimeExpired()
+        other.retryWakeUp(now: 0)
+        _ = other.backgroundRetryCheck(now: 0, appActive: false, otherAudioPlaying: true)
+        #expect(!other.retryPending && !other.needsBackgroundTime)
+    }
+
+    @Test("Expiry without a series changes nothing")
+    func expiryWithoutSeries() {
+        var policy = yielded()
+        policy.backgroundTimeExpired()
+        #expect(!policy.retryPaused)
+    }
+
+    // MARK: - Toggle while yielded and the Mac paused
+
+    @Test("Toggle while yielded and the Mac paused resumes locally and plays the Mac in one tap")
+    func toggleWhileYieldedStartsPausedMac() {
+        var paused = yielded()
+        let decision = paused.media(.togglePlayPause, macIsPlaying: false)
+        #expect(decision == AudioFocusPolicy.MediaDecision(resumeLocally: true, forward: .play))
+        #expect(paused.allowsAutomaticStart)
+        var playing = yielded()
+        let consumed = playing.media(.togglePlayPause, macIsPlaying: true)
+        #expect(consumed == AudioFocusPolicy.MediaDecision(resumeLocally: true, forward: nil))
+        var unknown = yielded()
+        let unknownDecision = unknown.media(.togglePlayPause, macIsPlaying: nil)
+        #expect(unknownDecision == AudioFocusPolicy.MediaDecision(resumeLocally: true, forward: nil))
+        // While owned the toggle goes to the Mac unchanged, whatever it reports.
+        var owned = AudioFocusPolicy()
+        let ownedDecision = owned.media(.togglePlayPause, macIsPlaying: false)
+        #expect(ownedDecision == AudioFocusPolicy.MediaDecision(resumeLocally: false, forward: .togglePlayPause))
+    }
 }
