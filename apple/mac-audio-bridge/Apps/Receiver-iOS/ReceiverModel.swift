@@ -96,6 +96,9 @@ final class ReceiverModel: ObservableObject {
         playback.onYieldedChanged = { [weak sources] yielded in
             sources?.setLocalPlaybackYielded(yielded)
         }
+        playback.onResumeError = { [weak sources] message in
+            sources?.setLocalResumeError(message)
+        }
     }
 
     deinit {

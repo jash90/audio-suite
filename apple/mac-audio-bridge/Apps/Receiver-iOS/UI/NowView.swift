@@ -184,6 +184,12 @@ private struct PlayerCard: View {
             }
             .glassProminentButton()
             .accessibilityHint("Plays the Mac's sound on this iPhone again")
+            if let error = sources.localResumeError {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+            }
         }
     }
 

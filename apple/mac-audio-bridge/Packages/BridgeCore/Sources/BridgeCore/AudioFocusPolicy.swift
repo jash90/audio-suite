@@ -46,8 +46,17 @@ public struct AudioFocusPolicy: Sendable, Equatable {
     }
 
     public private(set) var state: State = .owned {
-        didSet { if state != oldValue { otherAudioQuietSince = nil } }
+        didSet {
+            guard state != oldValue else { return }
+            otherAudioQuietSince = nil
+            // Every yielded → owned move takes the audio back; it counts only
+            // once the engine has started (`startSucceeded` / `startFailed`).
+            resumeUnconfirmed = state == .owned
+        }
     }
+    /// The policy took the audio back (yielded → owned) and the engine start
+    /// that should follow has not succeeded yet.
+    public private(set) var resumeUnconfirmed = false
     /// While yielded and in the foreground: since when no other app plays.
     private var otherAudioQuietSince: TimeInterval?
 
@@ -63,6 +72,31 @@ public struct AudioFocusPolicy: Sendable, Equatable {
     /// media-services reset, a capture rebuild) may start the engine, which
     /// activates the session.
     public var allowsAutomaticStart: Bool { state == .owned }
+
+    /// What the UI and the lock screen should show: yielded, also while a
+    /// resume is still unconfirmed — so a resume that fails does not flash
+    /// Resume away and the lock screen to playing for a moment.
+    public var showsYielded: Bool { state == .yielded || resumeUnconfirmed }
+
+    /// The engine started: a pending resume is confirmed.
+    public mutating func startSucceeded() {
+        resumeUnconfirmed = false
+    }
+
+    /// The engine start failed. After a resume (unconfirmed) the receiver
+    /// goes back to yielded — the other app still holds the audio, e.g.
+    /// `setActive(true)` was refused — so the Resume control and a paused
+    /// lock screen come back, and the polling re-check needs a whole new
+    /// `foregroundQuietPeriod` before it tries again (no retry burst).
+    /// Returns whether it reverted to yielded. A failed start while the
+    /// audio was already confirmed as owned changes nothing (the watchdog
+    /// retries it).
+    @discardableResult
+    public mutating func startFailed() -> Bool {
+        guard resumeUnconfirmed else { return false }
+        state = .yielded
+        return true
+    }
 
     /// An interruption began: another session took the audio. (The
     /// `appWasSuspended` reason is not posted since iOS 16, below the

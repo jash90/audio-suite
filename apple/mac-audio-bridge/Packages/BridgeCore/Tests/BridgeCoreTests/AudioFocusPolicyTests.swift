@@ -256,4 +256,107 @@ struct AudioFocusPolicyTests {
         policy.interruptionBegan()
         #expect(!policy.allowsAutomaticStart)
     }
+
+    // MARK: - Failed resume
+
+    @Test("A resume is unconfirmed (still shown yielded) until the engine starts")
+    func resumeUnconfirmedUntilStart() {
+        var policy = yielded()
+        _ = policy.interruptionEnded(shouldResume: true)
+        #expect(policy.allowsAutomaticStart)
+        #expect(policy.resumeUnconfirmed)
+        #expect(policy.showsYielded)
+        policy.startSucceeded()
+        #expect(!policy.resumeUnconfirmed)
+        #expect(!policy.showsYielded)
+        let f1 = policy.startFailed()
+        #expect(!f1)
+        #expect(policy.state == .owned)
+    }
+
+    @Test("A failed automatic resume (polling) goes back to yielded and waits a whole new quiet period")
+    func failedPollingResumeRevertsWithoutRetryBurst() {
+        var policy = yielded()
+        let f2 = policy.foregroundCheck(now: 0, appActive: true, otherAudioPlaying: false)
+        #expect(!f2)
+        let f3 = policy.foregroundCheck(now: 2, appActive: true, otherAudioPlaying: false)
+        #expect(f3)
+        let f4 = policy.startFailed()
+        #expect(f4)
+        #expect(policy.state == .yielded)
+        #expect(!policy.allowsAutomaticStart)
+        #expect(policy.showsYielded)
+        #expect(!policy.resumeUnconfirmed)
+        // No retry on the next ticks: the quiet window starts over.
+        let f5 = policy.foregroundCheck(now: 3, appActive: true, otherAudioPlaying: false)
+        #expect(!f5)
+        let f6 = policy.foregroundCheck(now: 4, appActive: true, otherAudioPlaying: false)
+        #expect(!f6)
+        let f7 = policy.foregroundCheck(now: 5, appActive: true, otherAudioPlaying: false)
+        #expect(f7)
+    }
+
+    @Test("A failed resume after the secondary-audio hint ends goes back to yielded")
+    func failedHintResumeReverts() {
+        var policy = yielded()
+        let f8 = policy.otherAudioHintEnded(appActive: true, otherAudioPlaying: false)
+        #expect(f8)
+        let f9 = policy.startFailed()
+        #expect(f9)
+        #expect(policy.state == .yielded)
+        let f10 = policy.foregroundCheck(now: 10, appActive: true, otherAudioPlaying: false)
+        #expect(!f10)
+    }
+
+    @Test("A failed resume on foreground return goes back to yielded")
+    func failedForegroundResumeReverts() {
+        var policy = yielded()
+        let f11 = policy.appBecameActive(otherAudioPlaying: false)
+        #expect(f11)
+        let f12 = policy.startFailed()
+        #expect(f12)
+        #expect(policy.state == .yielded)
+        #expect(policy.showsYielded)
+    }
+
+    @Test("A failed manual Resume or lock-screen Play stays yielded; the next Play tries again")
+    func failedManualResumeStaysYielded() {
+        var policy = yielded()
+        let f13 = policy.userRequestedPlayback()
+        #expect(f13)
+        let f14 = policy.startFailed()
+        #expect(f14)
+        #expect(policy.state == .yielded)
+        let decision = policy.media(.play)
+        #expect(decision.resumeLocally)
+        let f15 = policy.startFailed()
+        #expect(f15)
+        #expect(policy.state == .yielded)
+        let f16 = policy.media(.togglePlayPause).resumeLocally
+        #expect(f16)
+        policy.startSucceeded()
+        #expect(policy.state == .owned)
+        #expect(!policy.showsYielded)
+    }
+
+    @Test("A failed start while the audio is confirmed owned does not yield (the watchdog retries)")
+    func failedStartWhileOwnedDoesNotYield() {
+        var policy = AudioFocusPolicy()
+        let f17 = policy.startFailed()
+        #expect(!f17)
+        #expect(policy.state == .owned)
+        #expect(!policy.showsYielded)
+    }
+
+    @Test("An interruption during an unconfirmed resume yields and clears it")
+    func interruptionDuringResumeClearsIt() {
+        var policy = yielded()
+        policy.userRequestedPlayback()
+        policy.interruptionBegan()
+        #expect(policy.state == .yielded)
+        #expect(!policy.resumeUnconfirmed)
+        let f18 = policy.startFailed()
+        #expect(!f18)
+    }
 }
+

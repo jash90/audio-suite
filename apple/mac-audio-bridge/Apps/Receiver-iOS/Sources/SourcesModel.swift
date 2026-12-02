@@ -32,6 +32,8 @@ final class SourcesModel: ObservableObject {
     /// Local playback yielded to another app's audio (a video, another
     /// player): the UI offers Resume and Now Playing shows the receiver paused.
     @Published private(set) var localPlaybackYielded = false
+    /// A Resume the user asked for failed (shown with the Resume control).
+    @Published private(set) var localResumeError: String?
     /// Addresses the user added; each one's Mac name once it answered.
     @Published private(set) var manualHosts: [String] = []
     @Published private(set) var manualHostNames: [String: String] = [:]
@@ -217,7 +219,13 @@ final class SourcesModel: ObservableObject {
     func setLocalPlaybackYielded(_ yielded: Bool) {
         guard localPlaybackYielded != yielded else { return }
         localPlaybackYielded = yielded
+        if !yielded { localResumeError = nil }
         publish()
+    }
+
+    /// A user-requested resume failed (message) or a new one is under way (nil).
+    func setLocalResumeError(_ message: String?) {
+        localResumeError = message
     }
 
     /// The in-app Resume: local playback only, nothing goes to the Mac.

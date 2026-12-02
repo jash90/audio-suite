@@ -84,11 +84,19 @@ final class PlaybackController {
     private var watchdog = PlaybackWatchdog()
     private var focus = AudioFocusPolicy() {
         didSet {
-            if focus.state != oldValue.state { onYieldedChanged?(isYielded) }
+            if focus.showsYielded != oldValue.showsYielded { onYieldedChanged?(focus.showsYielded) }
         }
     }
-    /// Called on the main actor whenever `isYielded` flips.
+    /// Called on the main actor whenever the yielded state the UI and the
+    /// lock screen show flips (it stays yielded until a resume has started
+    /// the engine, so a failed resume does not flicker).
     var onYieldedChanged: ((Bool) -> Void)?
+    /// A resume the user asked for (in-app Resume, play / toggle) failed:
+    /// the message to show (nil clears it — a resume started or another
+    /// one is under way).
+    var onResumeError: ((String?) -> Void)?
+    /// The pending resume was requested by the user (its failure is shown).
+    private var userResumePending = false
     /// When the foreground re-check of other apps' audio last ran.
     private var lastOtherAudioCheck: TimeInterval = -.infinity
     /// Calls in progress (phone, FaceTime, CallKit VoIP): they own the audio
@@ -147,7 +155,7 @@ final class PlaybackController {
         let decision = focus.media(command)
         if decision.resumeLocally {
             logger.notice("resuming after interruption: user command \(command.rawValue, privacy: .public)")
-            resume(reason: "user \(command.rawValue)")
+            resume(reason: "user \(command.rawValue)", byUser: true)
         }
         return decision.forward
     }
@@ -158,7 +166,7 @@ final class PlaybackController {
     func resumeLocalPlayback() {
         guard focus.userRequestedPlayback() else { return }
         logger.notice("resuming after interruption: in-app Resume")
-        resume(reason: "user resume")
+        resume(reason: "user resume", byUser: true)
     }
 
     var partiallyPlayedFrames: Double { output.partiallyPlayedFrames }
@@ -255,6 +263,7 @@ final class PlaybackController {
         switch event {
         case .interruptionBegan(let reason):
             interruptions += 1
+            userResumePending = false
             focus.interruptionBegan()
             logger.notice(
                 "interruption began (reason \(reason.map(String.init) ?? "-", privacy: .public)); engine running: \(self.output.isRunning), yielded: \(self.isYielded)"
@@ -331,9 +340,45 @@ final class PlaybackController {
 
     /// Takes the audio back after an interruption (the policy already moved
     /// to owned): a fresh stall clock, then the usual coalesced restart.
-    private func resume(reason: String) {
+    /// Whichever start runs next settles it (`startEngine`): on failure the
+    /// receiver goes back to yielded.
+    private func resume(reason: String, byUser: Bool = false) {
+        if byUser {
+            userResumePending = true
+            onResumeError?(nil)
+        }
         watchdog.reset()
         scheduleRecovery(reason: reason)
+    }
+
+    /// The engine runs (it was not stopped, or started on another path):
+    /// a pending resume is confirmed.
+    private func confirmResumeIfRunning() {
+        guard focus.resumeUnconfirmed, output.isRunning else { return }
+        focus.startSucceeded()
+        userResumePending = false
+    }
+
+    /// A resume's engine start failed (the other app still holds the audio,
+    /// e.g. `setActive(true)` was refused, or the engine did not start after
+    /// the session did): back to yielded — Resume shown, lock screen paused,
+    /// the polling re-check waits a whole new quiet period. The engine is
+    /// stopped and the session released (`notifyOthersOnDeactivation`, so
+    /// the app it may have paused can continue) instead of being left half
+    /// started.
+    private func revertFailedResume(reason: String, error: any Error) {
+        output.stop()
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        } catch {
+            logger.notice("session deactivation after a failed resume: \(error.localizedDescription, privacy: .public)")
+        }
+        logger.error(
+            "resume failed (\(reason, privacy: .public)): \(error.localizedDescription, privacy: .public); yielded again")
+        if userResumePending {
+            userResumePending = false
+            onResumeError?("Couldn't resume on this iPhone: another app is still using the audio. Try again when it stops.")
+        }
     }
 
     /// Restarts the engine shortly if it is not running by then, coalescing
@@ -350,6 +395,8 @@ final class PlaybackController {
             self.pendingRecovery = nil
             if !self.output.isRunning {
                 self.startEngine(reason: reason)
+            } else {
+                self.confirmResumeIfRunning()
             }
         }
     }
@@ -358,11 +405,25 @@ final class PlaybackController {
     /// watchdog and the next system event. A start that fails with capture
     /// on (recording cannot start in the background) retries without it, so
     /// playback never dies for the mic.
-    private func startEngine(reason: String) {
+    @discardableResult
+    private func startEngine(reason: String) -> Bool {
         guard focus.allowsAutomaticStart else {
             logger.notice("engine start skipped (\(reason, privacy: .public)): yielded to another app's audio")
-            return
+            return false
         }
+        // Settled once, on the final result (a capture start that fails
+        // retries without the mic first).
+        if let error = attemptStart(reason: reason) {
+            if focus.startFailed() { revertFailedResume(reason: reason, error: error) }
+            return false
+        }
+        focus.startSucceeded()
+        userResumePending = false
+        return true
+    }
+
+    /// One engine start; returns the error it failed with (nil: running).
+    private func attemptStart(reason: String) -> (any Error)? {
         if output.captureEnabled {
             do {
                 try output.start()
@@ -373,14 +434,13 @@ final class PlaybackController {
                 output.rebuildEngine()
                 captureSuspended = true
                 onCaptureSuspended?()
-                startEngine(reason: reason + " (without mic)")
-                return
+                return attemptStart(reason: reason + " (without mic)")
             }
             if hasStartedOnce { engineRestarts += 1 }
             hasStartedOnce = true
             logger.notice(
                 "engine started with capture (\(reason, privacy: .public)); voice processing \(self.output.voiceProcessingActive), route \(Self.describeCurrentRoute(), privacy: .public)")
-            return
+            return nil
         }
         do {
             let report = try output.start()
@@ -397,9 +457,11 @@ final class PlaybackController {
                 \(report.direct ? "direct to output (no SRC)" : "via main mixer (sample-rate conversion)", privacy: .public); \
                 restarts \(self.engineRestarts), route \(Self.describeCurrentRoute(), privacy: .public)
                 """)
+            return nil
         } catch {
             logger.error(
                 "engine start failed (\(reason, privacy: .public)): \(error.localizedDescription, privacy: .public)")
+            return error
         }
     }
 
@@ -436,6 +498,9 @@ final class PlaybackController {
         if output.needsVoiceProcessingChange, output.isRunning, pendingRecovery == nil {
             rebuildForRoute()
         }
+        // A resume whose start ran on a path that skipped `startEngine`
+        // (the engine was already running).
+        if pendingRecovery == nil { confirmResumeIfRunning() }
         // Yielded: silence is expected, not a stall. The watchdog is not fed
         // (a stall clock kept running would restart at once on resume).
         guard focus.allowsAutomaticStart else {
