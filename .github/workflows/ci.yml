@@ -73,6 +73,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: scripts/check-targets.sh ios
 
+  ios-simulator:
+    # SuiteCore (apple/SuiteCore): both XCFramework variants, the app one
+    # checked for test helpers, then the XCTests on an iOS Simulator picked
+    # from the image's runtimes. The tests render into memory, no audio out.
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+      - run: xcodebuild -version
+      - run: scripts/test-ios.sh
+      - name: Upload the xcodebuild log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: suitecore-xcodebuild-log
+          path: target/suitecore-xcode/test.log
+          if-no-files-found: ignore
+
   targets-android:
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || fromJSON('["self-hosted","linux","audio-suite"]') }}
     steps:

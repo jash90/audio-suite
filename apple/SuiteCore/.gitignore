@@ -1,0 +1,5 @@
+# Built by scripts/build-suitecore.sh from the Rust crate; never committed.
+/Artifacts/
+/Sources/SuiteCore/Generated/
+/.build/
+/.swiftpm/

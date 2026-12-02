@@ -5,7 +5,12 @@
 # bindings-tests/ios against each slice with the iOS SDK. Needs full Xcode;
 # runs nothing on a simulator.
 #
-#   usage: build-xcframework.sh [out-dir]   (default: $CARGO_TARGET_DIR/suite-ffi-ios)
+#   usage: build-xcframework.sh [--test-support] [out-dir]
+#   default out-dir: $CARGO_TARGET_DIR/suite-ffi-ios (suite-ffi-ios-testing with
+#   --test-support)
+#   --test-support  builds the slices and the bindings with the `test-support`
+#   feature (FakeMac, startTestTone) for the simulator tests of
+#   apple/SuiteCore. Never ship that variant in an app.
 #   IPHONEOS_DEPLOYMENT_TARGET  default 18.0, the iOS app's minimum. It must be
 #   set: otherwise cc builds libopus for the SDK version while rustc links for
 #   iOS 10, and the link fails on ___chkstk_darwin.
@@ -13,7 +18,12 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 crate=crates/suite-ffi
 target="${CARGO_TARGET_DIR:-$PWD/target}"
-out="${1:-$target/suite-ffi-ios}"
+features=bindgen lib_features=() suffix=
+if [[ "${1:-}" == --test-support ]]; then
+  features=bindgen,test-support lib_features=(--features test-support) suffix=-testing
+  shift
+fi
+out="${1:-$target/suite-ffi-ios$suffix}"
 export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-18.0}"
 if ! xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1; then
   echo "iphoneos SDK missing: install Xcode" >&2
@@ -21,11 +31,11 @@ if ! xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1; then
 fi
 
 echo "== host library and uniffi-bindgen"
-cargo build -q -p suite-ffi --release --features bindgen
+cargo build -q -p suite-ffi --release --features "$features"
 slices=(aarch64-apple-ios aarch64-apple-ios-sim)
 for slice in "${slices[@]}"; do
   echo "== $slice"
-  cargo build -q -p suite-ffi --lib --release --target "$slice"
+  cargo build -q -p suite-ffi --lib --release --target "$slice" ${lib_features[@]+"${lib_features[@]}"}
 done
 
 rm -rf "$out" && mkdir -p "$out/include"
