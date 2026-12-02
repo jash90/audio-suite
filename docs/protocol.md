@@ -1,7 +1,7 @@
 # Wire format and control protocol
 
 This document is extracted from the Swift code of mac-audio-bridge at commit
-`7fa376c` (`Packages/BridgeCore/Sources/BridgeCore`: `AudioPacket.swift`,
+`396835c` (`Packages/BridgeCore/Sources/BridgeCore`: `AudioPacket.swift`,
 `MicStream.swift`, `StreamProfile.swift`, `ControlProtocol.swift`,
 `MediaControl.swift`, `ReceiverService.swift`, `OpusCodec.swift`) and from its tests.
 Where the code and the original M2 plan disagree, the code wins. The
@@ -171,7 +171,7 @@ message in the golden fixture byte for byte:
 - A frame that is too large, or has zero length, is fatal: close the
   connection.
 - A malformed frame is skipped; the length prefix keeps the stream in step.
-- A `v` outside `1...5` gives `versionMismatch`: tell the peer to update.
+- A `v` outside `1...6` gives `versionMismatch`: tell the peer to update.
   `v` is read before the rest of the envelope, so the mismatch is reported
   even when the rest is invalid.
 - When a fatal error is thrown, any payloads already completed in the same
@@ -187,7 +187,7 @@ messages always go out as `v: 1`, so old Macs keep working.
 
 | type | dir | v | fields |
 |---|---|---|---|
-| `hello` | phone→Mac | 1 | `hello`: {phoneID, phoneName, receiverService, tailnetAddresses?, network?, expensivePath?} |
+| `hello` | phone→Mac | 1 | `hello`: {phoneID, phoneName, receiverService, tailnetAddresses?, network?, expensivePath?, protocolVersion? (v6)} |
 | `connect` | phone→Mac | 1 | — |
 | `disconnect` | phone→Mac | 1 | — |
 | `release` | phone→Mac | 1 | `byName` (like disconnect, because another named Mac took the phone over) |
@@ -197,7 +197,7 @@ messages always go out as `v: 1`, so old Macs keep working.
 | `status` | Mac→phone | 1 | `status`: SourceStatus (on change and every 2 s) |
 | `claim` | Mac→phone | 1 | — (the Mac's user picked our output; the phone makes this Mac active and releases the others) |
 | `media` | phone→Mac | 2 | `media`: play / pause / togglePlayPause / nextTrack / previousTrack |
-| `nowPlaying` | Mac→phone | 2 | `nowPlaying`: {title, artist?, album?, app?, isPlaying, duration?, elapsed?, artwork? (JPEG ≤ 24 KiB, base64), canControl}; nothing playing = key absent (Swift never writes `null`, but accepts it) |
+| `nowPlaying` | Mac→phone | 2 | `nowPlaying`: {title, artist?, album?, app?, isPlaying, duration?, elapsed?, artwork? (JPEG ≤ 24 KiB, or ≤ 40 KiB for a v6 phone off an expensive path; base64), canControl}; nothing playing = key absent (Swift never writes `null`, but accepts it) |
 | `micState` | phone→Mac | 4 | `mic`: {armed, sending, muted, problem?} |
 | `micStart` / `micStop` | Mac→phone | 4 | — |
 | `setInternetQuality` | phone→Mac | 5 | `internetQuality`: high / standard / saver / floor |
@@ -218,6 +218,13 @@ messages always go out as `v: 1`, so old Macs keep working.
   if it is at least 5.
 - A Mac sends `micStart` / `micStop` only to a phone that has sent
   `micState`.
+- A Mac sends artwork up to `NowPlayingInfo.largeArtworkBytes` (40 KiB) only
+  to a phone whose `hello.protocolVersion` is at least 6
+  (`ControlProtocol.largeArtworkVersion`) and whose `expensivePath` is not
+  true; every other phone gets at most `maxArtworkBytes` (24 KiB). It also
+  drops artwork from a `nowPlaying` frame that would exceed 64 KiB
+  (`NowPlayingInfo.outgoing`). Receivers do not check the artwork size; only
+  the 64 KiB frame limit is enforced.
 
 **Trust:** `NetworkAddress.isTrustedForControl` accepts these addresses and
 refuses everything else (`NetworkAddress.swift`):
@@ -382,9 +389,10 @@ Not covered: `StreamFrameEncoder` (ported as test support only).
 
 ## Discrepancies
 
-1. **Control protocol version is 5, not 3.** `ControlProtocol.version = 5`,
+1. **Control protocol version is 6, not 3.** `ControlProtocol.version = 6`,
    `minimumVersion = 1`. Version 3 added the Internet-mode fields. Versions 4
-   (mic) and 5 (Internet quality ladder) came later.
+   (mic), 5 (Internet quality ladder) and 6 (`hello.protocolVersion`, larger
+   artwork; mac-audio-bridge `artwork-quality`) came later.
 2. **Port 49001 is the control TCP port.** The receiver's UDP audio port is
    49000 (`ReceiverService.preferredPort`). Both are only first choices:
    Bonjour carries the real port.

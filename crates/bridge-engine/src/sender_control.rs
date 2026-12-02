@@ -448,7 +448,7 @@ mod tests {
         assert_eq!(s.len(), 1);
         let status = &s[0].1;
         assert_eq!(status.source_tag, bridge_core::source_tag("SRC-1"));
-        assert_eq!(status.protocol_version, Some(5));
+        assert_eq!(status.protocol_version, Some(6));
         assert!(!status.streaming_to_you);
         assert_eq!(status.quality, StreamQuality::Opus96);
         // Connect before the receiver is visible: looking, with a problem.

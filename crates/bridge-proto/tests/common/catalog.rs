@@ -22,6 +22,8 @@ pub fn control_catalog() -> Vec<(String, ControlMessage)> {
     full_hello.network = Some("cellular".into());
     full_hello.expensive_path = Some(true);
     let minimal_hello = PhoneHello::new("phone-1", "iPhone", "iPhone 2345");
+    let mut v6_hello = minimal_hello.clone();
+    v6_hello.protocol_version = Some(6);
     let full_status = SourceStatus {
         source_id: "mac-1".into(),
         name: "Studio Mac \"Ü\"".into(),
@@ -70,6 +72,7 @@ pub fn control_catalog() -> Vec<(String, ControlMessage)> {
     let mut list: Vec<(&str, ControlMessage)> = vec![
         ("hello-minimal", ControlMessage::Hello(minimal_hello)),
         ("hello-full", ControlMessage::Hello(full_hello)),
+        ("hello-v6", ControlMessage::Hello(v6_hello)),
         ("connect", ControlMessage::Connect),
         ("disconnect", ControlMessage::Disconnect),
         ("release", ControlMessage::Release { by_name: "Studio Mac / Łódź".into() }),
