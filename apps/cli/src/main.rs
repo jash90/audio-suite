@@ -32,11 +32,17 @@ const USAGE_HEAD: &str = "usage:
       devices whose name contains NAME. --dry-run only logs the disconnect.
   suite send [--device D | --tone] [--quality opus192|opus128|opus96|pcm] [--name N]
              [--receiver <receiver service name>] [--log-dir DIR] [--volume 0..1]
+             [--no-media-control]
       Stream this computer's audio. --device takes an input device, or an
       output device to capture what plays there (macOS 14.6+: a process tap,
       asks for the System Audio Recording permission); without --device the
       default input. A phone picks this sender with Connect; --receiver
       streams to that receiver as soon as it is visible.
+      macOS: the phone shows what plays here (Now Playing) and its play /
+      pause / next / previous control this computer's player; Now Playing
+      needs mediaremote-adapter (found in an installed Mac Audio Bridge app,
+      next to this binary, or at $AUDIO_SUITE_MEDIAREMOTE_ADAPTER).
+      --no-media-control turns it off (play / pause then mute / unmute).
 ";
 
 fn usage() -> String {
@@ -124,6 +130,7 @@ fn parse_send(args: impl Iterator<Item = String>) -> Result<SendOptions, String>
         match flag.as_str() {
             "--device" => options.device = Some(value(&flag, inline, &mut args)?),
             "--tone" => options.tone = true,
+            "--no-media-control" => options.media_control = false,
             "--quality" => {
                 let text = value(&flag, inline, &mut args)?;
                 options.quality = StreamQuality::from_raw_value(&text)
@@ -289,6 +296,8 @@ mod tests {
         assert_eq!(options.receiver.as_deref(), Some("Phone ABCD"));
         assert_eq!(options.volume, 0.25);
         assert!(parse_s(&["--tone"]).unwrap().tone);
+        assert!(SendOptions::default().media_control);
+        assert!(!parse_s(&["--no-media-control"]).unwrap().media_control);
     }
 
     #[test]

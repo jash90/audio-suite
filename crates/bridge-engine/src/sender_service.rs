@@ -16,6 +16,10 @@
 //!   user-interactive (Swift: the main actor and the user-interactive
 //!   `UDPSender` queue).
 //!
+//! Media control (Now Playing out, `media` in): an optional
+//! [`MediaSystem`] passed to [`SenderService::start_with_media`], driven on
+//! the control thread through [`MediaLink`].
+//!
 //! The receiver's address: see [`ReceiverPath`] (the local path first,
 //! chosen once per target and kept until the liveness check says
 //! Reconnect, like Swift's `UDPSender`; the phone's tailnet address after
@@ -45,6 +49,7 @@ use serde::Serialize;
 
 use crate::control_server::{ControlServer, ServerEvent};
 use crate::jsonl::RollingJsonlWriter;
+use crate::now_playing::{phone_budget, MediaLink, MediaSystem, PhoneBudget};
 use crate::receiver_path::{PathInputs, ReceiverPath};
 use crate::sender_control::{SenderCommand, SenderController, SenderIdentity, StreamReport};
 use crate::sender_core::{SenderCore, SenderSettings, SenderSource};
@@ -279,6 +284,18 @@ impl SenderService {
         browse: Receiver<BrowseEvent>,
         clock: Arc<dyn Clock>,
     ) -> io::Result<Self> {
+        Self::start_with_media(config, source, browse, clock, None)
+    }
+
+    /// [`Self::start`] plus media control through `media` (`None`: none;
+    /// the phone then falls back to muting for play / pause).
+    pub fn start_with_media(
+        config: SenderServiceConfig,
+        source: Box<dyn SenderSource>,
+        browse: Receiver<BrowseEvent>,
+        clock: Arc<dyn Clock>,
+        media: Option<Box<dyn MediaSystem>>,
+    ) -> io::Result<Self> {
         let (server, events) = ControlServer::start(config.control_port)?;
         let control_port = server.port();
         let udp = Arc::new(UdpSender::start(Arc::clone(&clock))?);
@@ -327,6 +344,7 @@ impl SenderService {
                 usage: DataUsageMeter::default(),
                 last_stream: None,
                 tailscale,
+                media: media.map(MediaLink::start),
             };
             let spawned = std::thread::Builder::new()
                 .name("sender-control".into())
@@ -474,6 +492,7 @@ struct ControlRunner {
     /// The stream target the pipeline last saw.
     last_stream: Option<ReceiverTarget>,
     tailscale: Option<TailscaleMonitor>,
+    media: Option<MediaLink>,
 }
 
 impl ControlRunner {
@@ -522,10 +541,29 @@ impl ControlRunner {
                         self.controller.session_opened(id, peer);
                         Vec::new()
                     }
-                    ServerEvent::Message(id, message) => self.controller.handle(id, message, now),
+                    ServerEvent::Message(id, message) => {
+                        let media = self
+                            .media
+                            .as_ref()
+                            .filter(|_| matches!(message, ControlMessage::Hello(_) | ControlMessage::Media(_)))
+                            .map(|_| message.clone());
+                        let mut commands = self.controller.handle(id, message, now);
+                        if let (Some(link), Some(message)) = (self.media.as_mut(), media) {
+                            commands.extend(link.message(id, &message, self.controller.has_hello(id)));
+                        }
+                        commands
+                    }
                     ServerEvent::Rejected(..) => Vec::new(),
                     ServerEvent::Closed(id) => self.controller.session_closed(id, now),
                 };
+                self.execute(commands);
+            }
+            if let Some(link) = self.media.as_mut() {
+                // Each phone's artwork budget comes from its hello (protocol
+                // version, expensive path).
+                let phones: Vec<PhoneBudget> =
+                    self.controller.hellos().into_iter().map(|(id, hello)| phone_budget(id, hello)).collect();
+                let commands = link.poll(now, unix_timestamp(), &phones);
                 self.execute(commands);
             }
             self.apply_state(now);
@@ -554,6 +592,8 @@ impl ControlRunner {
         }
         self.pipeline.stop.store(true, Ordering::SeqCst);
         self.udp.set_target(None);
+        // Stops the media system (its adapter child) before the thread ends.
+        self.media = None;
     }
 
     fn execute(&mut self, commands: Vec<SenderCommand>) {

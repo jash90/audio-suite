@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use audio_io::{AudioSource, Clock, CpalSource, StreamCounters, SystemClock};
 use bridge_core::spsc_ring;
+use bridge_engine::now_playing::platform_media_system;
 use bridge_engine::sender_control::SenderIdentity;
 use bridge_engine::sender_core::{RingSource, SenderSource, ToneSource};
 use bridge_engine::sender_service::{SenderService, SenderServiceConfig, SenderStatus};
@@ -36,6 +37,8 @@ pub struct SendOptions {
     pub receiver: Option<String>,
     pub log_dir: Option<PathBuf>,
     pub volume: f32,
+    /// Now Playing and the phone's play / pause / next / previous.
+    pub media_control: bool,
 }
 
 impl Default for SendOptions {
@@ -48,6 +51,7 @@ impl Default for SendOptions {
             receiver: None,
             log_dir: None,
             volume: 1.0,
+            media_control: true,
         }
     }
 }
@@ -153,7 +157,32 @@ pub fn run(options: SendOptions) -> Result<(), String> {
     config.tailscale_probe = Some(Arc::new(CliTailscaleProbe::new()));
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     let source = std::mem::replace(&mut capture.source, Box::new(ToneSource::new()));
-    let service = SenderService::start(config, source, browse_rx, clock).map_err(|e| format!("sender: {e}"))?;
+    let media = if options.media_control {
+        match platform_media_system() {
+            Ok(media) => {
+                #[cfg(target_os = "macos")]
+                if bridge_engine::now_playing_macos::AdapterPaths::find().is_none() {
+                    println!(
+                        "media control: commands only; Now Playing needs mediaremote-adapter (set {})",
+                        bridge_engine::now_playing_macos::ADAPTER_ENV
+                    );
+                }
+                Some(media)
+            }
+            Err(reason) => {
+                // Elsewhere media control does not exist yet: nothing to say.
+                #[cfg(target_os = "macos")]
+                println!("{reason}");
+                #[cfg(not(target_os = "macos"))]
+                let _ = reason;
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let service =
+        SenderService::start_with_media(config, source, browse_rx, clock, media).map_err(|e| format!("sender: {e}"))?;
 
     let advertisement = discovery
         .advertise(Advertisement {
