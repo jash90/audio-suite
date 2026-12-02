@@ -143,6 +143,11 @@ pub struct SenderStatus {
     /// The stream goes to a chosen address ([`SenderService::choose_host`]),
     /// not a Bonjour receiver.
     pub host_target: bool,
+    /// The receiver picked by service name, including a phone's `connect`
+    /// ([`SenderController::selected_receiver`]); a tray saves it so a
+    /// restart streams to the same receiver. `None`: automatic, a chosen
+    /// host, or no status yet.
+    pub selected_receiver: Option<String>,
     /// Media control (`None`: started without a media system).
     pub media: Option<MediaStatus>,
 }
@@ -862,6 +867,7 @@ impl ControlRunner {
             megabytes_per_hour: self.usage.megabytes_per_hour(),
             tailscale: self.controller.internet().tailscale_state().clone(),
             host_target: matches!(self.controller.stream_target(), Some(ReceiverTarget::Host(_))),
+            selected_receiver: self.controller.selected_receiver().map(str::to_owned),
             media: self.media.as_ref().map(|link| MediaStatus {
                 can_control: link.can_control(),
                 problem: link.relay().problem().map(str::to_owned),

@@ -96,6 +96,7 @@ impl Engine for FakeEngine {
 struct MemoryStore {
     saved: Arc<Mutex<Option<Settings>>>,
     initial: Settings,
+    saves: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl SettingsStore for MemoryStore {
@@ -103,6 +104,7 @@ impl SettingsStore for MemoryStore {
         self.saved.lock().unwrap().clone().unwrap_or_else(|| self.initial.clone())
     }
     fn save(&self, settings: &Settings) -> io::Result<()> {
+        self.saves.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         *self.saved.lock().unwrap() = Some(settings.clone());
         Ok(())
     }
@@ -618,6 +620,141 @@ fn a_manual_pick_before_the_start_is_kept_until_the_engine_leaves_it() {
     streaming(&mut core, SenderStatus { host_target: true, ..Default::default() });
     assert!(core.state().internet.manual_in_use);
     assert!(saved(&store).use_manual_address);
+}
+
+/// A running sender, started with `receiver` as the pick, whose status at
+/// engine time `at` says a phone's Connect picked "Phone ABCD" (its
+/// receiver streamed to, or `visible: false` not seen yet).
+fn phone_connect(core: &mut Core, at: f64, visible: bool) {
+    let snapshot = core.engine.sender.as_mut().expect("sending");
+    snapshot.status = SenderStatus {
+        selected_receiver: Some("Phone ABCD".into()),
+        streaming_to: visible.then(|| "Phone ABCD".into()),
+        ..Default::default()
+    };
+    snapshot.at = at;
+}
+
+fn last_start(core: &Core) -> String {
+    core.engine().calls.iter().rev().find(|c| c.starts_with("start_sender")).expect("a start").clone()
+}
+
+fn saves(store: &MemoryStore) -> usize {
+    store.saves.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[test]
+fn a_phone_connect_becomes_the_saved_receiver_pick() {
+    let (mut core, store, _) = core();
+    core.select_receiver(Some("Desk Speaker".into())).unwrap();
+    core.start_sending(None).unwrap();
+    assert!(last_start(&core).contains("receiver: Some(\"Desk Speaker\")"));
+    phone_connect(&mut core, 10.0, true);
+    let state = core.state();
+    assert_eq!(state.sender.selected_receiver.as_deref(), Some("Phone ABCD"));
+    assert_eq!(state.settings.receiver.as_deref(), Some("Phone ABCD"));
+    assert_eq!(saved(&store).receiver.as_deref(), Some("Phone ABCD"));
+    // Polls that change nothing do not write.
+    let writes = saves(&store);
+    core.state();
+    core.state();
+    assert_eq!(saves(&store), writes);
+    // A restart (media toggle) streams to the phone, not the old pick.
+    core.set_media_control(false).unwrap();
+    assert!(last_start(&core).contains("receiver: Some(\"Phone ABCD\")"), "{}", last_start(&core));
+    // So does the next launch.
+    let mut relaunched = AppCore::new(FakeEngine::default(), store.clone(), FakeLogin::default());
+    relaunched.start_sending(None).unwrap();
+    assert!(last_start(&relaunched).contains("receiver: Some(\"Phone ABCD\")"));
+}
+
+#[test]
+fn a_restart_stop_or_quit_right_after_a_phone_connect_keeps_its_receiver() {
+    for end in ["device", "stop", "quit"] {
+        let (mut core, store, _) = core();
+        core.select_receiver(Some("Desk Speaker".into())).unwrap();
+        core.start_sending(None).unwrap();
+        // No poll between the phone's Connect and the command.
+        phone_connect(&mut core, 10.0, true);
+        match end {
+            "device" => {
+                core.set_capture_device(Some("Built-in Microphone".into())).unwrap();
+                assert!(last_start(&core).contains("receiver: Some(\"Phone ABCD\")"), "{}", last_start(&core));
+            }
+            "stop" => {
+                core.stop_sending().unwrap();
+            }
+            _ => core.shutdown(),
+        }
+        assert_eq!(saved(&store).receiver.as_deref(), Some("Phone ABCD"), "{end}");
+    }
+}
+
+#[test]
+fn a_phone_connect_before_its_receiver_is_seen_ends_the_manual_address() {
+    let (mut core, store, _) = core();
+    core.select_receiver(Some("Desk Speaker".into())).unwrap();
+    manual_while_streaming(&mut core);
+    // Nothing streams yet (the phone's receiver is not visible), but the
+    // engine dropped the host for the phone's receiver.
+    phone_connect(&mut core, 20.0, false);
+    let state = core.state();
+    assert!(!state.internet.use_manual_address);
+    assert_eq!(state.sender.selected_receiver.as_deref(), Some("Phone ABCD"));
+    let settings = saved(&store);
+    assert!(!settings.use_manual_address);
+    assert_eq!(settings.receiver.as_deref(), Some("Phone ABCD"));
+    assert_eq!(settings.manual_address.as_deref(), Some(MANUAL), "the address stays saved");
+    core.set_capture_device(Some("Built-in Microphone".into())).unwrap();
+    let start = last_start(&core);
+    assert!(start.contains("host: None") && start.contains("receiver: Some(\"Phone ABCD\")"), "{start}");
+}
+
+#[test]
+fn a_status_from_before_the_users_own_receiver_pick_keeps_it() {
+    let (mut core, store, _) = core();
+    core.start_sending(None).unwrap();
+    phone_connect(&mut core, 10.0, true);
+    core.state();
+    // The user picks another receiver; the status names the phone's for
+    // up to a second more.
+    core.select_receiver(Some("Desk Speaker".into())).unwrap();
+    set_at(&mut core, 11.5);
+    assert_eq!(core.state().sender.selected_receiver.as_deref(), Some("Desk Speaker"));
+    assert_eq!(saved(&store).receiver.as_deref(), Some("Desk Speaker"));
+    // Automatic as well.
+    core.select_receiver(None).unwrap();
+    set_at(&mut core, 13.0);
+    assert_eq!(core.state().sender.selected_receiver, None);
+    // Then the engine reports automatic: nothing to follow.
+    core.engine.sender.as_mut().unwrap().status.selected_receiver = None;
+    set_at(&mut core, 20.0);
+    assert_eq!(core.state().sender.selected_receiver, None);
+    assert_eq!(saved(&store).receiver, None);
+    // A later phone Connect is followed again.
+    phone_connect(&mut core, 30.0, true);
+    assert_eq!(core.state().sender.selected_receiver.as_deref(), Some("Phone ABCD"));
+}
+
+#[test]
+fn no_pick_in_the_engine_keeps_the_saved_one() {
+    let (mut core, store, _) = core();
+    core.select_receiver(Some("Desk Speaker".into())).unwrap();
+    core.start_sending(None).unwrap();
+    // No status yet, then streaming to the address (the engine's pick is
+    // cleared by the chosen host): the receiver pick stays for later.
+    assert_eq!(core.state().sender.selected_receiver.as_deref(), Some("Desk Speaker"));
+    set_at(&mut core, 10.0);
+    core.use_manual_address(MANUAL).unwrap();
+    streaming(&mut core, SenderStatus { host_target: true, ..Default::default() });
+    set_at(&mut core, 20.0);
+    assert_eq!(core.state().sender.selected_receiver.as_deref(), Some("Desk Speaker"));
+    assert_eq!(saved(&store).receiver.as_deref(), Some("Desk Speaker"));
+    core.use_receivers().unwrap();
+    assert_eq!(
+        core.engine().calls.last().map(String::as_str),
+        Some("sender_command SelectReceiver(Some(\"Desk Speaker\"))")
+    );
 }
 
 #[test]

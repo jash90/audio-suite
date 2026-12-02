@@ -231,9 +231,15 @@ fn the_service_streams_to_a_receiver_that_connects_and_follows_its_commands() {
     assert_eq!(status.source_tag, bridge_core::source_tag("LOOPBACK-SERVICE"));
     assert!(!status.streaming_to_you);
     assert_eq!(status.quality, StreamQuality::Opus128);
+    wait_for("a status of the service", || !service.status().name.is_empty());
+    assert_eq!(service.status().selected_receiver, None, "two receivers, none picked");
 
     client.connect().unwrap();
     wait_for_status(&events, "streaming to us", |s| s.streaming_to_you);
+    // The phone's pick is in the status a tray saves.
+    wait_for("the phone's receiver as the pick", || {
+        service.status().selected_receiver.as_deref() == Some(receiver_name)
+    });
     wait_for("audio at the receiver", || buffer.stats().received > 200);
     wait_for("audio playing", || service.status().audio_playing);
 
@@ -259,6 +265,7 @@ fn the_service_streams_to_a_receiver_that_connects_and_follows_its_commands() {
     wait_for("the service to stop", || service.status().streaming_to.is_none());
     // The socket stops too (it kept the old address before).
     wait_for("no endpoint once stopped", || service.status().endpoint.is_none());
+    assert_eq!(service.status().selected_receiver.as_deref(), Some(receiver_name), "paused, still the pick");
 
     client.stop();
     service.stop();

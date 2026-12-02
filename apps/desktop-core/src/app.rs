@@ -18,9 +18,10 @@ use crate::model::{
 use crate::model::CaptureDevice;
 use crate::settings::{parse_manual_address, Settings, SettingsStore};
 
-/// How long a running sender's status may still show the target it had
-/// before the app sent a manual address: the status is refreshed once a
-/// second (engine seconds, as [`SenderSnapshot::at`]).
+/// How long a running sender's status may still show the target and pick
+/// it had before the app sent its own (a manual address or a receiver):
+/// the status is refreshed once a second (engine seconds, as
+/// [`SenderSnapshot::at`]).
 const STATUS_LAG: f64 = 2.0;
 
 /// "Launch at login" (the Tauri autostart plugin in the app).
@@ -42,10 +43,10 @@ pub struct AppCore<E, S, L> {
     /// [`Engine::media_note`], asked again when the window opens
     /// ([`AppCore::refresh_devices`]), not on every poll.
     media_note: Option<Option<String>>,
-    /// When the manual address was last sent to the running sender
-    /// ([`SenderSnapshot::at`]); until [`STATUS_LAG`] later its status may
-    /// still show the previous target.
-    manual_sent_at: Option<f64>,
+    /// When a manual address or a receiver pick was last sent to the
+    /// running sender ([`SenderSnapshot::at`]); until [`STATUS_LAG`] later
+    /// its status may still show the previous target and pick.
+    pick_sent_at: Option<f64>,
     /// The Now Playing artwork last shown: its key and the JPEG.
     artwork: Option<(String, Vec<u8>)>,
 }
@@ -76,7 +77,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             last_datagrams: None,
             packets_per_second: 0.0,
             media_note: None,
-            manual_sent_at: None,
+            pick_sent_at: None,
             artwork: None,
         }
     }
@@ -153,25 +154,43 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         Ok(self.state())
     }
 
-    /// The manual address is only "chosen" while the engine streams to it.
-    /// A phone's Connect (or anything else that picks a receiver in the
-    /// engine) drops the engine's host; the setting follows, so the window
-    /// stops saying the address is used and a restart does not pull the
-    /// stream back to it. A status older than the last manual pick
-    /// ([`STATUS_LAG`]) and a sender that streams nowhere change nothing.
+    /// The settings follow what the running sender does, so the window, a
+    /// restart and the next launch agree with it (the Swift sender saves a
+    /// phone's Connect as its pick the same way):
+    /// - a receiver picked in the engine (a phone's Connect) becomes the
+    ///   saved "Stream to" pick, and ends the manual address, which the
+    ///   engine dropped for it;
+    /// - the manual address is only "chosen" while the engine streams to
+    ///   it: a sender that streams to anything else turns it off.
+    ///
+    /// The engine reporting no pick (automatic, a chosen host, or no status
+    /// yet) and a sender that streams nowhere keep the settings: the engine
+    /// goes automatic only when this app asks. A status from before the
+    /// app's own last pick ([`STATUS_LAG`]) changes nothing.
     fn follow_sender_target(&mut self, snapshot: Option<&SenderSnapshot>) {
         let Some(snapshot) = snapshot else { return };
+        if self.pick_sent_at.is_some_and(|sent| snapshot.at < sent + STATUS_LAG) {
+            return;
+        }
         let status = &snapshot.status;
-        if !self.settings.use_manual_address || status.host_target || status.streaming_to.is_none() {
-            return;
+        let mut changed = false;
+        if let Some(picked) = &status.selected_receiver {
+            if self.settings.receiver.as_ref() != Some(picked) {
+                self.settings.receiver = Some(picked.clone());
+                changed = true;
+            }
         }
-        if self.manual_sent_at.is_some_and(|sent| snapshot.at < sent + STATUS_LAG) {
-            return;
+        let host_dropped = status.selected_receiver.is_some()
+            || (!status.host_target && status.streaming_to.is_some());
+        if self.settings.use_manual_address && host_dropped {
+            self.settings.use_manual_address = false;
+            changed = true;
         }
-        self.settings.use_manual_address = false;
-        self.manual_sent_at = None;
-        // A failed write keeps the change in memory; the next save stores it.
-        let _ = self.save();
+        if changed {
+            self.pick_sent_at = None;
+            // A failed write keeps the change in memory; the next save stores it.
+            let _ = self.save();
+        }
     }
 
     /// [`Self::follow_sender_target`] on a fresh snapshot (before a stop or
@@ -364,8 +383,9 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         }
         self.settings.sender_device = device;
         // A restart keeps the session's mute (volume and quality are in the
-        // settings) and the engine's target (a phone may have left the
-        // manual address since the last poll).
+        // settings) and the engine's target (a phone's Connect since the
+        // last poll may have picked its receiver and left the manual
+        // address).
         let snapshot = self.engine.sender_snapshot();
         self.follow_sender_target(snapshot.as_ref());
         self.save()?;
@@ -374,7 +394,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             self.engine.stop_sender();
         }
         self.last_datagrams = None;
-        self.manual_sent_at = None;
+        self.pick_sent_at = None;
         self.engine.start_sender(self.sender_request())?;
         if muted {
             self.engine.sender_command(LocalCommand::SetMuted(true));
@@ -437,8 +457,9 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         // drops a chosen host the same way).
         self.settings.use_manual_address = false;
         self.save()?;
-        if self.sending() {
+        if let Some(snapshot) = self.engine.sender_snapshot() {
             self.engine.sender_command(LocalCommand::SelectReceiver(receiver));
+            self.pick_sent_at = Some(snapshot.at);
         }
         Ok(self.state())
     }
@@ -452,7 +473,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         self.save()?;
         if let Some(snapshot) = self.engine.sender_snapshot() {
             self.engine.sender_choose_host(Some(address));
-            self.manual_sent_at = Some(snapshot.at);
+            self.pick_sent_at = Some(snapshot.at);
         }
         Ok(self.state())
     }
@@ -462,11 +483,12 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         let was_manual = self.settings.use_manual_address;
         self.settings.use_manual_address = false;
         self.save()?;
-        if was_manual && self.sending() {
+        if let Some(snapshot) = self.engine.sender_snapshot().filter(|_| was_manual) {
             self.engine.sender_choose_host(None);
             if let Some(receiver) = self.settings.receiver.clone() {
                 self.engine.sender_command(LocalCommand::SelectReceiver(Some(receiver)));
             }
+            self.pick_sent_at = Some(snapshot.at);
         }
         Ok(self.state())
     }
