@@ -240,22 +240,40 @@ final class SourcesModel: ObservableObject {
     /// connection goes away (`controllableMacPlayback` may have changed).
     var onMacPlaybackReport: (() -> Void)?
 
-    /// The active Mac's play state while it takes playback commands (nil:
-    /// none, it does not, or nothing reported yet).
-    var controllableMacPlayback: AudioFocusPolicy.MacPlayback? {
-        guard let active = arbiter.active, mediaRouter.canControl(active),
-            let info = mediaRouter.nowPlaying[active.id]
+    /// The play state of a Mac that takes playback commands, for local
+    /// playback's pause on yield and play on resume: the Mac `id` (the one
+    /// paused on yield) while it is the active source or none is active —
+    /// it may be re-adopted after a reconnect — otherwise the active Mac.
+    /// Nil when there is none, it does not take commands, or its last
+    /// message is older than `staleAfter`: after the app was suspended the
+    /// connection may be dead and the report stale, so the play waits for a
+    /// fresh one instead of being sent into a dead connection.
+    func controllableMacPlayback(preferring id: String?) -> AudioFocusPolicy.MacPlayback? {
+        guard let source = controllableMac(preferring: id), let info = mediaRouter.nowPlaying[source.id]
         else { return nil }
-        return AudioFocusPolicy.MacPlayback(id: active.id, isPlaying: info.isPlaying)
+        return AudioFocusPolicy.MacPlayback(id: source.id, isPlaying: info.isPlaying)
     }
 
     /// A command local playback sends on its own (the pause on yield, the
-    /// play on resume): only to that Mac while it is the active one and
-    /// takes playback commands — never the mute fallback, and not through
+    /// play on resume): only to that Mac while `controllableMacPlayback`
+    /// would report it — never the mute fallback, and not through
     /// `media(_:)`, which would treat it as the user's.
     func sendMacCommand(_ command: MediaCommand, to id: String) {
-        guard let active = arbiter.active, active.id == id, mediaRouter.canControl(active) else { return }
+        guard controllableMac(preferring: id)?.id == id else { return }
         clients[id]?.send(.media(command))
+    }
+
+    private func controllableMac(preferring id: String?) -> SourceArbiter.Source? {
+        let source: SourceArbiter.Source?
+        if let id, arbiter.activeID == nil || arbiter.activeID == id {
+            source = arbiter.sources[id] ?? arbiter.active
+        } else {
+            source = arbiter.active
+        }
+        guard let source, mediaRouter.canControl(source),
+            let last = lastMessageAt[source.id], elapsed() - last <= Self.staleAfter
+        else { return nil }
+        return source
     }
 
     /// A playback command (in-app buttons, lock screen, Control Center,

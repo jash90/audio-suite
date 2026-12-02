@@ -118,9 +118,11 @@ final class PlaybackController {
     /// the message to show (nil clears it — a resume started or another
     /// one is under way).
     var onResumeError: ((String?) -> Void)?
-    /// The active Mac's play state while it takes playback commands (nil
-    /// otherwise), for pausing it on yield and playing it on resume.
-    var macPlayback: (() -> AudioFocusPolicy.MacPlayback?)?
+    /// The play state of a Mac that takes playback commands (nil: none),
+    /// for pausing it on yield and playing it on resume: the Mac with the
+    /// given id (the one paused on yield) when it may still be played,
+    /// otherwise the active Mac.
+    var macPlayback: ((String?) -> AudioFocusPolicy.MacPlayback?)?
     /// Sends a playback command to the Mac with that source id (the pause on
     /// yield, the play on resume).
     var onMacCommand: ((MediaCommand, String) -> Void)?
@@ -348,7 +350,7 @@ final class PlaybackController {
         case .interruptionBegan(let reason):
             interruptions += 1
             userResumePending = false
-            let mac = macPlayback?()
+            let mac = macPlayback?(focus.pausedMacID)
             if let command = focus.interruptionBegan(mac: mac), let mac {
                 logger.notice("yielded while the Mac plays: \(command.rawValue, privacy: .public) the Mac")
                 onMacCommand?(command, mac.id)
@@ -540,7 +542,7 @@ final class PlaybackController {
     /// waiting for a reconnect is sent or given up on time.
     private func observeMac() {
         guard focus.pausedMacID != nil else { return }
-        let mac = macPlayback?()
+        let mac = macPlayback?(focus.pausedMacID)
         guard let command = focus.macPlaybackObserved(mac, now: elapsedSeconds()), let mac else { return }
         logger.notice("resumed: \(command.rawValue, privacy: .public) the Mac paused on yield")
         onMacCommand?(command, mac.id)
