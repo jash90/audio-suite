@@ -2,7 +2,7 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use bridge_engine::sender_internet::TailscaleState;
-use bridge_engine::sender_service::{MediaStatus, SenderStatus};
+use bridge_engine::sender_service::{MediaStatus, SenderSelection, SenderStatus};
 use bridge_proto::media::NowPlayingInfo;
 use bridge_proto::quality::StreamPath;
 use bridge_proto::selection::LivenessState;
@@ -11,11 +11,90 @@ use super::*;
 use crate::engine::{ReceiverSnapshot, SenderSnapshot};
 use crate::model::{CaptureDevice, DeviceKind, MacEntry};
 
+/// A change of the receiver choice, as the engine's control loop takes it.
+#[derive(Clone, Debug)]
+enum SelectionChange {
+    /// A pick from this app (`SelectReceiver`), with its ticket.
+    Pick(Option<String>, u64),
+    /// A host from this app (`choose_host`), with its ticket.
+    Host(Option<std::net::SocketAddr>, u64),
+    /// A phone's Connect, with the receiver its hello named.
+    PhoneConnect(String),
+}
+
+/// The engine's receiver choice the way `SenderService` handles it: this
+/// app's picks and the phones' Connects queue up until the control loop
+/// runs ([`FakeEngine::engine_runs`]), which applies them in order and
+/// publishes the result; a stop applies what is queued first. The
+/// once-a-second status ([`SenderSnapshot::status`]) is separate and set
+/// by each test, so it can lag behind.
+#[derive(Debug, Default)]
+struct FakeSelection {
+    receiver: Option<String>,
+    host: Option<String>,
+    generation: u64,
+    picks_sent: u64,
+    applied: u64,
+    queue: Vec<SelectionChange>,
+}
+
+impl FakeSelection {
+    fn started(request: &SenderRequest) -> Self {
+        // A host given at start clears the stored pick (`choose_host`).
+        let host = request.host.map(|a| a.ip().to_string());
+        let receiver = if host.is_some() { None } else { request.receiver.clone() };
+        Self { receiver, host, ..Self::default() }
+    }
+
+    fn send(&mut self, choice: impl FnOnce(u64) -> SelectionChange) {
+        self.picks_sent += 1;
+        self.queue.push(choice(self.picks_sent));
+    }
+
+    /// The control loop: applies the queue, as `SenderController` does
+    /// (an empty name is automatic, a host clears the pick, a pick or a
+    /// Connect clears the host).
+    fn run(&mut self) {
+        for choice in std::mem::take(&mut self.queue) {
+            let (receiver, host) = match choice {
+                SelectionChange::Pick(name, ticket) => {
+                    self.applied = ticket;
+                    (name, None)
+                }
+                SelectionChange::Host(Some(address), ticket) => {
+                    self.applied = ticket;
+                    (None, Some(address.ip().to_string()))
+                }
+                SelectionChange::Host(None, ticket) => {
+                    self.applied = ticket;
+                    (self.receiver.clone(), None)
+                }
+                SelectionChange::PhoneConnect(name) => (Some(name), None),
+            };
+            let receiver = receiver.filter(|n| !n.is_empty());
+            if (&receiver, &host) != (&self.receiver, &self.host) {
+                (self.receiver, self.host) = (receiver, host);
+                self.generation += 1;
+            }
+        }
+    }
+
+    fn published(&self) -> SenderSelection {
+        SenderSelection {
+            receiver: self.receiver.clone(),
+            host: self.host.clone(),
+            generation: self.generation,
+            pending: self.applied < self.picks_sent,
+        }
+    }
+}
+
 /// Records every call; holds the sender / receiver "running" state.
 #[derive(Default)]
 struct FakeEngine {
     calls: Vec<String>,
     sender: Option<SenderSnapshot>,
+    selection: FakeSelection,
     receiver: Option<ReceiverSnapshot>,
     fail_start: Option<String>,
     device_scans: std::cell::Cell<usize>,
@@ -49,23 +128,32 @@ impl Engine for FakeEngine {
         let status = SenderStatus { name: "Desk".into(), quality: request.quality, volume: request.volume, ..Default::default() };
         self.sender = Some(SenderSnapshot {
             status,
-            device_label: request.device.unwrap_or_else(|| "Default".into()),
+            device_label: request.device.clone().unwrap_or_else(|| "Default".into()),
             ..Default::default()
         });
+        self.selection = FakeSelection::started(&request);
         Ok(())
     }
-    fn stop_sender(&mut self) {
+    fn stop_sender(&mut self) -> Option<SenderSelection> {
         self.calls.push("stop_sender".into());
-        self.sender = None;
+        // What arrived before the stop still counts.
+        self.selection.run();
+        self.sender.take().map(|_| self.selection.published())
     }
     fn sender_command(&mut self, command: LocalCommand) {
         self.calls.push(format!("sender_command {command:?}"));
+        if let LocalCommand::SelectReceiver(name) = command {
+            self.selection.send(|ticket| SelectionChange::Pick(name, ticket));
+        }
     }
     fn sender_choose_host(&mut self, address: Option<std::net::SocketAddr>) {
         self.calls.push(format!("sender_choose_host {address:?}"));
+        self.selection.send(|ticket| SelectionChange::Host(address, ticket));
     }
     fn sender_snapshot(&mut self) -> Option<SenderSnapshot> {
-        self.sender.clone()
+        let mut snapshot = self.sender.clone()?;
+        snapshot.selection = self.selection.published();
+        Some(snapshot)
     }
     fn start_receiver(&mut self, request: ReceiverRequest) -> Result<(), String> {
         self.calls.push(format!("start_receiver {request:?}"));
@@ -97,6 +185,8 @@ struct MemoryStore {
     saved: Arc<Mutex<Option<Settings>>>,
     initial: Settings,
     saves: Arc<std::sync::atomic::AtomicUsize>,
+    /// Every write fails while set (a full disk, a read-only file).
+    failing: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SettingsStore for MemoryStore {
@@ -104,6 +194,9 @@ impl SettingsStore for MemoryStore {
         self.saved.lock().unwrap().clone().unwrap_or_else(|| self.initial.clone())
     }
     fn save(&self, settings: &Settings) -> io::Result<()> {
+        if self.failing.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(io::Error::other("disk full"));
+        }
         self.saves.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         *self.saved.lock().unwrap() = Some(settings.clone());
         Ok(())
@@ -530,12 +623,24 @@ fn manual_address_and_receiver_picks_reach_a_running_sender() {
     assert_eq!(settings.manual_address.as_deref(), Some(MANUAL), "the address stays saved");
 }
 
+/// The engine's control loop runs: the picks and Connects queued so far
+/// are applied and published.
+fn engine_runs(core: &mut Core) {
+    core.engine.selection.run();
+}
+
+/// A phone's Connect reaches the engine (applied at its next run, or by
+/// the stop).
+fn phone_connects(core: &mut Core, receiver: &str) {
+    core.engine.selection.queue.push(SelectionChange::PhoneConnect(receiver.into()));
+}
+
 /// The manual address sent to a sender that streams to a receiver, at
-/// engine time 10 s.
+/// engine time 10 s (not applied yet).
 fn manual_while_streaming(core: &mut Core) {
     core.start_sending(None).unwrap();
     streaming(core, SenderStatus::default());
-    core.engine.sender.as_mut().unwrap().at = 10.0;
+    set_at(core, 10.0);
     core.use_manual_address(MANUAL).unwrap();
 }
 
@@ -543,16 +648,26 @@ fn set_at(core: &mut Core, at: f64) {
     core.engine.sender.as_mut().unwrap().at = at;
 }
 
+fn last_start(core: &Core) -> String {
+    core.engine().calls.iter().rev().find(|c| c.starts_with("start_sender")).expect("a start").clone()
+}
+
+fn saves(store: &MemoryStore) -> usize {
+    store.saves.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[test]
-fn a_status_from_before_the_manual_pick_keeps_it() {
+fn a_selection_from_before_the_manual_pick_keeps_it() {
     let (mut core, store, _) = core();
     manual_while_streaming(&mut core);
-    // The status still names the previous receiver for up to a second.
+    // The engine has not taken the address yet: its selection and status
+    // still name the previous target.
     set_at(&mut core, 11.5);
     let state = core.state();
     assert!(state.internet.use_manual_address && !state.internet.manual_in_use);
     assert!(saved(&store).use_manual_address);
-    // Then the engine streams to the address.
+    // Then it streams to the address.
+    engine_runs(&mut core);
     streaming(&mut core, SenderStatus { host_target: true, ..Default::default() });
     set_at(&mut core, 13.0);
     let state = core.state();
@@ -563,50 +678,58 @@ fn a_status_from_before_the_manual_pick_keeps_it() {
 fn a_phone_connect_ends_the_manual_address() {
     let (mut core, store, _) = core();
     manual_while_streaming(&mut core);
+    engine_runs(&mut core);
     streaming(&mut core, SenderStatus { host_target: true, ..Default::default() });
-    set_at(&mut core, 12.0);
     assert!(core.state().internet.manual_in_use);
     // A paused sender (released by a phone) streams nowhere: still chosen.
     core.engine.sender.as_mut().unwrap().status = SenderStatus { released: true, ..Default::default() };
     assert!(core.state().internet.use_manual_address);
-    // A phone's Connect: the engine dropped the host and streams to the phone.
-    streaming(&mut core, SenderStatus::default());
+    // A phone's Connect: the engine dropped the host for the phone's
+    // receiver (the status still says the host).
+    phone_connects(&mut core, "Phone ABCD");
+    engine_runs(&mut core);
     let state = core.state();
-    assert!(!state.internet.use_manual_address && !state.internet.manual_in_use);
+    assert!(!state.internet.use_manual_address);
     let settings = saved(&store);
     assert!(!settings.use_manual_address);
+    assert_eq!(settings.receiver.as_deref(), Some("Phone ABCD"));
     assert_eq!(settings.manual_address.as_deref(), Some(MANUAL), "the address stays saved");
     // A restart follows the engine, not the old pick.
     core.set_media_control(false).unwrap();
-    let start = core.engine().calls.iter().rev().find(|c| c.starts_with("start_sender")).unwrap();
-    assert!(start.contains("host: None"), "{start}");
+    let start = last_start(&core);
+    assert!(start.contains("host: None") && start.contains("receiver: Some(\"Phone ABCD\")"), "{start}");
 }
 
+/// Finding: a phone's Connect less than a second before a restart, Stop
+/// or Quit was lost (the status had not caught up), and the next start
+/// went back to the old target. The engine's final selection has it.
 #[test]
-fn a_restart_right_after_a_phone_connect_follows_the_engine() {
-    let (mut core, _, _) = core();
-    manual_while_streaming(&mut core);
-    // No poll between the phone's Connect and the device change.
-    streaming(&mut core, SenderStatus::default());
-    set_at(&mut core, 20.0);
-    core.set_capture_device(Some("Built-in Microphone".into())).unwrap();
-    let start = core.engine().calls.iter().rev().find(|c| c.starts_with("start_sender")).unwrap();
-    assert!(start.contains("host: None"), "{start}");
-}
-
-#[test]
-fn a_stop_or_quit_right_after_a_phone_connect_saves_what_the_engine_did() {
-    for quit in [false, true] {
-        let (mut core, store, _) = core();
-        manual_while_streaming(&mut core);
-        streaming(&mut core, SenderStatus::default());
-        set_at(&mut core, 20.0);
-        if quit {
-            core.shutdown();
-        } else {
-            core.stop_sending().unwrap();
+fn a_restart_stop_or_quit_right_after_a_phone_connect_follows_the_engine() {
+    for end in ["device", "media", "stop", "quit"] {
+        for manual in [false, true] {
+            let (mut core, store, _) = core();
+            core.select_receiver(Some("Desk Speaker".into())).unwrap();
+            if manual {
+                core.use_manual_address(MANUAL).unwrap();
+            }
+            core.start_sending(None).unwrap();
+            core.state();
+            // Not even processed by the engine yet, and no poll since.
+            phone_connects(&mut core, "Phone ABCD");
+            match end {
+                "device" => core.set_capture_device(Some("Built-in Microphone".into())).map(drop).unwrap(),
+                "media" => core.set_media_control(false).map(drop).unwrap(),
+                "stop" => core.stop_sending().map(drop).unwrap(),
+                _ => core.shutdown(),
+            }
+            let settings = saved(&store);
+            assert_eq!(settings.receiver.as_deref(), Some("Phone ABCD"), "{end}, manual: {manual}");
+            assert!(!settings.use_manual_address, "{end}, manual: {manual}");
+            if matches!(end, "device" | "media") {
+                let start = last_start(&core);
+                assert!(start.contains("host: None") && start.contains("receiver: Some(\"Phone ABCD\")"), "{start}");
+            }
         }
-        assert!(!saved(&store).use_manual_address, "quit: {quit}");
     }
 }
 
@@ -622,34 +745,14 @@ fn a_manual_pick_before_the_start_is_kept_until_the_engine_leaves_it() {
     assert!(saved(&store).use_manual_address);
 }
 
-/// A running sender, started with `receiver` as the pick, whose status at
-/// engine time `at` says a phone's Connect picked "Phone ABCD" (its
-/// receiver streamed to, or `visible: false` not seen yet).
-fn phone_connect(core: &mut Core, at: f64, visible: bool) {
-    let snapshot = core.engine.sender.as_mut().expect("sending");
-    snapshot.status = SenderStatus {
-        selected_receiver: Some("Phone ABCD".into()),
-        streaming_to: visible.then(|| "Phone ABCD".into()),
-        ..Default::default()
-    };
-    snapshot.at = at;
-}
-
-fn last_start(core: &Core) -> String {
-    core.engine().calls.iter().rev().find(|c| c.starts_with("start_sender")).expect("a start").clone()
-}
-
-fn saves(store: &MemoryStore) -> usize {
-    store.saves.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 #[test]
 fn a_phone_connect_becomes_the_saved_receiver_pick() {
     let (mut core, store, _) = core();
     core.select_receiver(Some("Desk Speaker".into())).unwrap();
     core.start_sending(None).unwrap();
     assert!(last_start(&core).contains("receiver: Some(\"Desk Speaker\")"));
-    phone_connect(&mut core, 10.0, true);
+    phone_connects(&mut core, "Phone ABCD");
+    engine_runs(&mut core);
     let state = core.state();
     assert_eq!(state.sender.selected_receiver.as_deref(), Some("Phone ABCD"));
     assert_eq!(state.settings.receiver.as_deref(), Some("Phone ABCD"));
@@ -669,35 +772,16 @@ fn a_phone_connect_becomes_the_saved_receiver_pick() {
 }
 
 #[test]
-fn a_restart_stop_or_quit_right_after_a_phone_connect_keeps_its_receiver() {
-    for end in ["device", "stop", "quit"] {
-        let (mut core, store, _) = core();
-        core.select_receiver(Some("Desk Speaker".into())).unwrap();
-        core.start_sending(None).unwrap();
-        // No poll between the phone's Connect and the command.
-        phone_connect(&mut core, 10.0, true);
-        match end {
-            "device" => {
-                core.set_capture_device(Some("Built-in Microphone".into())).unwrap();
-                assert!(last_start(&core).contains("receiver: Some(\"Phone ABCD\")"), "{}", last_start(&core));
-            }
-            "stop" => {
-                core.stop_sending().unwrap();
-            }
-            _ => core.shutdown(),
-        }
-        assert_eq!(saved(&store).receiver.as_deref(), Some("Phone ABCD"), "{end}");
-    }
-}
-
-#[test]
 fn a_phone_connect_before_its_receiver_is_seen_ends_the_manual_address() {
     let (mut core, store, _) = core();
     core.select_receiver(Some("Desk Speaker".into())).unwrap();
     manual_while_streaming(&mut core);
+    engine_runs(&mut core);
     // Nothing streams yet (the phone's receiver is not visible), but the
     // engine dropped the host for the phone's receiver.
-    phone_connect(&mut core, 20.0, false);
+    phone_connects(&mut core, "Phone ABCD");
+    engine_runs(&mut core);
+    core.engine.sender.as_mut().unwrap().status = SenderStatus::default();
     let state = core.state();
     assert!(!state.internet.use_manual_address);
     assert_eq!(state.sender.selected_receiver.as_deref(), Some("Phone ABCD"));
@@ -711,29 +795,143 @@ fn a_phone_connect_before_its_receiver_is_seen_ends_the_manual_address() {
 }
 
 #[test]
-fn a_status_from_before_the_users_own_receiver_pick_keeps_it() {
+fn a_selection_from_before_the_users_own_receiver_pick_keeps_it() {
     let (mut core, store, _) = core();
     core.start_sending(None).unwrap();
-    phone_connect(&mut core, 10.0, true);
+    phone_connects(&mut core, "Phone ABCD");
+    engine_runs(&mut core);
     core.state();
-    // The user picks another receiver; the status names the phone's for
-    // up to a second more.
+    // The user picks another receiver; the engine has not taken it yet
+    // and still names the phone's.
     core.select_receiver(Some("Desk Speaker".into())).unwrap();
-    set_at(&mut core, 11.5);
     assert_eq!(core.state().sender.selected_receiver.as_deref(), Some("Desk Speaker"));
     assert_eq!(saved(&store).receiver.as_deref(), Some("Desk Speaker"));
     // Automatic as well.
     core.select_receiver(None).unwrap();
-    set_at(&mut core, 13.0);
     assert_eq!(core.state().sender.selected_receiver, None);
     // Then the engine reports automatic: nothing to follow.
-    core.engine.sender.as_mut().unwrap().status.selected_receiver = None;
-    set_at(&mut core, 20.0);
+    engine_runs(&mut core);
     assert_eq!(core.state().sender.selected_receiver, None);
     assert_eq!(saved(&store).receiver, None);
     // A later phone Connect is followed again.
-    phone_connect(&mut core, 30.0, true);
+    phone_connects(&mut core, "Phone ABCD");
+    engine_runs(&mut core);
     assert_eq!(core.state().sender.selected_receiver.as_deref(), Some("Phone ABCD"));
+}
+
+/// Finding: a phone's Connect within 2 s of the user's own pick, then a
+/// stop inside that window, dropped the engine's newer choice (a time
+/// window cannot tell "the engine changed its choice after my pick" from
+/// "the status has not caught up"). Whatever order the engine took them
+/// in is what is saved.
+#[test]
+fn a_phone_connect_right_after_the_users_own_pick_is_followed_in_the_engines_order() {
+    for (phone_last, poll) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (mut core, store, _) = core();
+        core.start_sending(None).unwrap();
+        if phone_last {
+            core.select_receiver(Some("Desk Speaker".into())).unwrap();
+            engine_runs(&mut core);
+            phone_connects(&mut core, "Phone ABCD");
+        } else {
+            phone_connects(&mut core, "Phone ABCD");
+            core.select_receiver(Some("Desk Speaker".into())).unwrap();
+        }
+        engine_runs(&mut core);
+        if poll {
+            core.state();
+        }
+        core.stop_sending().unwrap();
+        let expected = if phone_last { "Phone ABCD" } else { "Desk Speaker" };
+        assert_eq!(saved(&store).receiver.as_deref(), Some(expected), "phone last: {phone_last}, poll: {poll}");
+        // And the manual address the same way.
+        let (mut core, store, _) = self::core();
+        core.start_sending(None).unwrap();
+        core.use_manual_address(MANUAL).unwrap();
+        if phone_last {
+            engine_runs(&mut core);
+        }
+        phone_connects(&mut core, "Phone ABCD");
+        if !phone_last {
+            // Reorder: the Connect reached the engine before the address.
+            let queue = &mut core.engine.selection.queue;
+            queue.rotate_right(1);
+        }
+        engine_runs(&mut core);
+        if poll {
+            core.state();
+        }
+        core.shutdown();
+        assert_eq!(saved(&store).use_manual_address, !phone_last, "manual, phone last: {phone_last}, poll: {poll}");
+    }
+}
+
+/// Finding: a control loop that stalls for seconds (two phones that
+/// stopped reading, a 1 s write timeout each) let a time window expire,
+/// and the stale status overwrote the user's pick. A pending pick wins
+/// however long the engine takes.
+#[test]
+fn a_stalled_engine_never_turns_a_stale_selection_into_a_save() {
+    let (mut core, store, _) = core();
+    core.start_sending(None).unwrap();
+    // A phone's Connect the window has not polled yet, then the user's
+    // pick; the engine stalls before taking it.
+    phone_connects(&mut core, "Phone ABCD");
+    engine_runs(&mut core);
+    core.select_receiver(Some("Desk Speaker".into())).unwrap();
+    for at in [1.0, 3.0, 6.0, 30.0] {
+        set_at(&mut core, at);
+        let state = core.state();
+        assert_eq!(state.sender.selected_receiver.as_deref(), Some("Desk Speaker"), "{at}");
+    }
+    assert_eq!(saved(&store).receiver.as_deref(), Some("Desk Speaker"));
+    // The same for a stop during the stall: the stop applies the pick.
+    core.stop_sending().unwrap();
+    assert_eq!(saved(&store).receiver.as_deref(), Some("Desk Speaker"));
+    // And the manual address.
+    let (mut core, store, _) = self::core();
+    core.start_sending(None).unwrap();
+    phone_connects(&mut core, "Phone ABCD");
+    engine_runs(&mut core);
+    core.use_manual_address(MANUAL).unwrap();
+    for at in [3.0, 30.0] {
+        set_at(&mut core, at);
+        assert!(core.state().internet.use_manual_address, "{at}");
+    }
+    assert!(saved(&store).use_manual_address);
+}
+
+/// A phone whose hello named no receiver: its Connect makes the engine
+/// automatic (and drops the host, as Swift). The settings follow, and the
+/// empty name is never saved as a pick.
+#[test]
+fn a_connect_without_a_receiver_name_is_saved_as_automatic_never_as_an_empty_pick() {
+    for manual in [false, true] {
+        let (mut core, store, _) = core();
+        core.select_receiver(Some("Desk Speaker".into())).unwrap();
+        if manual {
+            core.use_manual_address(MANUAL).unwrap();
+        }
+        core.start_sending(None).unwrap();
+        phone_connects(&mut core, "");
+        engine_runs(&mut core);
+        let state = core.state();
+        assert_eq!(state.sender.selected_receiver, None, "manual: {manual}");
+        assert!(!state.internet.use_manual_address, "manual: {manual}");
+        let settings = saved(&store);
+        assert_eq!(settings.receiver, None, "manual: {manual}");
+        assert!(!settings.use_manual_address);
+        // Restarted the same way.
+        core.set_capture_device(Some("Built-in Microphone".into())).unwrap();
+        let start = last_start(&core);
+        assert!(start.contains("receiver: None") && start.contains("host: None"), "{start}");
+        // Right before a stop, too.
+        phone_connects(&mut core, "Phone ABCD");
+        engine_runs(&mut core);
+        phone_connects(&mut core, " ");
+        core.stop_sending().unwrap();
+        assert_eq!(saved(&store).receiver, None, "a blank name is no pick either");
+    }
 }
 
 #[test]
@@ -744,10 +942,9 @@ fn no_pick_in_the_engine_keeps_the_saved_one() {
     // No status yet, then streaming to the address (the engine's pick is
     // cleared by the chosen host): the receiver pick stays for later.
     assert_eq!(core.state().sender.selected_receiver.as_deref(), Some("Desk Speaker"));
-    set_at(&mut core, 10.0);
     core.use_manual_address(MANUAL).unwrap();
+    engine_runs(&mut core);
     streaming(&mut core, SenderStatus { host_target: true, ..Default::default() });
-    set_at(&mut core, 20.0);
     assert_eq!(core.state().sender.selected_receiver.as_deref(), Some("Desk Speaker"));
     assert_eq!(saved(&store).receiver.as_deref(), Some("Desk Speaker"));
     core.use_receivers().unwrap();
@@ -755,6 +952,62 @@ fn no_pick_in_the_engine_keeps_the_saved_one() {
         core.engine().calls.last().map(String::as_str),
         Some("sender_command SelectReceiver(Some(\"Desk Speaker\"))")
     );
+    // Until both are applied, the engine's automatic step between them
+    // is not followed.
+    core.engine.selection.queue.pop();
+    core.engine.selection.run();
+    assert_eq!(core.state().sender.selected_receiver.as_deref(), Some("Desk Speaker"));
+    assert_eq!(saved(&store).receiver.as_deref(), Some("Desk Speaker"));
+}
+
+/// Finding: a failed save returned before the engine heard of the pick,
+/// so it lived only in memory. The engine gets it anyway and the window
+/// shows the error until a write succeeds.
+#[test]
+fn a_failed_save_still_reaches_the_engine_and_shows_the_error() {
+    let (mut core, store, _) = core();
+    core.start_sending(None).unwrap();
+    store.failing.store(true, std::sync::atomic::Ordering::Relaxed);
+    let state = core.select_receiver(Some("Desk Speaker".into())).unwrap();
+    assert!(state.save_error.as_deref().is_some_and(|e| e.contains("disk full")), "{:?}", state.save_error);
+    assert_eq!(state.settings.receiver.as_deref(), Some("Desk Speaker"), "in use");
+    assert!(core.use_manual_address(MANUAL).unwrap().save_error.is_some());
+    assert!(core.use_receivers().unwrap().save_error.is_some());
+    assert_eq!(
+        core.engine().calls[1..],
+        [
+            "sender_command SelectReceiver(Some(\"Desk Speaker\"))".to_owned(),
+            format!("sender_choose_host Some({MANUAL})"),
+            "sender_choose_host None".to_owned(),
+            "sender_command SelectReceiver(Some(\"Desk Speaker\"))".to_owned(),
+        ]
+    );
+    // Polls keep showing it.
+    assert!(core.state().save_error.is_some());
+    assert_eq!(store.saved.lock().unwrap().as_ref().and_then(|s| s.receiver.clone()), None, "nothing written");
+    // A phone's Connect that cannot be saved shows it as well.
+    phone_connects(&mut core, "Phone ABCD");
+    engine_runs(&mut core);
+    let state = core.state();
+    assert_eq!(state.settings.receiver.as_deref(), Some("Phone ABCD"));
+    assert!(state.save_error.is_some());
+    // The next write that works clears it and stores everything.
+    store.failing.store(false, std::sync::atomic::Ordering::Relaxed);
+    let state = core.set_sender_volume(0.5).unwrap();
+    assert_eq!(state.save_error, None);
+    assert_eq!(saved(&store).receiver.as_deref(), Some("Phone ABCD"));
+}
+
+#[test]
+fn a_failed_save_while_idle_keeps_the_change_and_shows_the_error() {
+    let (mut core, store, _) = core();
+    store.failing.store(true, std::sync::atomic::Ordering::Relaxed);
+    let state = core.use_manual_address(MANUAL).unwrap();
+    assert!(state.internet.use_manual_address);
+    assert!(state.save_error.is_some());
+    // The start still uses it.
+    core.start_sending(None).unwrap();
+    assert!(last_start(&core).contains(&format!("host: Some({MANUAL})")));
 }
 
 #[test]
@@ -829,10 +1082,22 @@ fn a_sender_without_its_media_system_says_why() {
     core.engine.media_note = None;
     core.refresh_devices().unwrap();
     assert_eq!(core.state().media.note.as_deref(), Some("Media control is not available."));
-    // The engine's own reason wins.
+    // The engine's own reason, alone when the adapter is there.
     core.engine.sender.as_mut().unwrap().media_error = Some("MediaRemote is missing.".into());
     let view = core.state().media;
     assert_eq!((view.forwarding, view.note.as_deref()), (Some(false), Some("MediaRemote is missing.")));
+    // The reason and how to install the missing adapter, both.
+    core.engine.media_note = Some("Now Playing needs mediaremote-adapter (from an installed Mac Audio Bridge).".into());
+    core.refresh_devices().unwrap();
+    assert_eq!(
+        core.state().media.note.as_deref(),
+        Some("MediaRemote is missing. Now Playing needs mediaremote-adapter (from an installed Mac Audio Bridge).")
+    );
+    // Another platform: the same sentence from both, said once.
+    core.engine.sender.as_mut().unwrap().media_error = Some("Media control is not available on this platform yet.".into());
+    core.engine.media_note = Some("Media control is not available on this platform yet.".into());
+    core.refresh_devices().unwrap();
+    assert_eq!(core.state().media.note.as_deref(), Some("Media control is not available on this platform yet."));
 }
 
 #[test]

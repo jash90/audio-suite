@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use audio_io::{Clock, SystemClock};
 use bridge_core::{spsc_ring, AudioCodec, AudioDatagram, AudioPacket, JitterBuffer, JitterBufferConfig, JitterLatencyMode};
-use bridge_engine::sender_control::SenderIdentity;
+use bridge_engine::sender_control::{LocalCommand, SenderIdentity};
 use bridge_engine::sender_core::{RingSource, SenderCore, SenderSettings, ToneSource};
 use bridge_engine::sender_frames::SenderFramer;
 use bridge_engine::sender_service::{SenderService, SenderServiceConfig};
@@ -231,15 +231,16 @@ fn the_service_streams_to_a_receiver_that_connects_and_follows_its_commands() {
     assert_eq!(status.source_tag, bridge_core::source_tag("LOOPBACK-SERVICE"));
     assert!(!status.streaming_to_you);
     assert_eq!(status.quality, StreamQuality::Opus128);
-    wait_for("a status of the service", || !service.status().name.is_empty());
-    assert_eq!(service.status().selected_receiver, None, "two receivers, none picked");
+    let selection = service.selection();
+    assert_eq!((selection.receiver, selection.generation), (None, 0), "two receivers, none picked");
 
     client.connect().unwrap();
     wait_for_status(&events, "streaming to us", |s| s.streaming_to_you);
-    // The phone's pick is in the status a tray saves.
-    wait_for("the phone's receiver as the pick", || {
-        service.status().selected_receiver.as_deref() == Some(receiver_name)
-    });
+    // The phone's pick is in the selection a tray saves before the phone
+    // hears back (not with the next once-a-second status).
+    let selection = service.selection();
+    assert_eq!(selection.receiver.as_deref(), Some(receiver_name));
+    assert_eq!((selection.host, selection.generation, selection.pending), (None, 1, false));
     wait_for("audio at the receiver", || buffer.stats().received > 200);
     wait_for("audio playing", || service.status().audio_playing);
 
@@ -265,11 +266,76 @@ fn the_service_streams_to_a_receiver_that_connects_and_follows_its_commands() {
     wait_for("the service to stop", || service.status().streaming_to.is_none());
     // The socket stops too (it kept the old address before).
     wait_for("no endpoint once stopped", || service.status().endpoint.is_none());
-    assert_eq!(service.status().selected_receiver.as_deref(), Some(receiver_name), "paused, still the pick");
+    assert_eq!(service.selection().receiver.as_deref(), Some(receiver_name), "paused, still the pick");
 
     client.stop();
     service.stop();
     receiver.stop();
+}
+
+/// The sockets the receivers of [`service_with_a_phone`] stand for
+/// (loopback, ephemeral ports: the datagrams go nowhere else).
+type Sinks = [UdpSocket; 2];
+
+/// A service with two visible receivers (nothing picked automatically;
+/// the start picks the other one) and a phone session whose receiver is
+/// `phone_receiver`.
+fn service_with_a_phone(phone_receiver: &str) -> (SenderService, ControlClient, mpsc::Receiver<ControlEvent>, Sinks) {
+    let sinks: Sinks = [(); 2].map(|_| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+    let (browse_tx, browse_rx) = mpsc::channel();
+    for (name, sink) in [phone_receiver, "Someone Else 2222"].into_iter().zip(&sinks) {
+        browse_tx
+            .send(BrowseEvent::Resolved(ServiceInstance {
+                service_type: "_macaudiobridge._udp".into(),
+                instance_name: name.into(),
+                host_name: "localhost.".into(),
+                addresses: vec![Ipv4Addr::LOCALHOST.into()],
+                port: sink.local_addr().unwrap().port(),
+                txt: vec![("v".into(), "4".into())],
+            }))
+            .unwrap();
+    }
+    let identity = SenderIdentity { source_id: "LOOPBACK-STOP".into(), name: "Stop Test".into(), output_device_name: None };
+    let mut config = SenderServiceConfig::new(identity);
+    config.control_port = 0;
+    config.stored_receiver = Some("Someone Else 2222".into());
+    let service =
+        SenderService::start(config, Box::new(ToneSource::new()), browse_rx, Arc::new(SystemClock::new())).unwrap();
+    assert_eq!(service.selection().receiver.as_deref(), Some("Someone Else 2222"), "the start's pick at once");
+    let hello = receiver_hello("STOP-PHONE", phone_receiver, "other", false, Vec::new());
+    let target = ControlTarget::Address(SocketAddr::from((Ipv4Addr::LOCALHOST, service.control_port())));
+    let (client, events) = ControlClient::start(ControlClientConfig::new(target, hello)).unwrap();
+    wait_for_status(&events, "first status", |_| true);
+    (service, client, events, sinks)
+}
+
+/// A tray stops (or quits, or restarts) right after a phone's Connect or
+/// its own pick, long before the once-a-second status: the final
+/// selection still has it.
+#[test]
+fn a_phone_connect_or_a_pick_right_before_the_stop_is_in_the_final_selection() {
+    let phone_receiver = "Stop Phone K7Q2";
+    let (service, client, events, _sinks) = service_with_a_phone(phone_receiver);
+    client.connect().unwrap();
+    wait_for_status(&events, "streaming to us", |s| s.streaming_to_you);
+    let last = service.selection();
+    let selection = service.stop();
+    assert_eq!(selection.receiver.as_deref(), Some(phone_receiver));
+    assert!(!selection.pending);
+    assert_eq!(selection.generation, last.generation, "nothing changed at the stop");
+    client.stop();
+
+    // This computer's pick and chosen host, sent just before the stop.
+    let (service, client, _events, _sinks) = service_with_a_phone(phone_receiver);
+    service.command(LocalCommand::SelectReceiver(Some(phone_receiver.into())));
+    let selection = service.stop();
+    assert_eq!((selection.receiver.as_deref(), selection.pending), (Some(phone_receiver), false));
+    client.stop();
+    let (service, client, _events, sinks) = service_with_a_phone(phone_receiver);
+    service.choose_host(Some(sinks[0].local_addr().unwrap()));
+    let selection = service.stop();
+    assert_eq!((selection.receiver, selection.host.as_deref(), selection.pending), (None, Some("127.0.0.1"), false));
+    client.stop();
 }
 
 /// macOS gives `lo0` the link-local address fe80::1 (scope = lo0's index).

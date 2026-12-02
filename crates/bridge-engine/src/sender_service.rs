@@ -143,13 +143,53 @@ pub struct SenderStatus {
     /// The stream goes to a chosen address ([`SenderService::choose_host`]),
     /// not a Bonjour receiver.
     pub host_target: bool,
-    /// The receiver picked by service name, including a phone's `connect`
-    /// ([`SenderController::selected_receiver`]); a tray saves it so a
-    /// restart streams to the same receiver. `None`: automatic, a chosen
-    /// host, or no status yet.
-    pub selected_receiver: Option<String>,
     /// Media control (`None`: started without a media system).
     pub media: Option<MediaStatus>,
+}
+
+/// The sender's receiver choice as a tray saves it, so a restart streams
+/// where the sender did ([`SenderService::selection`]). Unlike
+/// [`SenderStatus`] (once a second) it is published as soon as the choice
+/// changes, before the replies to the phones go out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SenderSelection {
+    /// The receiver picked by service name: at start, on this computer,
+    /// or by a phone's `connect`
+    /// ([`SenderController::selected_receiver`]). `None`: automatic, or a
+    /// chosen host. Never empty.
+    pub receiver: Option<String>,
+    /// The host chosen on this computer ([`SenderService::choose_host`],
+    /// or the stored host at start); a phone's `connect` clears it.
+    pub host: Option<String>,
+    /// Bumped whenever `receiver` or `host` changes, whoever changed it (a
+    /// phone, this computer): a tray reconciles only on a new generation.
+    pub generation: u64,
+    /// A pick sent from this computer ([`LocalCommand::SelectReceiver`],
+    /// [`SenderService::choose_host`]) is not applied yet: this selection
+    /// is from before it, and the pick will replace it.
+    pub pending: bool,
+}
+
+/// [`SenderSelection`] with the last pick from this computer it includes.
+#[derive(Clone, Debug, Default)]
+struct PublishedSelection {
+    selection: SenderSelection,
+    /// The ticket of the last pick from this computer applied.
+    applied: u64,
+}
+
+impl PublishedSelection {
+    fn of(controller: &SenderController) -> Self {
+        Self {
+            selection: SenderSelection {
+                receiver: controller.selected_receiver().map(str::to_owned),
+                host: controller.chosen_host().map(str::to_owned),
+                generation: 0,
+                pending: false,
+            },
+            applied: 0,
+        }
+    }
 }
 
 /// Media control as a tray shows it.
@@ -262,11 +302,12 @@ enum ServiceRequest {
     SetProblem(Option<String>),
     /// "Resume streaming" after another computer took the phone over.
     ResumeAfterRelease,
-    /// Volume, mute, quality or receiver pick from this computer's UI.
-    Local(LocalCommand),
+    /// Volume, mute, quality or receiver pick from this computer's UI; a
+    /// receiver pick carries its ticket ([`SenderSelection::pending`]).
+    Local(LocalCommand, Option<u64>),
     /// A receiver address chosen in this computer's UI (`None`: back to
-    /// the Bonjour receivers).
-    ChooseHost(Option<SocketAddr>),
+    /// the Bonjour receivers), with its ticket.
+    ChooseHost(Option<SocketAddr>, u64),
 }
 
 /// What the control thread tells the pipeline thread.
@@ -312,6 +353,9 @@ pub struct SenderService {
     control_port: u16,
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<SenderStatus>>,
+    selection: Arc<Mutex<PublishedSelection>>,
+    /// The ticket of the last pick sent from this computer.
+    picks_sent: AtomicU64,
     requests: std::sync::mpsc::Sender<ServiceRequest>,
     threads: Vec<JoinHandle<()>>,
 }
@@ -366,17 +410,19 @@ impl SenderService {
                 .name("sender-pipeline".into())
                 .spawn(move || pipeline_loop(core, &pipeline, &report, &udp, clock.as_ref()))?
         };
+        let mut controller =
+            SenderController::new(config.identity.clone(), config.stored_receiver.as_deref(), config.quality, clock.now());
+        controller.set_local_volume(config.volume);
+        let mut path = ReceiverPath::new();
+        if let Some(host) = config.stored_host {
+            path.set_host_port(Some(host.port()));
+            // No sessions yet: nothing to send.
+            let _ = controller.choose_host(Some(&host.ip().to_string()), clock.now());
+        }
+        // The start's choice is the selection from the first moment.
+        let selection = Arc::new(Mutex::new(PublishedSelection::of(&controller)));
         let control_thread = {
             let (stop, status) = (Arc::clone(&stop), Arc::clone(&status));
-            let mut controller =
-                SenderController::new(config.identity.clone(), config.stored_receiver.as_deref(), config.quality, clock.now());
-            controller.set_local_volume(config.volume);
-            let mut path = ReceiverPath::new();
-            if let Some(host) = config.stored_host {
-                path.set_host_port(Some(host.port()));
-                // No sessions yet: nothing to send.
-                let _ = controller.choose_host(Some(&host.ip().to_string()), clock.now());
-            }
             let mut runner = ControlRunner {
                 controller,
                 server,
@@ -392,6 +438,7 @@ impl SenderService {
                 last_stream: None,
                 tailscale,
                 media: media.map(MediaLink::start),
+                selection: Arc::clone(&selection),
             };
             let spawned = std::thread::Builder::new()
                 .name("sender-control".into())
@@ -406,7 +453,15 @@ impl SenderService {
                 }
             }
         };
-        Ok(Self { control_port, stop, status, requests: requests_tx, threads: vec![control_thread, pipeline_thread] })
+        Ok(Self {
+            control_port,
+            stop,
+            status,
+            selection,
+            picks_sent: AtomicU64::new(0),
+            requests: requests_tx,
+            threads: vec![control_thread, pipeline_thread],
+        })
     }
 
     pub fn control_port(&self) -> u16 {
@@ -434,11 +489,24 @@ impl SenderService {
         lock(&self.status).clone()
     }
 
+    /// The receiver choice now (published as it changes, not once a
+    /// second).
+    pub fn selection(&self) -> SenderSelection {
+        let sent = self.picks_sent.load(Ordering::SeqCst);
+        let published = lock(&self.selection);
+        SenderSelection { pending: published.applied < sent, ..published.selection.clone() }
+    }
+
+    fn pick_ticket(&self) -> u64 {
+        self.picks_sent.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
     /// Volume, mute, quality or receiver pick from this computer's UI
     /// (applied on the control thread; [`Self::status`] shows it within
-    /// a second).
+    /// a second, [`Self::selection`] marks a pick pending until then).
     pub fn command(&self, command: LocalCommand) {
-        let _ = self.requests.send(ServiceRequest::Local(command));
+        let ticket = matches!(command, LocalCommand::SelectReceiver(_)).then(|| self.pick_ticket());
+        let _ = self.requests.send(ServiceRequest::Local(command, ticket));
     }
 
     /// Streams to `address` (an IP literal and the receiver's UDP port)
@@ -446,11 +514,17 @@ impl SenderService {
     /// "Manual address"); `None` goes back to the receivers (automatic;
     /// send [`LocalCommand::SelectReceiver`] after it to restore a pick).
     pub fn choose_host(&self, address: Option<SocketAddr>) {
-        let _ = self.requests.send(ServiceRequest::ChooseHost(address));
+        let ticket = self.pick_ticket();
+        let _ = self.requests.send(ServiceRequest::ChooseHost(address, ticket));
     }
 
-    pub fn stop(mut self) {
+    /// Stops the threads and returns the final selection: picks sent from
+    /// this computer and phone messages that arrived before the stop are
+    /// in it (a tray saves it, so the next start streams where this one
+    /// did).
+    pub fn stop(mut self) -> SenderSelection {
         self.shutdown();
+        self.selection()
     }
 
     fn shutdown(&mut self) {
@@ -555,6 +629,8 @@ struct ControlRunner {
     last_stream: Option<ReceiverTarget>,
     tailscale: Option<TailscaleMonitor>,
     media: Option<MediaLink>,
+    /// [`SenderService::selection`], published by [`Self::publish_selection`].
+    selection: Arc<Mutex<PublishedSelection>>,
 }
 
 impl ControlRunner {
@@ -573,20 +649,10 @@ impl ControlRunner {
         while !stop.load(Ordering::SeqCst) {
             let now = self.clock.now();
             while let Ok(request) = requests.try_recv() {
-                let commands = match request {
-                    ServiceRequest::SetName(name) => self.controller.set_name(name, now),
-                    ServiceRequest::SetProblem(problem) => self.controller.set_problem(problem, now),
-                    ServiceRequest::ResumeAfterRelease => {
-                        self.log_event("resume", None, None, None);
-                        self.controller.resume_after_release(now)
-                    }
-                    ServiceRequest::Local(command) => self.controller.local(command, now),
-                    ServiceRequest::ChooseHost(address) => {
-                        self.path.set_host_port(address.map(|a| a.port()));
-                        let host = address.map(|a| a.ip().to_string());
-                        self.controller.choose_host(host.as_deref(), now)
-                    }
-                };
+                let (commands, ticket) = self.request(request, now);
+                // Published before the replies: a phone that stopped
+                // reading stalls `execute`, not the selection.
+                self.publish_selection(ticket);
                 self.execute(commands);
             }
             if let Some((state, status)) = self.tailscale.as_ref().and_then(TailscaleMonitor::latest) {
@@ -624,6 +690,9 @@ impl ControlRunner {
                     ServerEvent::Rejected(..) => Vec::new(),
                     ServerEvent::Closed(id) => self.controller.session_closed(id, now),
                 };
+                // A phone's `connect` is in the selection before the
+                // statuses go out (see above).
+                self.publish_selection(None);
                 self.execute(commands);
             }
             if let Some(link) = self.media.as_mut() {
@@ -658,10 +727,72 @@ impl ControlRunner {
             }
             std::thread::sleep(CONTROL_POLL);
         }
+        self.final_selection(events, requests);
         self.pipeline.stop.store(true, Ordering::SeqCst);
         self.udp.set_target(None);
         // Stops the media system (its adapter child) before the thread ends.
         self.media = None;
+    }
+
+    /// A request from the owner (the tray or the CLI), and the ticket of
+    /// the pick it carried.
+    fn request(&mut self, request: ServiceRequest, now: f64) -> (Vec<SenderCommand>, Option<u64>) {
+        match request {
+            ServiceRequest::SetName(name) => (self.controller.set_name(name, now), None),
+            ServiceRequest::SetProblem(problem) => (self.controller.set_problem(problem, now), None),
+            ServiceRequest::ResumeAfterRelease => {
+                self.log_event("resume", None, None, None);
+                (self.controller.resume_after_release(now), None)
+            }
+            ServiceRequest::Local(command, ticket) => (self.controller.local(command, now), ticket),
+            ServiceRequest::ChooseHost(address, ticket) => {
+                self.path.set_host_port(address.map(|a| a.port()));
+                let host = address.map(|a| a.ip().to_string());
+                (self.controller.choose_host(host.as_deref(), now), Some(ticket))
+            }
+        }
+    }
+
+    /// Publishes the receiver choice (a new generation if it changed) and,
+    /// in the same step, the pick from this computer it includes: a
+    /// selection never shows a pick applied without its result.
+    fn publish_selection(&mut self, applied: Option<u64>) {
+        let receiver = self.controller.selected_receiver();
+        let host = self.controller.chosen_host();
+        let mut published = lock(&self.selection);
+        if let Some(ticket) = applied {
+            published.applied = ticket;
+        }
+        let current = &mut published.selection;
+        if current.receiver.as_deref() != receiver || current.host.as_deref() != host {
+            current.receiver = receiver.map(str::to_owned);
+            current.host = host.map(str::to_owned);
+            current.generation += 1;
+        }
+    }
+
+    /// At stop: the picks from this computer and the phone messages that
+    /// arrived before it still count for the selection a tray saves. The
+    /// replies are not sent (the sessions close) and media commands are
+    /// not carried out.
+    fn final_selection(&mut self, events: &Receiver<ServerEvent>, requests: &Receiver<ServiceRequest>) {
+        let now = self.clock.now();
+        while let Ok(request) = requests.try_recv() {
+            let (_, ticket) = self.request(request, now);
+            self.publish_selection(ticket);
+        }
+        while let Ok(event) = events.try_recv() {
+            let _ = match event {
+                ServerEvent::Opened(id, peer) => {
+                    self.controller.session_opened(id, peer);
+                    Vec::new()
+                }
+                ServerEvent::Message(_, ControlMessage::Media(_)) | ServerEvent::Rejected(..) => Vec::new(),
+                ServerEvent::Message(id, message) => self.controller.handle(id, message, now),
+                ServerEvent::Closed(id) => self.controller.session_closed(id, now),
+            };
+        }
+        self.publish_selection(None);
     }
 
     fn execute(&mut self, commands: Vec<SenderCommand>) {
@@ -867,7 +998,6 @@ impl ControlRunner {
             megabytes_per_hour: self.usage.megabytes_per_hour(),
             tailscale: self.controller.internet().tailscale_state().clone(),
             host_target: matches!(self.controller.stream_target(), Some(ReceiverTarget::Host(_))),
-            selected_receiver: self.controller.selected_receiver().map(str::to_owned),
             media: self.media.as_ref().map(|link| MediaStatus {
                 can_control: link.can_control(),
                 problem: link.relay().problem().map(str::to_owned),

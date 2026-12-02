@@ -8,6 +8,7 @@
 use bridge_core::JitterLatencyMode;
 use bridge_engine::sender_control::LocalCommand;
 use bridge_engine::sender_internet::TailscaleState;
+use bridge_engine::sender_service::SenderSelection;
 use bridge_proto::quality::StreamQuality;
 
 use crate::engine::{Engine, ReceiverRequest, SenderRequest, SenderSnapshot};
@@ -17,12 +18,6 @@ use crate::model::{
 };
 use crate::model::CaptureDevice;
 use crate::settings::{parse_manual_address, Settings, SettingsStore};
-
-/// How long a running sender's status may still show the target and pick
-/// it had before the app sent its own (a manual address or a receiver):
-/// the status is refreshed once a second (engine seconds, as
-/// [`SenderSnapshot::at`]).
-const STATUS_LAG: f64 = 2.0;
 
 /// "Launch at login" (the Tauri autostart plugin in the app).
 pub trait LoginItem: Send {
@@ -43,10 +38,11 @@ pub struct AppCore<E, S, L> {
     /// [`Engine::media_note`], asked again when the window opens
     /// ([`AppCore::refresh_devices`]), not on every poll.
     media_note: Option<Option<String>>,
-    /// When a manual address or a receiver pick was last sent to the
-    /// running sender ([`SenderSnapshot::at`]); until [`STATUS_LAG`] later
-    /// its status may still show the previous target and pick.
-    pick_sent_at: Option<f64>,
+    /// The [`SenderSelection::generation`] the settings follow (`None`:
+    /// no sender running).
+    selection_seen: Option<u64>,
+    /// Why the last settings write failed (`None`: it succeeded).
+    save_error: Option<String>,
     /// The Now Playing artwork last shown: its key and the JPEG.
     artwork: Option<(String, Vec<u8>)>,
 }
@@ -65,6 +61,18 @@ fn name(value: Option<String>) -> Option<String> {
     value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
 
+/// The engine's reason and the install hint as one note; the same
+/// sentence (another platform: both say it is not available) once.
+fn join_notes(reason: Option<String>, hint: Option<String>) -> Option<String> {
+    match (reason, hint) {
+        (Some(reason), Some(hint)) => {
+            let key = |s: &str| s.trim().trim_end_matches('.').to_lowercase();
+            Some(if key(&reason) == key(&hint) { reason } else { format!("{reason} {hint}") })
+        }
+        (reason, hint) => reason.or(hint),
+    }
+}
+
 impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     pub fn new(engine: E, store: S, login: L) -> Self {
         let settings = store.load().sanitized();
@@ -77,7 +85,8 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             last_datagrams: None,
             packets_per_second: 0.0,
             media_note: None,
-            pick_sent_at: None,
+            selection_seen: None,
+            save_error: None,
             artwork: None,
         }
     }
@@ -90,8 +99,15 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         &self.settings
     }
 
-    fn save(&self) -> Result<(), String> {
-        self.store.save(&self.settings).map_err(|e| format!("saving settings: {e}"))
+    /// Writes the settings. A failure does not undo the change, which is
+    /// in use anyway (the engine gets it): the window shows why on its
+    /// error line ([`UiState::save_error`]) until a write succeeds.
+    fn save(&mut self) {
+        self.save_error = self
+            .store
+            .save(&self.settings)
+            .err()
+            .map(|e| format!("The settings could not be saved ({e}); the change lasts until the app quits."));
     }
 
     fn quality(&self) -> StreamQuality {
@@ -121,7 +137,9 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
 
     pub fn state(&mut self) -> UiState {
         let snapshot = self.engine.sender_snapshot();
-        self.follow_sender_target(snapshot.as_ref());
+        if let Some(snapshot) = &snapshot {
+            self.follow_selection(&snapshot.selection);
+        }
         let sender = self.sender_view(snapshot.as_ref());
         let internet = self.internet_view(snapshot.as_ref());
         let media = self.media_view(snapshot.as_ref());
@@ -135,6 +153,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             capture_devices: self.devices(),
             qualities: quality_choices(),
             latencies: latency_choices(),
+            save_error: self.save_error.clone(),
         }
     }
 
@@ -154,50 +173,46 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         Ok(self.state())
     }
 
-    /// The settings follow what the running sender does, so the window, a
-    /// restart and the next launch agree with it (the Swift sender saves a
-    /// phone's Connect as its pick the same way):
+    /// The settings follow the running sender's receiver choice, so the
+    /// window, a restart and the next launch agree with it (the Swift
+    /// sender saves a phone's Connect as its pick the same way):
     /// - a receiver picked in the engine (a phone's Connect) becomes the
-    ///   saved "Stream to" pick, and ends the manual address, which the
+    ///   saved "Stream to" pick and ends the manual address, which the
     ///   engine dropped for it;
-    /// - the manual address is only "chosen" while the engine streams to
-    ///   it: a sender that streams to anything else turns it off.
+    /// - automatic (a phone's Connect that named no receiver, which Swift
+    ///   saves as automatic too) clears the pick and ends the manual
+    ///   address; an empty name is never saved as a pick;
+    /// - a chosen host (only this app chooses one) keeps the saved
+    ///   receiver for later.
     ///
-    /// The engine reporting no pick (automatic, a chosen host, or no status
-    /// yet) and a sender that streams nowhere keep the settings: the engine
-    /// goes automatic only when this app asks. A status from before the
-    /// app's own last pick ([`STATUS_LAG`]) changes nothing.
-    fn follow_sender_target(&mut self, snapshot: Option<&SenderSnapshot>) {
-        let Some(snapshot) = snapshot else { return };
-        if self.pick_sent_at.is_some_and(|sent| snapshot.at < sent + STATUS_LAG) {
+    /// Only a new generation counts, and only once this app's own picks
+    /// are applied: a pending selection is from before them, and they
+    /// replace it. No clock is involved, so a control loop that stalls
+    /// (phones that stopped reading) cannot turn a stale selection into a
+    /// save.
+    fn follow_selection(&mut self, selection: &SenderSelection) {
+        if selection.pending || self.selection_seen == Some(selection.generation) {
             return;
         }
-        let status = &snapshot.status;
-        let mut changed = false;
-        if let Some(picked) = &status.selected_receiver {
-            if self.settings.receiver.as_ref() != Some(picked) {
-                self.settings.receiver = Some(picked.clone());
-                changed = true;
-            }
+        self.selection_seen = Some(selection.generation);
+        if selection.host.is_some() {
+            return;
         }
-        let host_dropped = status.selected_receiver.is_some()
-            || (!status.host_target && status.streaming_to.is_some());
-        if self.settings.use_manual_address && host_dropped {
+        let receiver = name(selection.receiver.clone());
+        if self.settings.receiver != receiver || self.settings.use_manual_address {
+            self.settings.receiver = receiver;
             self.settings.use_manual_address = false;
-            changed = true;
-        }
-        if changed {
-            self.pick_sent_at = None;
-            // A failed write keeps the change in memory; the next save stores it.
-            let _ = self.save();
+            self.save();
         }
     }
 
-    /// [`Self::follow_sender_target`] on a fresh snapshot (before a stop or
-    /// quit, which may come with no poll after a phone's Connect).
-    fn follow_running_sender(&mut self) {
-        let snapshot = self.engine.sender_snapshot();
-        self.follow_sender_target(snapshot.as_ref());
+    /// Stops a running sender; the settings follow its final selection
+    /// (a phone's Connect or a pick just before the stop is in it).
+    fn stop_sender(&mut self) {
+        if let Some(selection) = self.engine.stop_sender() {
+            self.follow_selection(&selection);
+        }
+        self.selection_seen = None;
     }
 
     fn sender_view(&mut self, snapshot: Option<&SenderSnapshot>) -> SenderView {
@@ -290,11 +305,10 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             self.artwork = None;
             let note = if enabled {
                 // Asked for but not available (another platform, or the
-                // system refused): the engine's own reason first.
-                snapshot
-                    .media_error
-                    .clone()
-                    .or_else(|| self.media_note.get_or_insert_with(|| self.engine.media_note()).clone())
+                // system refused): the engine's own reason, then how to
+                // get the adapter if it is missing.
+                let hint = self.media_note.get_or_insert_with(|| self.engine.media_note()).clone();
+                join_notes(snapshot.media_error.clone(), hint)
             } else {
                 Some("Off: the phone's play / pause mutes this Mac instead.".into())
             }
@@ -383,19 +397,17 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         }
         self.settings.sender_device = device;
         // A restart keeps the session's mute (volume and quality are in the
-        // settings) and the engine's target (a phone's Connect since the
-        // last poll may have picked its receiver and left the manual
-        // address).
-        let snapshot = self.engine.sender_snapshot();
-        self.follow_sender_target(snapshot.as_ref());
-        self.save()?;
-        let muted = snapshot.is_some_and(|s| s.status.muted);
+        // settings) and the engine's receiver choice: its final selection
+        // has a phone's Connect from just before the restart.
+        let muted = self.engine.sender_snapshot().is_some_and(|s| s.status.muted);
         if self.sending() {
-            self.engine.stop_sender();
+            self.stop_sender();
         }
+        self.save();
         self.last_datagrams = None;
-        self.pick_sent_at = None;
         self.engine.start_sender(self.sender_request())?;
+        // The engine starts with the settings' choice: generation 0.
+        self.selection_seen = Some(0);
         if muted {
             self.engine.sender_command(LocalCommand::SetMuted(true));
         }
@@ -403,8 +415,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     }
 
     pub fn stop_sending(&mut self) -> CommandResult {
-        self.follow_running_sender();
-        self.engine.stop_sender();
+        self.stop_sender();
         Ok(self.state())
     }
 
@@ -414,14 +425,14 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             return self.start_sending(device);
         }
         self.settings.sender_device = name(device);
-        self.save()?;
+        self.save();
         Ok(self.state())
     }
 
     pub fn set_sender_volume(&mut self, value: f32) -> CommandResult {
         let value = volume(value)?;
         self.settings.sender_volume = value;
-        self.save()?;
+        self.save();
         if self.sending() {
             self.engine.sender_command(LocalCommand::SetVolume(value));
         }
@@ -442,7 +453,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             .filter(|q| StreamQuality::LAN_CHOICES.contains(q))
             .ok_or_else(|| format!("unknown quality \"{raw}\""))?;
         self.settings.quality = quality.raw_value().to_owned();
-        self.save()?;
+        self.save();
         if self.sending() {
             self.engine.sender_command(LocalCommand::SetQuality(quality));
         }
@@ -450,16 +461,16 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     }
 
     /// The receiver to stream to (`None`: automatic, the phone decides).
+    /// A failed save still reaches a running sender (and shows the error).
     pub fn select_receiver(&mut self, receiver: Option<String>) -> CommandResult {
         let receiver = name(receiver);
         self.settings.receiver = receiver.clone();
         // A receiver pick ends the manual address (the engine's selection
         // drops a chosen host the same way).
         self.settings.use_manual_address = false;
-        self.save()?;
-        if let Some(snapshot) = self.engine.sender_snapshot() {
+        self.save();
+        if self.sending() {
             self.engine.sender_command(LocalCommand::SelectReceiver(receiver));
-            self.pick_sent_at = Some(snapshot.at);
         }
         Ok(self.state())
     }
@@ -470,10 +481,9 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         let address = parse_manual_address(text)?;
         self.settings.manual_address = Some(address.to_string());
         self.settings.use_manual_address = true;
-        self.save()?;
-        if let Some(snapshot) = self.engine.sender_snapshot() {
+        self.save();
+        if self.sending() {
             self.engine.sender_choose_host(Some(address));
-            self.pick_sent_at = Some(snapshot.at);
         }
         Ok(self.state())
     }
@@ -482,13 +492,12 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     pub fn use_receivers(&mut self) -> CommandResult {
         let was_manual = self.settings.use_manual_address;
         self.settings.use_manual_address = false;
-        self.save()?;
-        if let Some(snapshot) = self.engine.sender_snapshot().filter(|_| was_manual) {
+        self.save();
+        if was_manual && self.sending() {
             self.engine.sender_choose_host(None);
             if let Some(receiver) = self.settings.receiver.clone() {
                 self.engine.sender_command(LocalCommand::SelectReceiver(Some(receiver)));
             }
-            self.pick_sent_at = Some(snapshot.at);
         }
         Ok(self.state())
     }
@@ -498,7 +507,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     pub fn set_media_control(&mut self, enabled: bool) -> CommandResult {
         let changed = enabled != self.settings.media_control;
         self.settings.media_control = enabled;
-        self.save()?;
+        self.save();
         if changed && self.sending() {
             return self.start_sending(self.settings.sender_device.clone());
         }
@@ -518,7 +527,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     /// Plays a Mac here (a running receiver switches to it).
     pub fn start_receiving(&mut self, mac: Option<String>) -> CommandResult {
         self.settings.source_mac = name(mac);
-        self.save()?;
+        self.save();
         if self.receiving() {
             self.engine.stop_receiver();
         }
@@ -534,7 +543,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     pub fn set_receiver_volume(&mut self, value: f32) -> CommandResult {
         let value = volume(value)?;
         self.settings.receiver_volume = value;
-        self.save()?;
+        self.save();
         if self.receiving() {
             self.engine.set_receiver_volume(value);
         }
@@ -546,7 +555,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         let mode = parse_latency(raw).ok_or_else(|| format!("unknown latency \"{raw}\""))?;
         let changed = mode != self.latency();
         self.settings.latency = crate::model::latency_name(mode).to_owned();
-        self.save()?;
+        self.save();
         if changed && self.receiving() {
             self.engine.stop_receiver();
             self.engine.start_receiver(self.receiver_request())?;
@@ -559,14 +568,14 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     pub fn set_launch_at_login(&mut self, enabled: bool) -> CommandResult {
         self.login.set_enabled(enabled)?;
         self.settings.launch_at_login = enabled;
-        self.save()?;
+        self.save();
         Ok(self.state())
     }
 
-    /// Stops both sides (quit).
+    /// Stops both sides (quit); the settings follow the sender's final
+    /// selection.
     pub fn shutdown(&mut self) {
-        self.follow_running_sender();
-        self.engine.stop_sender();
+        self.stop_sender();
         self.engine.stop_receiver();
     }
 }

@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use bridge_core::JitterLatencyMode;
 use bridge_engine::sender_control::LocalCommand;
 use bridge_engine::sender_internet::TailscaleState;
-use bridge_engine::sender_service::SenderStatus;
+use bridge_engine::sender_service::{SenderSelection, SenderStatus};
 use bridge_proto::quality::StreamQuality;
 
 use crate::model::{CaptureDevice, MacEntry};
@@ -45,6 +45,9 @@ pub struct SenderSnapshot {
     /// Why the sender started without the media system it was asked for
     /// (`None`: it has one, or media control was off).
     pub media_error: Option<String>,
+    /// The receiver choice, published as it changes (the status only once
+    /// a second).
+    pub selection: SenderSelection,
     /// Monotonic seconds when the snapshot was taken (for rates).
     pub at: f64,
 }
@@ -83,7 +86,10 @@ pub trait Engine: Send {
     fn macs(&mut self) -> Vec<MacEntry>;
 
     fn start_sender(&mut self, request: SenderRequest) -> Result<(), String>;
-    fn stop_sender(&mut self);
+    /// Stops the sender; returns its final selection (`None`: it was not
+    /// running), which includes the picks and phone Connects that came
+    /// just before the stop.
+    fn stop_sender(&mut self) -> Option<SenderSelection>;
     fn sender_command(&mut self, command: LocalCommand);
     /// Streams to `address` over every receiver (`None`: back to the
     /// receivers, automatic).

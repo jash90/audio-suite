@@ -31,7 +31,7 @@ use bridge_engine::now_playing::platform_media_system;
 use bridge_engine::sender_control::{LocalCommand, SenderIdentity};
 use bridge_engine::sender_core::{RingSource, SenderSource};
 use bridge_engine::sender_internet::TailscaleState;
-use bridge_engine::sender_service::{SenderService, SenderServiceConfig};
+use bridge_engine::sender_service::{SenderSelection, SenderService, SenderServiceConfig};
 use bridge_engine::tailscale_monitor::{CliTailscaleProbe, TailscaleMonitor};
 use bridge_engine::{
     receiver_hello, ControlClient, ControlClientConfig, ControlEvent, ControlTarget, OpusPlayoutDecoder,
@@ -114,8 +114,8 @@ impl Engine for LiveEngine {
         self.call(move |w| w.start_sender(request)).unwrap_or_else(|| Err("engine stopped".into()))
     }
 
-    fn stop_sender(&mut self) {
-        self.call(|w| w.stop_sender());
+    fn stop_sender(&mut self) -> Option<SenderSelection> {
+        self.call(|w| w.stop_sender()).flatten()
     }
 
     fn sender_command(&mut self, command: LocalCommand) {
@@ -401,10 +401,8 @@ impl Worker {
         Ok(())
     }
 
-    fn stop_sender(&mut self) {
-        if let Some(session) = self.sender.take() {
-            session.stop();
-        }
+    fn stop_sender(&mut self) -> Option<SenderSelection> {
+        self.sender.take().map(SenderSession::stop)
     }
 
     fn sender_snapshot(&self) -> Option<SenderSnapshot> {
@@ -420,6 +418,7 @@ impl Worker {
                 .as_ref()
                 .is_some_and(|(_, counters)| counters.errors.load(Ordering::Relaxed) > 0),
             media_error: session.media_error.clone(),
+            selection: session.service.selection(),
             at: self.clock.now(),
         })
     }
@@ -494,12 +493,13 @@ struct SenderSession {
 }
 
 impl SenderSession {
-    fn stop(mut self) {
+    fn stop(mut self) -> SenderSelection {
         drop(self.advertisement);
-        self.service.stop();
+        let selection = self.service.stop();
         if let Some((mut device, _)) = self.capture.device.take() {
             device.stop();
         }
+        selection
     }
 }
 

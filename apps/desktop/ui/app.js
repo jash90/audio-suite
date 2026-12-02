@@ -21,10 +21,28 @@ function showError(message) {
   if (message) setTimeout(() => { if (box.textContent === message) box.hidden = true; }, 6000);
 }
 
+// A command that worked clears the error line, unless the settings could
+// not be saved: that stays until a write succeeds (render shows it).
+function clearError() {
+  if (!state?.saveError) showError("");
+}
+
+// The settings write failure from the Rust side, on the error line while
+// it lasts (each poll shows it again); cleared once a write succeeds.
+let shownSaveError = null;
+function renderSaveError(saveError) {
+  if (saveError) {
+    showError(saveError);
+  } else if (shownSaveError && $("error").textContent === shownSaveError) {
+    showError("");
+  }
+  shownSaveError = saveError ?? null;
+}
+
 async function call(command, args = {}) {
   try {
     render(await invoke(command, args));
-    showError("");
+    clearError();
   } catch (error) {
     showError(String(error));
   }
@@ -158,7 +176,7 @@ async function useManualAddress() {
     delete input.dataset.dirty;
     input.removeAttribute("aria-invalid");
     input.value = state.internet.manualAddress ?? "";
-    showError("");
+    clearError();
   } catch (error) {
     // Not when the field was reset meanwhile (it shows the saved address).
     if (input.value === typed) input.setAttribute("aria-invalid", "true");
@@ -274,6 +292,7 @@ function render(next) {
   renderMedia(next.media, next.sender.running);
   renderReceiver(next.receiver);
   $("login").checked = next.settings.launchAtLogin;
+  renderSaveError(next.saveError);
 }
 
 async function refresh() {

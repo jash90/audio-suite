@@ -144,6 +144,10 @@ pub struct UiState {
     pub capture_devices: Vec<CaptureDevice>,
     pub qualities: Vec<Choice>,
     pub latencies: Vec<Choice>,
+    /// Why the settings could not be written (`None`: saved). The change
+    /// is in use anyway; the window shows this on its error line until a
+    /// write succeeds.
+    pub save_error: Option<String>,
 }
 
 pub fn quality_choices() -> Vec<Choice> {

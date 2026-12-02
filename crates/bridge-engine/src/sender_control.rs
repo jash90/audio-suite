@@ -181,6 +181,13 @@ impl SenderController {
         self.selection.stored_selection()
     }
 
+    /// The host chosen on this computer ([`Self::choose_host`]; it wins
+    /// over every receiver). A phone's `connect` or a receiver pick clears
+    /// it.
+    pub fn chosen_host(&self) -> Option<&str> {
+        self.selection.stored_host()
+    }
+
     /// The gain the audio path applies (Swift `VolumeGate`: 0 when muted).
     pub fn gain(&self) -> f32 {
         if self.muted {
@@ -667,14 +674,33 @@ mod tests {
         // A chosen host clears the pick; a phone's connect clears the host.
         c.choose_host(Some("192.0.2.10"), 0.6);
         assert_eq!(c.selected_receiver(), None);
+        assert_eq!(c.chosen_host(), Some("192.0.2.10"));
         c.handle(1, ControlMessage::Connect, 0.7);
         assert_eq!(c.selected_receiver(), Some("iPhone B"));
+        assert_eq!(c.chosen_host(), None);
         assert_eq!(c.stream_target(), Some(&ReceiverTarget::Service("iPhone B".into())));
         c.local(LocalCommand::SelectReceiver(None), 0.8);
         assert_eq!(c.selected_receiver(), None);
         // A pick given at start.
         let stored = SenderController::new(c.identity().clone(), Some("iPhone A"), StreamQuality::Opus96, 0.0);
         assert_eq!(stored.selected_receiver(), Some("iPhone A"));
+    }
+
+    /// A phone whose hello names no receiver: its `connect` goes back to
+    /// automatic and drops a chosen host, as Swift's `selectReceiver("")`;
+    /// the empty name is never a pick.
+    #[test]
+    fn a_connect_without_a_receiver_name_is_automatic_never_an_empty_pick() {
+        let mut c = controller();
+        c.receivers_changed(&["iPhone A".into(), "iPhone B".into()], 0.0);
+        c.local(LocalCommand::SelectReceiver(Some("iPhone A".into())), 0.1);
+        c.session_opened(1, peer());
+        c.handle(1, hello("P1", ""), 0.2);
+        c.handle(1, ControlMessage::Connect, 0.3);
+        assert_eq!((c.selected_receiver(), c.chosen_host()), (None, None));
+        c.choose_host(Some("192.0.2.10"), 0.4);
+        c.handle(1, ControlMessage::Connect, 0.5);
+        assert_eq!((c.selected_receiver(), c.chosen_host()), (None, None));
     }
 
     #[test]
