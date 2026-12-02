@@ -95,9 +95,9 @@ struct RustPlaybackEngineTests {
         }
         #expect(output.isAt(Self.level), "first sender not adopted: \(engine.statsJSONLine())")
 
-        // The first Mac goes quiet (its last datagram may still be in
-        // flight: let it land); another one streams for 1 s.
-        usleep(200_000)
+        // The first Mac goes quiet: wait until every datagram it sent has
+        // landed (one frame each); then another one streams for 1 s.
+        #expect(waitUntil { engine.jitterStats.received == steps }, "\(engine.statsJSONLine())")
         let receivedBefore = engine.jitterStats.received
         var heardOther = false
         for _ in 0..<200 {
@@ -107,14 +107,45 @@ struct RustPlaybackEngineTests {
             if output.isAt(Self.otherLevel) { heardOther = true }
         }
         #expect(!heardOther)
-        let line = engine.statsJSONLine()
-        #expect(engine.jitterStats.received == receivedBefore, "\(line)")
-        // Every datagram of the other Mac was dropped by the source gate.
-        #expect(line.contains("\"foreignDropped\":200,"), "\(line)")
+        // Every datagram of the other Mac lands in the gate's drop count,
+        // and none in the jitter buffer.
+        #expect(waitUntil { engine.statsJSONLine().contains("\"foreignDropped\":200,") }, "\(engine.statsJSONLine())")
+        #expect(engine.jitterStats.received == receivedBefore, "\(engine.statsJSONLine())")
     }
 }
 
-@Suite struct RustServiceAdvertiserTests {
+/// Polls `condition` every 10 ms for up to `timeout` seconds (a loaded
+/// host delays the receive thread).
+private func waitUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !condition() {
+        if Date() >= deadline { return false }
+        usleep(10_000)
+    }
+    return true
+}
+
+@Suite(.serialized) @MainActor struct RustServiceAdvertiserTests {
+    /// The DNSServiceRegister callback reaches the advertiser (registered
+    /// name, `.advertising`), and `stop` ends it. Registers a unique name
+    /// on an unused port for a moment; nothing listens there.
+    @Test func registersAndStops() async {
+        let advertiser = RustServiceAdvertiser()
+        let name = "RustAdvertiserTest \(UInt32.random(in: 0...UInt32.max))"
+        advertiser.start(name: name, port: 49_999)
+        let advertisement = ReceiverAdvertisement.shared
+        let deadline = Date().addingTimeInterval(10)
+        while advertisement.status != .advertising, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(advertisement.status == .advertising)
+        #expect(advertisement.registeredName == name)
+        #expect(advertisement.port == 49_999)
+        advertiser.stop()
+        #expect(advertisement.status == .starting)
+        #expect(advertisement.registeredName == nil)
+    }
+
     /// A failed Bonjour registration is retried after 1, 2, 4, 8, 16 and
     /// 30 s, then given up (bounded).
     @Test func retryBackoffIsBoundedAndCapped() {

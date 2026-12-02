@@ -213,9 +213,9 @@ private final class RustEventLogger: SuiteCore.ReceiverListener {
 /// path. Callbacks arrive on the main queue.
 ///
 /// A failed registration (at the call or later in the callback, e.g. the
-/// daemon restarted) is retried with a backoff of 1, 2, 4, 8, 16 and 30 s,
-/// then given up until the next `start`; a success resets the backoff and
-/// `stop` cancels a pending retry. Without the retry the Mac could not find
+/// daemon restarted) is retried with a backoff of 1, 2, 4, 8, 16 and 30 s
+/// (about a minute), then given up until the next `start` (today: the next
+/// launch); a success resets the backoff and `stop` cancels a pending retry. Without the retry the Mac could not find
 /// the phone until the app was reopened.
 @MainActor
 final class RustServiceAdvertiser {
@@ -236,9 +236,11 @@ final class RustServiceAdvertiser {
     private let logger = Logger(subsystem: "dev.jash90.MacAudioBridge", category: "rust-engine")
 
     /// Registers `name` on `port`; failures are reported to
-    /// `ReceiverAdvertisement` and the log, and retried.
+    /// `ReceiverAdvertisement` and the log, and retried. A no-op while
+    /// registered or while a retry is pending; after the retries ran out it
+    /// starts a fresh cycle.
     func start(name: String, port: UInt16) {
-        guard registration == nil else { return }
+        guard service == nil, pendingRetry == nil else { return }
         registration = (name, port)
         retryAttempt = 0
         register()
