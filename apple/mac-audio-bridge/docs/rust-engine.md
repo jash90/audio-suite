@@ -1,0 +1,121 @@
+# Rust playback engine (debug A/B)
+
+The iOS receiver can play through the Rust engine from audio-suite
+(`crates/suite-ffi`, wrapped as the SwiftPM package `apple/SuiteCore`) instead of
+the Swift one. This is for A/B listening tests only: it exists in **Debug builds
+of the `ReceiverRust` target**, is off by default, and release builds always
+play through Swift.
+
+## How it is wired
+
+- `PlaybackEngine` (`Apps/Receiver-iOS/Audio/PlaybackEngine.swift`) is what
+  `AudioOutput` plays: the `AVAudioSourceNode` render block plus restart, fade-out
+  and the playout counters.
+  - `SwiftPlaybackEngine`: `UDPReceiver` → `JitterBuffer` → `PCMFrameReader`.
+  - `RustPlaybackEngine` (`RustPlaybackEngine.swift`): SuiteCore's `Receiver` owns the UDP
+    socket, the jitter buffer and the decoder. The render block calls
+    `suite_ffi_render` with the renderer's handle. No UniFFI call runs on the audio thread.
+- Both engines share the rest:
+  - the audio session and `AVAudioEngine` (`AudioOutput`);
+  - interruption, route and media-services handling (`PlaybackController`);
+  - the watchdog. The Rust session runs with `watchdog: false`, and the app's
+    `PlaybackWatchdog` reads the Rust counters, so both arms restart under the same rules.
+  - The control connections to the Macs (`SourcesModel`).
+- With Rust on, the Swift `UDPReceiver` is not started. The app registers
+  `_macaudiobridge._udp` on the Rust socket's port with `DNSServiceRegister`.
+  The service has the same name and TXT record as the Swift listener.
+- The engine is chosen once at launch from the UserDefaults key `debugRustPlaybackEngine`:
+  - Settings → Developer → "Rust playback engine" (shown only in Debug `ReceiverRust` builds);
+  - or the launch argument `-debugRustPlaybackEngine YES`.
+  - Change it, then quit and reopen the app. If the Rust session fails to start, the app
+    logs it and plays through Swift; Settings shows the engine in use.
+
+## Why a separate target, opt-in at generation time
+
+SwiftPM resolves packages for the whole project. If `project.yml` always referenced
+SuiteCore, a checkout without audio-suite (or without the built XCFramework) could
+not resolve packages, and every scheme would break, including Sender and Driver.
+A second scheme or build configuration in the same project would not avoid that.
+
+So the default `xcodegen generate` produces the project with no SuiteCore reference
+at all. Its `project.pbxproj` was checked to be identical with and without the
+include line in `project.yml`.
+`project.yml` includes `config/xcodegen-suitecore.yml` only when `MAB_SUITECORE=YES`
+is set at generation time. That file adds:
+
+- the local package `SuiteCore`, path from `SUITECORE_PACKAGE_PATH`;
+- the target `ReceiverRust`:
+  - same sources, bundle id and name as `Receiver`, so the Mac sees the same phone;
+  - built with the Swift compilation condition `SUITECORE`;
+  - arm64 simulator only, because the XCFramework has no x86_64 slice;
+- the scheme `Receiver-Rust`.
+
+The Rust code compiles only under `SUITECORE && DEBUG`, so a Release build of
+`ReceiverRust` contains no Rust engine. The default `Receiver` scheme is unchanged.
+Nothing from audio-suite is committed here.
+
+## Building the Rust variant
+
+1. In an audio-suite checkout (needs Xcode, Rust and the targets
+   `aarch64-apple-ios` / `aarch64-apple-ios-sim`), build SuiteCore's app variant:
+
+   ```bash
+   scripts/build-suitecore.sh
+   ```
+
+   It installs `apple/SuiteCore/Artifacts/app/SuiteFFI.xcframework` and
+   `Sources/SuiteCore/Generated/app/suite_ffi.swift`. Both are gitignored and must
+   come from the same build. Rebuild after pulling audio-suite changes.
+2. Here, generate the project with the Rust target. The default audio-suite location
+   is `../audio-suite`; pass a path or set `AUDIO_SUITE_DIR` otherwise:
+
+   ```bash
+   scripts/generate-rust-receiver.sh [path/to/audio-suite]
+   xcodebuild -project MacAudioBridge.xcodeproj -scheme Receiver-Rust \
+     -destination 'generic/platform=iOS' build
+   ```
+
+   Or open the project and run the `Receiver-Rust` scheme on the phone (Debug).
+3. Plain `xcodegen generate` returns to the project without SuiteCore.
+
+## A/B live test
+
+Use the same Mac, source material, phone, headphones, room and latency mode
+(Settings → Delay) for both runs. Only the engine changes.
+
+1. Install the Debug `Receiver-Rust` build on the phone. Start one long piece of
+   audio on the Mac, for example a playlist or a long video, sent to
+   "iPhone (Mac Audio Bridge)".
+2. **Swift run:** in Settings → Developer, turn "Rust playback engine" off. Quit and
+   reopen the app and check "Playing through: Swift". Listen for 10 minutes and note
+   every audible dropout, click or drift.
+3. **Rust run:** turn the toggle on, then quit and reopen the app. Check
+   "Playing through: Rust (SuiteCore)" and that the Mac reconnects; it follows the
+   Bonjour port. Listen for 10 minutes the same way.
+4. Optional: repeat both runs in the opposite order, to rule out the time of day and
+   Wi-Fi conditions.
+5. Compare:
+   - **Live (Details tab):** buffer, output and total latency, lost %, underruns,
+     rebuffers, concealed frames, jitter and the p95 delay.
+   - **Log:** Settings → Share stats log (`stats.jsonl`, one line per second).
+     - Rust lines carry `"engine": "rust"`; Swift lines have no `engine` key.
+     - Over each 10-minute window, take the growth of the cumulative counters:
+       `underruns`, `underrunFrames`, `rebuffers`, `lost`, `concealedFrames`,
+       `engineRestarts`.
+     - Take the median and p95 of `outputMs` and `depthFrames`. On Rust lines also
+       take `totalLatencyMs`.
+     - Keep `delayP95Ms`, `maxInterArrivalGapMs` and `route` next to the counters, to
+       separate network trouble from engine trouble.
+   - Rust lines also report the render callback timing: `maxRenderMs`,
+     `maxCallbackGapMs` and `contendedRenders`.
+
+Known differences while Rust plays. Account for them when you compare the runs:
+
+- **No source gate.** The Rust session adopts whichever Mac streams (one Mac per
+  session); the Swift arbiter's gate is bypassed.
+- **No phone microphone.** "Talk through iPhone" is not restored at launch and
+  sends nothing.
+- **No voice traffic class on the socket.** The Swift listener uses
+  `.interactiveVoice`, which can tighten Wi-Fi delay. Rust's socket does not set it yet.
+- **Expensive path is fixed at start.** Cellular / hotspot changes reach the Mac
+  through `SourcesModel`'s hello, but not the Rust keepalive flag.

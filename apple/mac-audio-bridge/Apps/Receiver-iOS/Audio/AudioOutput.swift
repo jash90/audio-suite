@@ -1,15 +1,13 @@
 import AVFoundation
 import BridgeCore
 import Foundation
-import Synchronization
 
-/// Plays the jitter buffer through an `AVAudioSourceNode` (48 kHz stereo,
-/// deinterleaved Float32 render format) via a `PCMFrameReader`, which turns
-/// the jitter buffer's 5 ms playout slots into arbitrary-size render reads
-/// with smooth concealment (fades and crossfades, never a hard step). The render block only touches preallocated
-/// state — no allocation, no Swift concurrency; the jitter buffer's short
-/// unfair lock is the only synchronization it meets, plus one relaxed atomic
-/// counter.
+/// Plays a `PlaybackEngine` through an `AVAudioSourceNode` (48 kHz stereo,
+/// deinterleaved Float32 render format). The engine supplies the render
+/// block and the playout state (the Swift engine: the jitter buffer read
+/// through a `PCMFrameReader`, with smooth concealment — fades and
+/// crossfades, never a hard step); this class owns the session and the
+/// `AVAudioEngine` for every engine.
 ///
 /// Lifecycle is driven by `PlaybackController`: `start()` is idempotent in
 /// effect and safe to call again whenever the engine may have stopped (it
@@ -57,8 +55,7 @@ final class AudioOutput {
         var voiceProcessing: Bool
     }
 
-    private let jitterBuffer: JitterBuffer
-    private let renderContext: RenderContext
+    private let playbackEngine: any PlaybackEngine
     private var engine = AVAudioEngine()
     private var sourceNode: AVAudioSourceNode?
     private var sinkNode: AVAudioSinkNode?
@@ -80,16 +77,14 @@ final class AudioOutput {
         channels: AVAudioChannelCount(AudioFormat.channelCount),
         interleaved: false)!
 
-    init(jitterBuffer: JitterBuffer) {
-        self.jitterBuffer = jitterBuffer
-        self.renderContext = RenderContext(
-            frameReader: PCMFrameReader(source: Self.makeFrameSource(jitterBuffer: jitterBuffer)))
+    init(playbackEngine: any PlaybackEngine) {
+        self.playbackEngine = playbackEngine
     }
 
     /// Fraction (in frames, 0..<1) of the playout frame currently being
     /// rendered — the "partially played frame" part of the latency readout.
     var partiallyPlayedFrames: Double {
-        renderContext.frameReader.partiallyPlayedFrames
+        playbackEngine.partiallyPlayedFrames
     }
 
     /// Whether the engine's IO is running (false after an interruption, a
@@ -99,7 +94,12 @@ final class AudioOutput {
     /// Render callbacks since launch (relaxed atomic written by the render
     /// thread).
     var renderCallCount: Int {
-        renderContext.renderCalls.load(ordering: .relaxed)
+        playbackEngine.renderCallCount
+    }
+
+    /// Jitter-buffer counters of the engine (the watchdog's input).
+    var jitterStats: JitterBufferStats {
+        playbackEngine.jitterStats
     }
 
     /// The engine whose configuration-change notifications matter; compared
@@ -156,7 +156,7 @@ final class AudioOutput {
         } else {
             node = AVAudioSourceNode(
                 format: renderFormat,
-                renderBlock: Self.makeRenderBlock(context: renderContext))
+                renderBlock: playbackEngine.makeRenderBlock())
             engine.attach(node)
             sourceNode = node
         }
@@ -180,8 +180,7 @@ final class AudioOutput {
         }
 
         // Fresh run: anything buffered while the engine was down is stale.
-        jitterBuffer.reset()
-        renderContext.restart()
+        playbackEngine.restart()
         captureContext.ring.reset()
 
         engine.prepare()
@@ -249,7 +248,7 @@ final class AudioOutput {
 
     /// Ramps the output to silence within 10 ms (before a rebuild).
     func beginFadeOut() {
-        renderContext.fadeOut.store(true, ordering: .relaxed)
+        playbackEngine.beginFadeOut()
     }
 
     /// Discards the engine and its node and creates fresh ones — required
@@ -275,38 +274,16 @@ final class AudioOutput {
 
     /// Concealment counters of the playout reader (relaxed snapshot).
     var concealmentStats: ConcealmentStats {
-        renderContext.frameReader.stats
+        playbackEngine.concealmentStats
     }
 
     /// Codec and frame size of the stream being played (nil before the
     /// first frame).
     var playoutStream: PlayoutStream? {
-        renderContext.frameReader.stream
+        playbackEngine.playoutStream
     }
 
     // MARK: - Realtime callback
-
-    /// The reader's playout source, built in a nonisolated context so it
-    /// carries no actor isolation: it runs on the render thread and only
-    /// calls the jitter buffer's realtime pop, which copies the payload into
-    /// the reader's preallocated buffers (no `Data` reaches the render
-    /// thread, so none is freed there).
-    nonisolated private static func makeFrameSource(jitterBuffer: JitterBuffer) -> PCMFrameReader.Source {
-        { payload, skippedPayload in
-            jitterBuffer.pop(payload: payload, skippedPayload: skippedPayload)
-        }
-    }
-
-    /// Builds the render block in a nonisolated context so it carries no actor
-    /// isolation; CoreAudio invokes it on the render thread, where hopping,
-    /// allocating and locking are forbidden. It only touches the preallocated,
-    /// Sendable `RenderContext`.
-    nonisolated private static func makeRenderBlock(context: RenderContext) -> AVAudioSourceNodeRenderBlock {
-        { _, _, frameCount, audioBufferList in
-            context.render(into: audioBufferList, frameCount: Int(frameCount))
-            return noErr
-        }
-    }
 
     /// The capture sink's block, built nonisolated (it runs on the render
     /// thread): only the preallocated capture context is touched.
@@ -315,88 +292,5 @@ final class AudioOutput {
             context.capture(audioBufferList, frameCount: Int(frameCount))
             return noErr
         }
-    }
-}
-
-/// Realtime state captured by the render block: the playout reader, a
-/// preallocated interleaved scratch frame and the render-call counter.
-private final class RenderContext: @unchecked Sendable {
-    let frameReader: PCMFrameReader
-    /// Render callbacks served; read by the watchdog and the stats.
-    let renderCalls = Atomic<Int>(0)
-    /// Set before a rebuild: the output ramps to silence (10 ms) and stays
-    /// there; cleared by `restart`.
-    let fadeOut = Atomic<Bool>(false)
-    private var outputGain: Float = 1
-    private static let fadeStep: Float = 1 / 480
-    private let scratch: UnsafeMutablePointer<Float>
-    private static let scratchSamples = 8_192
-
-    init(frameReader: PCMFrameReader) {
-        self.frameReader = frameReader
-        self.scratch = UnsafeMutablePointer<Float>.allocate(capacity: Self.scratchSamples)
-        self.scratch.initialize(repeating: 0, count: Self.scratchSamples)
-    }
-
-    deinit {
-        scratch.deallocate()
-    }
-
-    /// Called from the render thread. Fills `list` with audio or silence; the
-    /// reader's concealment and buffering rules produce the silence cases.
-    func render(into list: UnsafeMutablePointer<AudioBufferList>, frameCount: Int) {
-        renderCalls.add(1, ordering: .relaxed)
-
-        // Index the variable-length list in place via its dedicated pointer view —
-        // copying the struct out would leave only one AudioBuffer of storage.
-        let buffers = UnsafeMutableAudioBufferListPointer(list)
-
-        // Default to silence; decoded samples overwrite the prefix below.
-        for buffer in buffers {
-            if let data = buffer.mData {
-                memset(data, 0, Int(buffer.mDataByteSize))
-            }
-        }
-
-        // The reader serves any request size (render quanta are not
-        // necessarily a multiple of one 5 ms frame) and never runs dry.
-        let samplesNeeded = min(frameCount * AudioFormat.channelCount, Self.scratchSamples)
-        frameReader.read(into: scratch, sampleCount: samplesNeeded)
-        let frames = samplesNeeded / AudioFormat.channelCount
-        if fadeOut.load(ordering: .relaxed) || outputGain < 1 {
-            let goal: Float = fadeOut.load(ordering: .relaxed) ? 0 : 1
-            var gain = outputGain
-            for frame in 0..<frames {
-                gain = goal < gain ? max(goal, gain - Self.fadeStep) : min(goal, gain + Self.fadeStep)
-                for channel in 0..<AudioFormat.channelCount {
-                    scratch[frame * AudioFormat.channelCount + channel] *= gain
-                }
-            }
-            outputGain = gain
-        }
-
-        if buffers.count == 2 {
-            // Deinterleaved: one mono buffer per channel.
-            for channel in 0..<2 {
-                guard let data = buffers[channel].mData else { continue }
-                let destination = data.assumingMemoryBound(to: Float.self)
-                for frame in 0..<frames {
-                    destination[frame] = scratch[frame * 2 + channel]
-                }
-            }
-        } else if buffers.count == 1, let data = buffers[0].mData {
-            // Interleaved fallback.
-            let destination = data.assumingMemoryBound(to: Float.self)
-            for i in 0..<samplesNeeded {
-                destination[i] = scratch[i]
-            }
-        }
-    }
-
-    /// Re-arms the reader for a fresh run (before the engine starts).
-    func restart() {
-        frameReader.reset()
-        fadeOut.store(false, ordering: .relaxed)
-        outputGain = 1
     }
 }

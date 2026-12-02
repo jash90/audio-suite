@@ -58,6 +58,10 @@ struct SettingsView: View {
                 }
             }
 
+            #if SUITECORE && DEBUG
+            DeveloperSection(engineKind: model.engineKind)
+            #endif
+
             Section {
                 if case .localNetworkDenied = advertisement.status {
                     Label("Local Network access is off, so your Mac can't find this iPhone.", systemImage: "exclamationmark.triangle.fill")
@@ -159,3 +163,33 @@ private struct MicrophoneSection: View {
             set: { on in Task { await mic.setArmed(on, byUser: true) } })
     }
 }
+
+#if SUITECORE && DEBUG
+/// Debug builds of the `ReceiverRust` target only: the A/B switch between
+/// the Swift and the Rust (SuiteCore) playback engine. The choice is read at
+/// launch, so it applies after the app is reopened.
+private struct DeveloperSection: View {
+    let engineKind: PlaybackEngineKind
+    @AppStorage(PlaybackEngineKind.userDefaultsKey) private var rustRequested = false
+
+    var body: some View {
+        Section {
+            Toggle(isOn: $rustRequested) {
+                Label("Rust playback engine", systemImage: "gearshape.2")
+            }
+            LabeledContent("Playing through") {
+                Text(engineKind == .rust ? "Rust (SuiteCore)" : "Swift")
+            }
+            if rustRequested != (engineKind == .rust) {
+                Text("Quit and reopen the app to switch. If it stays on Swift, the Rust engine failed to start (see the log).")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+            }
+        } header: {
+            Text("Developer")
+        } footer: {
+            Text("Debug builds only. With the Rust engine the Mac sees one source at a time and the iPhone mic is off.")
+        }
+    }
+}
+#endif

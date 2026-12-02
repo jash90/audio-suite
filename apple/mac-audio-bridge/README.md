@@ -17,6 +17,10 @@ xcodebuild -project MacAudioBridge.xcodeproj -scheme Receiver -destination 'gene
 cd Packages/BridgeCore && swift test
 ```
 
+The receiver can also be built with the Rust engine from audio-suite for A/B
+tests (Debug only, opt-in when generating the project): see
+[docs/rust-engine.md](docs/rust-engine.md).
+
 Install the driver (sudo; builds the Driver scheme if needed):
 
 ```bash

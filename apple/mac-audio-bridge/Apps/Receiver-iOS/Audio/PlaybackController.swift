@@ -90,7 +90,6 @@ final class PlaybackController {
         var stream: PlayoutStream?
     }
 
-    private let jitterBuffer: JitterBuffer
     private let output: AudioOutput
     private let logger = Logger(subsystem: "dev.jash90.MacAudioBridge", category: "playback")
     private let observerTokens = ObserverTokens()
@@ -183,11 +182,10 @@ final class PlaybackController {
     }
 
     init(
-        jitterBuffer: JitterBuffer,
+        playbackEngine: any PlaybackEngine,
         backgroundTimeProvider: any BackgroundTimeProviding = ApplicationBackgroundTime()
     ) {
-        self.jitterBuffer = jitterBuffer
-        output = AudioOutput(jitterBuffer: jitterBuffer)
+        output = AudioOutput(playbackEngine: playbackEngine)
         backgroundTime = BackgroundTimeHolder(
             provider: backgroundTimeProvider, name: "Retry the audio resume")
         backgroundTime.onExpired = { [weak self] in
@@ -609,7 +607,7 @@ final class PlaybackController {
     /// One supervision tick: render-rate telemetry and the watchdog.
     private func supervise() {
         let now = elapsedSeconds()
-        let stats = jitterBuffer.stats
+        let stats = output.jitterStats
         let renderCalls = output.renderCallCount
 
         let rateWindow = now - rateWindowStart

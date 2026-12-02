@@ -1,5 +1,6 @@
 import AVFoundation
 import BridgeCore
+import os
 import SwiftUI
 
 /// Wires the UDP receiver and audio output to the shared jitter buffer and
@@ -54,8 +55,19 @@ final class ReceiverModel: ObservableObject {
     /// "Talk through iPhone".
     let mic: MicrophoneModel
 
+    /// The engine playing this launch: `PlaybackEngineKind.requested`, or
+    /// Swift when the Rust engine could not start.
+    let engineKind: PlaybackEngineKind
+
     private let jitterBuffer = JitterBuffer(config: .latency(.balanced))
     private let receiver: UDPReceiver
+    private let playbackEngine: any PlaybackEngine
+    #if SUITECORE && DEBUG
+    /// The Rust session (A/B debug builds only); it owns the UDP socket, so
+    /// `receiver` is not started while it plays.
+    private let rustEngine: RustPlaybackEngine?
+    private let rustAdvertiser = RustServiceAdvertiser()
+    #endif
     /// Owns the audio engine and keeps it running across interruptions,
     /// route changes and media-services resets.
     private let playback: PlaybackController
@@ -84,7 +96,16 @@ final class ReceiverModel: ObservableObject {
 
     init() {
         receiver = UDPReceiver(jitterBuffer: jitterBuffer)
-        playback = PlaybackController(jitterBuffer: jitterBuffer)
+        #if SUITECORE && DEBUG
+        let rust = PlaybackEngineKind.requested == .rust ? Self.startRustEngine() : nil
+        rustEngine = rust
+        playbackEngine = rust ?? SwiftPlaybackEngine(jitterBuffer: jitterBuffer)
+        engineKind = rust == nil ? .swift : .rust
+        #else
+        playbackEngine = SwiftPlaybackEngine(jitterBuffer: jitterBuffer)
+        engineKind = .swift
+        #endif
+        playback = PlaybackController(playbackEngine: playbackEngine)
         sources = SourcesModel(receiver: receiver)
         mic = MicrophoneModel(playback: playback, sources: sources, receiver: receiver)
         sources.localMediaHandler = { [weak playback] command, macIsPlaying in
@@ -123,14 +144,30 @@ final class ReceiverModel: ObservableObject {
         ipAddress = Self.wiFiIPv4Address()
         playback.start()
         do {
-            try receiver.start()
+            try startNetwork()
             phase = .running
             sources.start()
             startStatsLoop()
-            mic.restoreAtLaunch()
+            // The Rust session has no mic path: the phone mic needs the
+            // Swift receiver's sender flows.
+            if engineKind == .swift {
+                mic.restoreAtLaunch()
+            }
         } catch {
             phase = .failed("Start failed: \(error.localizedDescription)")
         }
+    }
+
+    /// Swift engine: the `UDPReceiver` listener (which advertises itself).
+    /// Rust engine: its socket is bound already; advertise its port.
+    private func startNetwork() throws {
+        #if SUITECORE && DEBUG
+        if let rustEngine {
+            rustAdvertiser.start(name: ReceiverIdentity.serviceName(), port: rustEngine.udpPort)
+            return
+        }
+        #endif
+        try receiver.start()
     }
 
     /// Main-actor loop (the model is @MainActor, so the task inherits it):
@@ -162,6 +199,12 @@ final class ReceiverModel: ObservableObject {
     func setLatencyMode(_ mode: JitterLatencyMode) {
         guard mode != latencyMode else { return }
         latencyMode = mode
+        #if SUITECORE && DEBUG
+        if let rustEngine {
+            rustEngine.setLatencyMode(mode)
+            return
+        }
+        #endif
         receiver.setLatencyMode(mode)
         jitterBuffer.applyConfig(receiver.profile.jitterConfig(mode))
     }
@@ -169,8 +212,10 @@ final class ReceiverModel: ObservableObject {
     /// Pulls latency and loss snapshots for the UI — called 2×/s by the
     /// model's stats loop.
     func refreshStats() {
-        let stats = jitterBuffer.stats
         let session = AVAudioSession.sharedInstance()
+        playbackEngine.setOutputLatency(ioBuffer: session.ioBufferDuration, output: session.outputLatency)
+        let stats = playbackEngine.jitterStats
+        let network = networkCounters()
 
         // Jitter-buffer depth plus the frame currently being rendered.
         let bufferFrames = Double(stats.depthFrames) + playback.partiallyPlayedFrames
@@ -196,32 +241,68 @@ final class ReceiverModel: ObservableObject {
         let audio = playback.snapshot
         concealedCount = audio.concealment.concealedFrames
         codecDescription = audio.stream?.displayName
-        malformedCount = receiver.malformedCount
-        foreignCount = receiver.foreignCount
+        malformedCount = network.malformed
+        foreignCount = network.foreign
         outputRoute = session.currentRoute.outputs.first?.portName
         engineRunning = playback.isEngineRunning
         engineRestarts = audio.engineRestarts
-        let profile = receiver.profile
+        let profile = network.profile
         if streamProfile != profile { streamProfile = profile }
-        let path = currentPath()
+        let path = currentPath(network)
         if streamPath != path { streamPath = path }
+    }
+
+    /// The UDP side's readings: the Swift `UDPReceiver`, or the Rust
+    /// session when it plays.
+    private struct NetworkCounters {
+        var malformed: Int
+        var foreign: Int
+        var datagrams: Int
+        var bytes: Int
+        var senderKind: NetworkAddressKind?
+        var secondsSinceLastAudio: TimeInterval?
+        var profile: StreamProfile
+    }
+
+    private func networkCounters() -> NetworkCounters {
+        #if SUITECORE && DEBUG
+        if let rustEngine {
+            let stats = rustEngine.stats()
+            return NetworkCounters(
+                malformed: Int(clamping: stats.malformed),
+                foreign: Int(clamping: stats.foreign),
+                datagrams: Int(clamping: stats.datagrams),
+                bytes: Int(clamping: stats.bytes),
+                senderKind: RustPlaybackEngine.networkKind(stats.senderNetwork),
+                secondsSinceLastAudio: stats.secondsSinceLastAudio,
+                profile: stats.profile == .wan ? .wan : .lan)
+        }
+        #endif
+        return NetworkCounters(
+            malformed: receiver.malformedCount,
+            foreign: receiver.foreignCount,
+            datagrams: receiver.datagramCount,
+            bytes: receiver.byteCount,
+            senderKind: receiver.currentSenderKind,
+            secondsSinceLastAudio: receiver.secondsSinceLastAudio(),
+            profile: receiver.profile)
     }
 
     /// The Mac's view of the path while it streams to us (it knows direct
     /// vs relay), else the class of the sender's address.
-    private func currentPath() -> StreamPath? {
-        guard (receiver.secondsSinceLastAudio() ?? .infinity) < 2 else { return nil }
+    private func currentPath(_ network: NetworkCounters) -> StreamPath? {
+        guard (network.secondsSinceLastAudio ?? .infinity) < 2 else { return nil }
         if let status = sources.active?.status, status.streamingToYou, let path = status.path {
             return path
         }
-        return StreamPath.classify(remoteKind: receiver.currentSenderKind, tailscalePath: nil)
+        return StreamPath.classify(remoteKind: network.senderKind, tailscalePath: nil)
     }
 
     /// 1 Hz: datagrams and bytes received since the last call, with the
     /// path's per-datagram overhead.
-    private func recordUsage() {
-        let datagrams = receiver.datagramCount
-        let bytes = receiver.byteCount
+    private func recordUsage(_ network: NetworkCounters) {
+        let datagrams = network.datagrams
+        let bytes = network.bytes
         usageMeter.record(
             datagrams: datagrams - countedDatagrams, payloadBytes: bytes - countedBytes,
             path: streamPath ?? .local)
@@ -255,12 +336,18 @@ final class ReceiverModel: ObservableObject {
     /// crosses to the writer's utility queue.
     func logStats() {
         guard phase == .running else { return }
-        recordUsage()
-        let stats = jitterBuffer.stats
+        recordUsage(networkCounters())
+        let stats = playbackEngine.jitterStats
         recordRecent(stats)
         let session = AVAudioSession.sharedInstance()
         let outputSeconds = session.outputLatency + session.ioBufferDuration
         let audio = playback.snapshot
+        #if SUITECORE && DEBUG
+        if let rustEngine {
+            logRustStats(rustEngine, audio: audio, session: session)
+            return
+        }
+        #endif
         statsWriter.append(
             StatsLine(
                 timestamp: Date().timeIntervalSince1970,
@@ -318,6 +405,55 @@ final class ReceiverModel: ObservableObject {
             )
         )
     }
+
+    #if SUITECORE && DEBUG
+    /// Starts the Rust session, or returns nil (logged) so the launch falls
+    /// back to the Swift engine.
+    private static func startRustEngine() -> RustPlaybackEngine? {
+        let logger = Logger(subsystem: "dev.jash90.MacAudioBridge", category: "rust-engine")
+        do {
+            let engine = try RustPlaybackEngine(
+                receiverID: SourcesModel.phoneID, advertisedName: ReceiverIdentity.serviceName(),
+                latency: .balanced)
+            logger.notice(
+                "playing through the Rust engine (SuiteCore \(RustPlaybackEngine.version, privacy: .public)), UDP port \(engine.udpPort)")
+            return engine
+        } catch {
+            logger.error("Rust engine failed to start, using the Swift engine: \(String(describing: error), privacy: .public)")
+            return nil
+        }
+    }
+
+    /// The Rust session's JSON line (desktop keys, `"engine": "rust"`) with
+    /// the fields only the app knows (route, interruptions, restarts,
+    /// source, path, data use) merged in, so both A/B arms land in the same
+    /// `stats.jsonl` with comparable keys.
+    private func logRustStats(
+        _ engine: RustPlaybackEngine, audio: PlaybackController.Snapshot, session: AVAudioSession
+    ) {
+        guard
+            let data = engine.statsJSONLine().data(using: .utf8),
+            var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return }
+        let appFields: [String: Any] = [
+            "route": session.currentRoute.outputs.first?.portName ?? "",
+            "latencyMode": latencyMode.rawValue,
+            "engineRunning": audio.engineRunning,
+            "renderCallsPerSec": audio.renderCallsPerSecond,
+            "engineRestarts": audio.engineRestarts,
+            "sessionSampleRate": audio.sessionSampleRate,
+            "routeChanges": audio.routeChanges,
+            "interruptions": audio.interruptions,
+            "source": sources.active?.name ?? "",
+            "path": streamPath?.displayName ?? "",
+            "bytesTotal": usageMeter.totalBytes,
+            "mbPerHour": (usageMeter.megabytesPerHour * 10).rounded() / 10,
+        ]
+        object.merge(appFields) { _, app in app }
+        guard let line = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return }
+        statsWriter.append(encodedLine: line)
+    }
+    #endif
 
     /// The device's Wi-Fi IPv4 address (interface en0), shown so the user can type
     /// it into the Mac app.

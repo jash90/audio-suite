@@ -1,0 +1,30 @@
+# Included by project.yml only when MAB_SUITECORE=YES (paths relative to the
+# repository root). Generate with scripts/generate-rust-receiver.sh, which
+# also sets SUITECORE_PACKAGE_PATH to audio-suite's apple/SuiteCore and checks
+# that its XCFramework is built. See docs/rust-engine.md.
+packages:
+  SuiteCore:
+    path: ${SUITECORE_PACKAGE_PATH}
+targets:
+  # The receiver plus the Rust engine. Same sources, bundle id and name as
+  # `Receiver` (so the Mac sees the same phone); the compilation condition
+  # SUITECORE compiles RustPlaybackEngine.swift and the Debug-only engine
+  # switch. Release builds of this target still play through Swift only.
+  ReceiverRust:
+    templates:
+      - ReceiverApp
+    dependencies:
+      - package: SuiteCore
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) SUITECORE
+        # The XCFramework has arm64 device and Apple-silicon simulator
+        # slices only.
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+schemes:
+  Receiver-Rust:
+    build:
+      targets:
+        ReceiverRust: all
+    run:
+      config: Debug

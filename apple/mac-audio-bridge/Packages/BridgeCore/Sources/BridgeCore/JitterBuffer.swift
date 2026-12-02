@@ -232,6 +232,10 @@ public struct JitterBufferStats: Sendable, Equatable {
     public var delayP95Seconds: Double = 0
     public var delayP99Seconds: Double = 0
     public var delayMaxSeconds: Double = 0
+
+    /// All zero. The app builds one from another engine's counters (the
+    /// debug Rust engine, `RustPlaybackEngine`).
+    public init() {}
 }
 
 /// Payload-agnostic adaptive jitter buffer for `AudioPacket` frames.
