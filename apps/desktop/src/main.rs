@@ -92,6 +92,28 @@ fn select_receiver(state: State<'_, AppState>, receiver: Option<String>) -> Repl
 }
 
 #[tauri::command(async)]
+fn use_manual_address(state: State<'_, AppState>, address: String) -> Reply {
+    lock(&state.core).use_manual_address(&address)
+}
+
+#[tauri::command(async)]
+fn use_receivers(state: State<'_, AppState>) -> Reply {
+    lock(&state.core).use_receivers()
+}
+
+#[tauri::command(async)]
+fn set_media_control(state: State<'_, AppState>, enabled: bool) -> Reply {
+    lock(&state.core).set_media_control(enabled)
+}
+
+/// The Now Playing artwork for `key` as a `data:` URL (kept out of the
+/// polled state; `None`: the picture changed since).
+#[tauri::command(async)]
+fn get_artwork(state: State<'_, AppState>, key: String) -> Result<Option<String>, String> {
+    Ok(lock(&state.core).artwork(&key))
+}
+
+#[tauri::command(async)]
 fn start_receiving(state: State<'_, AppState>, mac: Option<String>) -> Reply {
     lock(&state.core).start_receiving(mac)
 }
@@ -221,6 +243,10 @@ fn main() {
             set_sender_muted,
             set_quality,
             select_receiver,
+            use_manual_address,
+            use_receivers,
+            set_media_control,
+            get_artwork,
             start_receiving,
             stop_receiving,
             set_receiver_volume,

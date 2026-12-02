@@ -62,3 +62,14 @@ button.small[aria-pressed="true"] { background: var(--bad); color: #fff; border-
 .error { margin: 0; padding: 6px 14px; background: var(--bad); color: #fff; font-size: 12px; }
 footer { display: flex; justify-content: space-between; align-items: center; padding: 8px 14px; border-top: 1px solid var(--line); }
 label.check { display: flex; gap: 6px; align-items: center; margin: 0; color: var(--text); font-size: 12px; }
+h2 { font-size: 12px; font-weight: 600; margin: 16px 0 6px; padding-top: 10px; border-top: 1px solid var(--line); }
+.card { background: var(--card); border-radius: 10px; padding: 8px 10px; }
+.card .line { display: flex; gap: 8px; align-items: center; }
+.card .line + .line { margin-top: 4px; }
+.card .line .dot { margin-top: 0; }
+input[type="text"] { flex: 1; min-width: 0; font: inherit; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--text); user-select: text; -webkit-user-select: text; }
+input[type="text"][aria-invalid="true"] { border-color: var(--bad); }
+#manual-back { margin-top: 6px; }
+.nowplaying { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
+.nowplaying img { width: 48px; height: 48px; border-radius: 6px; object-fit: cover; flex: none; }
+.nowplaying .headline, .nowplaying .detail { overflow-wrap: anywhere; }

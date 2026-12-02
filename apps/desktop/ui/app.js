@@ -11,6 +11,8 @@ let selectedMac = null;
 let pollTimer = null;
 // While a slider is dragged, a poll must not move it back.
 let dragging = null;
+// The artwork key shown (the picture is fetched only when it changes).
+let artworkKey = null;
 
 function showError(message) {
   const box = $("error");
@@ -79,6 +81,9 @@ function renderSender(s, settings, devices) {
     receivers.push({ label: `${s.selectedReceiver} (not visible)`, value: s.selectedReceiver });
   }
   fillSelect($("receiver"), receivers, s.selectedReceiver ?? "");
+  const manual = state.internet.useManualAddress;
+  $("receiver-hint").textContent = manual ? `The manual address ${state.internet.manualAddress} is used instead.` : "";
+  $("receiver-hint").hidden = !manual;
   fillSelect($("quality"), state.qualities, s.quality);
   setSlider($("send-volume"), $("send-volume-value"), s.volume, "send");
 
@@ -117,6 +122,72 @@ function renderSender(s, settings, devices) {
   $("stat-data").textContent = `${fmt(s.sessionMegabytes, 1)} MB · ≈ ${fmt(s.megabytesPerHour)} MB/h`;
   $("send-warning").textContent = s.warning ?? "";
   $("send-warning").hidden = !s.warning;
+}
+
+function renderInternet(i) {
+  const dots = { on: "ok", notRunning: "warn" };
+  $("ts-dot").className = `dot ${dots[i.tailscale] ?? ""}`;
+  $("ts-label").textContent = i.tailscaleLabel;
+  $("path-line").hidden = !i.pathLabel;
+  $("path-label").textContent = i.pathLabel ?? "";
+
+  const input = $("manual-address");
+  // A poll must not overwrite what is being typed.
+  if (document.activeElement !== input && !input.dataset.dirty) input.value = i.manualAddress ?? "";
+  $("manual-tag").textContent = i.manualInUse ? "in use" : i.useManualAddress ? "chosen" : "";
+  $("manual-back").hidden = !i.useManualAddress;
+}
+
+async function useManualAddress() {
+  const input = $("manual-address");
+  try {
+    render(await invoke("use_manual_address", { address: input.value }));
+    delete input.dataset.dirty;
+    input.removeAttribute("aria-invalid");
+    input.value = state.internet.manualAddress ?? "";
+    showError("");
+  } catch (error) {
+    input.setAttribute("aria-invalid", "true");
+    showError(String(error));
+  }
+}
+
+async function showArtwork(key) {
+  const image = $("artwork");
+  if (key === artworkKey) return;
+  artworkKey = key;
+  if (!key) {
+    image.hidden = true;
+    image.removeAttribute("src");
+    return;
+  }
+  try {
+    const url = await invoke("get_artwork", { key });
+    if (artworkKey !== key) return;
+    image.hidden = !url;
+    if (url) image.src = url;
+  } catch {
+    image.hidden = true;
+  }
+}
+
+function renderMedia(m, running) {
+  $("media-control").checked = m.enabled;
+  const playing = m.nowPlaying;
+  $("now-playing").hidden = !playing;
+  if (playing) {
+    $("np-title").textContent = playing.title || "Untitled";
+    const by = [playing.artist, playing.app].filter(Boolean).join(" · ");
+    $("np-detail").textContent = `${by}${by ? " · " : ""}${playing.playing ? "playing" : "paused"}`;
+  }
+  showArtwork(playing?.artworkKey ?? null);
+  let text;
+  if (!m.enabled) text = m.note;
+  else if (!running) text = "On: once sending, the phone shows what plays here and its play / pause / next / previous control this Mac's player.";
+  else if (m.forwarding) text = "The phone's play / pause / next / previous reach this Mac's player.";
+  else text = "The phone's play / pause mute this Mac instead.";
+  if (m.enabled && m.note) text = `${text} ${m.note}`;
+  $("media-state").textContent = text ?? "";
 }
 
 function renderReceiver(r) {
@@ -185,6 +256,8 @@ function renderReceiver(r) {
 function render(next) {
   state = next;
   renderSender(next.sender, next.settings, next.captureDevices);
+  renderInternet(next.internet);
+  renderMedia(next.media, next.sender.running);
   renderReceiver(next.receiver);
   $("login").checked = next.settings.launchAtLogin;
 }
@@ -237,6 +310,14 @@ $("device").addEventListener("change", (e) => call("set_capture_device", { devic
 $("receiver").addEventListener("change", (e) => call("select_receiver", { receiver: e.target.value || null }));
 $("quality").addEventListener("change", (e) => call("set_quality", { quality: e.target.value }));
 $("mute").addEventListener("click", () => call("set_sender_muted", { muted: !state?.sender.muted }));
+$("manual-address").addEventListener("input", (e) => {
+  e.target.dataset.dirty = "1";
+  e.target.removeAttribute("aria-invalid");
+});
+$("manual-address").addEventListener("keydown", (e) => { if (e.key === "Enter") useManualAddress(); });
+$("manual-use").addEventListener("click", useManualAddress);
+$("manual-back").addEventListener("click", () => call("use_receivers"));
+$("media-control").addEventListener("change", (e) => call("set_media_control", { enabled: e.target.checked }));
 
 function slider(id, name, command) {
   const input = $(id);

@@ -87,13 +87,77 @@ Not exercised: Start sending and Play here (no audio, no streaming), and the lau
 - **Not live-tested.** Following the task rules, no audio was played and no stream was started from the app. The receiver socket (UDP 49000) and the sender's control port (TCP 49001) were never bound during development.
 - **The app sender and `suite send` must not run together.** They share `sender.conf`, so both advertise the same source id. The app warns when the preferred control port is taken, but it cannot stop the other process.
 - The receiver always follows the default output; there is no output device picker yet. It refuses no device, because the default never resolves to the bridge's virtual device (audio-io falls back to a real output).
-- No Internet mode or manual address (Swift "Manual address", Tailscale peers). The engine is LAN-only (M3 3.6).
-- No media keys, Now Playing or microphone section (M3 3.7, other agents' branches).
+- Internet mode and the Manual address: closed, see "Internet mode and media control" below (what remains is listed there).
+- Now Playing and phone media commands: closed, see the same section. Still missing: media keys on the Mac and a microphone section.
 - The popover is a plain undecorated window, not an `NSPopover`: it has no arrow and no vibrancy (that would need `macOSPrivateApi` or a native plugin).
 - The UI layer (HTML/JS) has no automated tests. Only the Rust state and command layer is tested.
 - The bundle is signed and notarized only by the local release script on a Mac that has the Developer ID certificate and a notarytool profile. CI does not build it. The System Audio Recording and Local Network permissions are granted per signed binary, so a `cargo run` build and the installed app each ask once.
 - Windows and Linux: not built. Tauri on Linux needs webkit2gtk, so `scripts/check-targets.sh` excludes both desktop crates from the Android workspace check (documented there). The desktop crates are host-only, like `suite-cli`.
 - CI: the `core` job on Windows and Linux runs `cargo test`/`clippy` with `--exclude suite-desktop` (no `icon.ico`, no gtk/webkit2gtk packages there); `suite-desktop-core` is still built and tested on all three OSes, and the Tauri shell on macOS-15.
+
+## Internet mode and media control
+
+Branch `m5-tray-internet-media`, on `main` after the M3.7 merge.
+
+### What changed
+| Part | Where | What |
+|---|---|---|
+| Engine hooks (separate commit) | `crates/bridge-engine` `sender_service.rs`, `receiver_path.rs`, `now_playing.rs` | `SenderService::choose_host(Option<SocketAddr>)` and `SenderServiceConfig::stored_host`: the Swift `chooseHost` of the Manual address, now with a port (`ReceiverPath::set_host_port`; the port defaults to 49000, and a change reconnects). `SenderStatus` gains `tailscale` (the last poll), `host_target` and `media` (`MediaStatus`: can control, problem, Now Playing as the phones get it). `MediaLink::can_control()`. No new decision logic: the selection, the path failover and the media relay are the M3 ones. |
+| Live engine | `apps/desktop-core/src/live.rs` | The app's sender now runs like `suite send`: with the Tailscale probe (own tailnet addresses, direct or relayed path) and with the platform media system unless media control is off. The window's Tailscale line has its own `TailscaleMonitor`, which starts at the first poll of the window and is read without blocking. Nothing polls before the window opens. |
+| Settings | `apps/desktop-core/src/settings.rs` | `manualAddress` (stored as `ip:port`), `useManualAddress`, `mediaControl` (on by default, like `suite send`). The file is now read field by field: a field with the wrong type falls back alone and no longer resets the whole file. A hand-edited address that does not parse is dropped, and then `useManualAddress` is turned off. |
+| Commands | `apps/desktop-core/src/app.rs`, `apps/desktop/src/main.rs` | `use_manual_address(text)` checks the text, saves it and points a running sender at it. `use_receivers()` goes back to the receivers, restores the saved pick and keeps the address. A receiver pick ends the manual address. `set_media_control(on)` restarts a running sender and keeps its mute. `get_artwork(key)` returns the picture as a `data:` URL, so the JPEG stays out of the 1 Hz state. |
+| UI | `apps/desktop/ui` | The Send tab gains an **Internet** card and a **Media control** section. The Internet card shows the Tailscale line (on / not running (reason) / not installed / checking) and, while streaming, the path ("Wi-Fi (LAN)", "Tailscale, direct", "Tailscale, relayed", "Internet", prefixed with "Manual address, " when the manual address is used). Below it: the Manual address field with Use, an "in use" or "chosen" tag, and "Back to receivers on the network". "Stream to" says when the manual address replaces it. Media control has a toggle ("Phone controls this Mac's player"), a Now Playing card (artwork 48 px, title, artist · app · playing or paused) and a line that says whether the phone's play / pause / next / previous reach the player or mute instead, with the adapter note when it is missing. A poll does not overwrite the address while it is being typed. |
+
+The Manual address accepts an IP address (a phone's Tailscale `100.x.y.z` or `fd7a:…` address, or its LAN address), optionally followed by `:port` (IPv6 as `[ip]:port`); without a port it uses 49000. Names are refused with a message. Port 0, unspecified, multicast and broadcast addresses are refused as well. `suite send` has no address option. The engine's Host target only streams to IP literals (no DNS on the control thread), so the field accepts only what the engine can reach.
+
+### Tests
+- `suite-desktop-core` (now 40, up from 17):
+  - settings: defaults, a file from before these fields, one wrong field falling back alone, non-object files, hand-edited addresses, the address parser;
+  - model: base64 `data:` URL, every Tailscale state mapped explicitly (`Unknown` and `ProbeFailed` never show as on), path kinds and labels, the artwork key;
+  - commands: a bad address changes nothing; the address and media flag reach the next start; a port-less address gets 49000; the order of choose-host and receiver pick on a running sender; back to automatic sends no pick; the Internet view (Tailscale, path, manual); media on by default with the adapter note asked once; the toggle restarts only a running sender and keeps the mute; Now Playing and artwork (key changes, stale keys, the picture not in the polled JSON, problem, no media system); settings loaded at start.
+- `bridge-engine`:
+  - `receiver_path`: a host on a chosen port, an unchanged port is no reconnect, `None` goes back to 49000;
+  - loopback `a_chosen_host_and_port_is_streamed_to_without_discovery`: a stored host on the receiver's ephemeral port streams with no Bonjour, `choose_host(None)` stops and choosing it again streams again;
+  - `sender_media`: the status carries the media state that a tray reads.
+- Gates:
+  - `cargo test --workspace`: 680 passed, 0 failed (577 at the first M5 report, plus M3.7 and this branch);
+  - `cargo clippy --workspace --all-targets -- -D warnings`: clean;
+  - `scripts/compat-check.sh` and `scripts/check-targets.sh`: OK (no wire format change).
+- Smoke launch (debug binary, quit by its PID):
+  - the window rendered the new sections, with the real Tailscale state;
+  - the only sockets were mDNS (UDP 5353), with no 49000 or 49001.
+
+### Screenshot (description)
+Debug build, `AUDIO_SUITE_OPEN_WINDOW=1`, idle (no sender started). Not committed, because it shows this machine's names.
+- Under Volume, the Send tab shows the Internet card (a green dot and "Tailscale is on: the phone can be reached over the Internet.").
+- The Media control section sits below it, and the window scrolls to reach it.
+- The Manual address field is empty with its placeholder.
+- The media toggle is on, with the "On: once sending ..." line.
+
+### Remaining gaps
+- No Tailscale MagicDNS names in the Manual address. The Swift sender lets the system resolve them. Here the engine would need a resolver off the control thread, or a lookup in the Tailscale peer list (`InternetMode::addresses_for_host` exists but only serves the claim).
+- The Swift picker's list of Tailscale peers ("<name> — via Tailscale, online") and "Forget" for remote receivers are not in the window. Receivers known only through their tailnet addresses do show up in "Stream to" once the engine lists them.
+- No Internet quality picker on the Mac. The phone sets it, and the Mac follows.
+- While sending, two `tailscale status` pollers run: the window's (every 30 s) and the sender's (10 s while streaming).
+- mediaremote-adapter is still not bundled (bundle branch). Without it, Now Playing stays empty. The note in the window says where the app looks.
+- Media keys on the Mac and a microphone section: not done.
+- Not live-tested (rules of this task): no stream was started, no media command was sent to a player, and UDP 49000 and TCP 49001 were never bound.
+
+### Live-test steps (Internet mode and media)
+1. Stop `suite send`, then start the app (`cargo run -p suite-desktop`). On the Mac and the phone, sign in to the same tailnet. The Send tab should read "Tailscale is on".
+2. **Cellular via Tailscale.** On the phone, turn off Wi-Fi and keep Tailscale on. In the app, type the phone's Tailscale address (for example `100.64.0.10`; find yours in the Tailscale app), press Use, then Start sending with "iPhone (Mac Audio Bridge)" as the source.
+   - Expect the headline "Streaming to 100.64.0.10", the tag "in use", and "Path: Manual address, Tailscale, direct" (or "relayed").
+   - Expect the packet rate to drop from about 400/s, because the WAN profile sends 20 ms frames.
+   - Play something: the phone plays it over cellular.
+3. Press "Back to receivers on the network". Streaming stops, or moves to the receiver picked under "Stream to" once that is visible.
+4. **Without a typed address.** With the phone back on Wi-Fi, connect from the phone so its hello carries its tailnet addresses. Then turn Wi-Fi off on the phone.
+   - After the liveness timeout, the path switches from "Wi-Fi (LAN)" to "Tailscale, …".
+   - Back on Wi-Fi, it returns to "Wi-Fi (LAN)" once the receiver is seen again.
+5. **Media.** Install Mac Audio Bridge, or set `AUDIO_SUITE_MEDIAREMOTE_ADAPTER`, so the adapter is found. Play music in Music or Spotify, and start sending to the phone.
+   - The Media control card shows the title, artist, app and artwork.
+   - The phone's player and lock screen show the same title and artwork.
+   - Press play / pause, next and previous on the phone, and on its lock screen: the Mac's player follows, and the card updates within a second.
+6. Turn "Phone controls this Mac's player" off. The sender restarts and the mute is kept. Play / pause on the phone now mutes and unmutes the Mac's stream instead, and Now Playing disappears.
 
 ## How to build and run
 ```sh

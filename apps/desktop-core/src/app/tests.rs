@@ -1,7 +1,10 @@
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use bridge_engine::sender_service::SenderStatus;
+use bridge_engine::sender_internet::TailscaleState;
+use bridge_engine::sender_service::{MediaStatus, SenderStatus};
+use bridge_proto::media::NowPlayingInfo;
+use bridge_proto::quality::StreamPath;
 use bridge_proto::selection::LivenessState;
 
 use super::*;
@@ -18,6 +21,9 @@ struct FakeEngine {
     device_scans: std::cell::Cell<usize>,
     mac_scans: usize,
     missing_device: bool,
+    tailscale: TailscaleState,
+    media_note: Option<String>,
+    media_note_asks: std::cell::Cell<usize>,
 }
 
 impl Engine for FakeEngine {
@@ -55,6 +61,9 @@ impl Engine for FakeEngine {
     fn sender_command(&mut self, command: LocalCommand) {
         self.calls.push(format!("sender_command {command:?}"));
     }
+    fn sender_choose_host(&mut self, address: Option<std::net::SocketAddr>) {
+        self.calls.push(format!("sender_choose_host {address:?}"));
+    }
     fn sender_snapshot(&mut self) -> Option<SenderSnapshot> {
         self.sender.clone()
     }
@@ -72,6 +81,13 @@ impl Engine for FakeEngine {
     }
     fn receiver_snapshot(&mut self) -> Option<ReceiverSnapshot> {
         self.receiver.clone()
+    }
+    fn tailscale(&mut self) -> TailscaleState {
+        self.tailscale.clone()
+    }
+    fn media_note(&self) -> Option<String> {
+        self.media_note_asks.set(self.media_note_asks.get() + 1);
+        self.media_note.clone()
     }
 }
 
@@ -151,6 +167,8 @@ fn start_sending_uses_and_persists_the_settings() {
                 quality: StreamQuality::Pcm,
                 volume: 0.4,
                 receiver: Some("Phone ABCD".into()),
+                host: None,
+                media_control: true,
             }
         )]
     );
@@ -430,4 +448,230 @@ fn activity_alone_never_scans_or_discovers() {
     core.activity();
     assert_eq!(core.engine().mac_scans, 0);
     assert_eq!(core.engine().device_scans.get(), 0);
+}
+
+// MARK: - Internet mode and media control
+
+const MANUAL: &str = "100.64.0.10:50123";
+
+fn manual() -> std::net::SocketAddr {
+    MANUAL.parse().unwrap()
+}
+
+/// A running sender whose status says it streams.
+fn streaming(core: &mut Core, status: SenderStatus) {
+    let snapshot = core.engine.sender.as_mut().expect("sending");
+    snapshot.status = SenderStatus { streaming_to: Some("Phone ABCD".into()), ..status };
+}
+
+#[test]
+fn a_bad_manual_address_is_refused_and_changes_nothing() {
+    let (mut core, store, _) = core();
+    for bad in ["", "  ", "my-phone.tailnet.example", "100.64.0.10:0", "100.64.0.10:99999", "0.0.0.0"] {
+        assert!(core.use_manual_address(bad).is_err(), "{bad}");
+    }
+    assert!(store.saved.lock().unwrap().is_none(), "nothing written");
+    assert!(core.engine().calls.is_empty());
+    assert!(!core.state().internet.use_manual_address);
+}
+
+#[test]
+fn the_manual_address_is_saved_and_used_at_the_next_start() {
+    let (mut core, store, _) = core();
+    core.select_receiver(Some("Phone ABCD".into())).unwrap();
+    let state = core.use_manual_address(" 100.64.0.10:50123 ").unwrap();
+    assert!(core.engine().calls.is_empty(), "idle: nothing starts");
+    assert_eq!(saved(&store).manual_address.as_deref(), Some(MANUAL));
+    assert!(saved(&store).use_manual_address);
+    assert_eq!(saved(&store).receiver.as_deref(), Some("Phone ABCD"), "the receiver pick stays for later");
+    assert_eq!(state.internet.manual_address.as_deref(), Some(MANUAL));
+    assert!(state.internet.use_manual_address);
+    assert!(!state.internet.manual_in_use, "not streaming yet");
+
+    core.start_sending(None).unwrap();
+    let call = &core.engine().calls[0];
+    assert!(call.contains(&format!("host: Some({MANUAL})")), "{call}");
+    assert!(call.contains("receiver: Some(\"Phone ABCD\")"), "{call}");
+}
+
+#[test]
+fn a_port_less_address_gets_the_receiver_port() {
+    let (mut core, store, _) = core();
+    core.use_manual_address("192.168.1.20").unwrap();
+    assert_eq!(saved(&store).manual_address.as_deref(), Some("192.168.1.20:49000"));
+}
+
+#[test]
+fn manual_address_and_receiver_picks_reach_a_running_sender() {
+    let (mut core, store, _) = core();
+    core.select_receiver(Some("Phone ABCD".into())).unwrap();
+    core.start_sending(None).unwrap();
+    core.use_manual_address(MANUAL).unwrap();
+    core.use_receivers().unwrap();
+    // Back again, then a receiver pick ends the manual address.
+    core.use_manual_address(MANUAL).unwrap();
+    core.select_receiver(Some("Phone WXYZ".into())).unwrap();
+    // Not in use any more: going "back" twice sends nothing.
+    core.use_receivers().unwrap();
+    assert_eq!(
+        core.engine().calls[1..],
+        [
+            format!("sender_choose_host Some({MANUAL})"),
+            "sender_choose_host None".to_owned(),
+            "sender_command SelectReceiver(Some(\"Phone ABCD\"))".to_owned(),
+            format!("sender_choose_host Some({MANUAL})"),
+            "sender_command SelectReceiver(Some(\"Phone WXYZ\"))".to_owned(),
+        ]
+    );
+    let settings = saved(&store);
+    assert!(!settings.use_manual_address);
+    assert_eq!(settings.manual_address.as_deref(), Some(MANUAL), "the address stays saved");
+}
+
+#[test]
+fn back_to_automatic_sends_no_receiver_pick() {
+    let (mut core, _, _) = core();
+    core.use_manual_address(MANUAL).unwrap();
+    core.start_sending(None).unwrap();
+    core.use_receivers().unwrap();
+    assert_eq!(core.engine().calls[1..], ["sender_choose_host None"]);
+}
+
+#[test]
+fn the_internet_view_shows_tailscale_and_the_path() {
+    let (mut core, _, _) = core();
+    core.engine.tailscale = TailscaleState::NotInstalled;
+    let idle = core.state().internet;
+    assert_eq!(idle.tailscale, "notInstalled");
+    assert_eq!((idle.path, idle.path_label, idle.manual_in_use), (None, None, false));
+    core.engine.tailscale = TailscaleState::Running;
+    assert_eq!(core.state().internet.tailscale, "on");
+
+    core.start_sending(None).unwrap();
+    // Waiting (no target): no path even if the status kept one.
+    core.engine.sender.as_mut().unwrap().status.path = Some(StreamPath::Local);
+    assert_eq!(core.state().internet.path, None);
+    streaming(&mut core, SenderStatus { path: Some(StreamPath::Local), ..Default::default() });
+    let lan = core.state().internet;
+    assert_eq!((lan.path.as_deref(), lan.path_label.as_deref()), (Some("lan"), Some("Wi-Fi (LAN)")));
+    streaming(&mut core, SenderStatus { path: Some(StreamPath::TailscaleRelay), ..Default::default() });
+    assert_eq!(core.state().internet.path.as_deref(), Some("tailnet"));
+    streaming(&mut core, SenderStatus { path: Some(StreamPath::TailscaleDirect), host_target: true, ..Default::default() });
+    let manual = core.state().internet;
+    assert!(manual.manual_in_use);
+    assert_eq!(manual.path.as_deref(), Some("tailnet"));
+    assert_eq!(manual.path_label.as_deref(), Some("Manual address, Tailscale, direct"));
+}
+
+#[test]
+fn media_control_is_on_by_default_and_reaches_the_start() {
+    let (mut core, _, _) = core();
+    core.engine.media_note = Some("Now Playing needs mediaremote-adapter".into());
+    let idle = core.state().media;
+    assert!(idle.enabled);
+    assert_eq!(idle.forwarding, None, "not sending");
+    assert_eq!(idle.note.as_deref(), Some("Now Playing needs mediaremote-adapter"));
+    for _ in 0..3 {
+        core.state();
+    }
+    assert_eq!(core.engine().media_note_asks.get(), 1, "asked once, not on every poll");
+    core.start_sending(None).unwrap();
+    assert!(core.engine().calls[0].contains("media_control: true"));
+}
+
+#[test]
+fn turning_media_control_off_restarts_only_a_running_sender_and_keeps_the_mute() {
+    let (mut core, store, _) = core();
+    core.set_media_control(false).unwrap();
+    assert!(core.engine().calls.is_empty(), "idle: saved only");
+    assert!(!saved(&store).media_control);
+    let off = core.state().media;
+    assert!(!off.enabled);
+    assert!(off.note.unwrap().contains("mutes"));
+    core.start_sending(None).unwrap();
+    assert!(core.engine().calls[0].contains("media_control: false"));
+    core.set_media_control(false).unwrap();
+    assert_eq!(core.engine().calls.len(), 1, "no change: no restart");
+
+    core.engine.sender.as_mut().unwrap().status.muted = true;
+    core.set_media_control(true).unwrap();
+    let calls = &core.engine().calls;
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert_eq!(calls[1], "stop_sender");
+    assert!(calls[2].starts_with("start_sender") && calls[2].contains("media_control: true"));
+    assert_eq!(calls[3], "sender_command SetMuted(true)");
+}
+
+#[test]
+fn now_playing_and_its_artwork_come_from_the_running_sender() {
+    let (mut core, _, _) = core();
+    core.start_sending(None).unwrap();
+    let info = NowPlayingInfo {
+        album: None,
+        app: Some("Player".into()),
+        artist: Some("Artist".into()),
+        artwork: Some(vec![0xFF, 0xD8, 0xFF, 0xE0]),
+        can_control: true,
+        duration: Some(180.0),
+        elapsed: Some(1.0),
+        is_playing: true,
+        title: "Track".into(),
+    };
+    let media = MediaStatus { can_control: true, problem: None, now_playing: Some(info.clone()) };
+    core.engine.sender.as_mut().unwrap().status.media = Some(media.clone());
+    let view = core.state().media;
+    assert_eq!(view.forwarding, Some(true));
+    assert_eq!(view.note, None);
+    let playing = view.now_playing.expect("something plays");
+    assert_eq!((playing.title.as_str(), playing.artist.as_deref(), playing.app.as_deref()), ("Track", Some("Artist"), Some("Player")));
+    assert!(playing.playing);
+    let key = playing.artwork_key.expect("artwork");
+    assert_eq!(core.artwork(&key).as_deref(), Some("data:image/jpeg;base64,/9j/4A=="));
+    assert_eq!(core.artwork("stale"), None);
+    let json = serde_json::to_string(&core.state()).unwrap();
+    assert!(!json.contains("/9j/4A"), "the picture stays out of the polled state");
+
+    // New artwork: a new key, the old one is gone.
+    let mut other = info.clone();
+    other.artwork = Some(vec![1, 2, 3]);
+    core.engine.sender.as_mut().unwrap().status.media =
+        Some(MediaStatus { now_playing: Some(other), ..media.clone() });
+    let new_key = core.state().media.now_playing.unwrap().artwork_key.unwrap();
+    assert_ne!(new_key, key);
+    assert_eq!(core.artwork(&key), None);
+    assert!(core.artwork(&new_key).is_some());
+
+    // The player cannot be controlled, or Now Playing cannot be read.
+    core.engine.sender.as_mut().unwrap().status.media =
+        Some(MediaStatus { can_control: false, problem: Some("adapter missing".into()), now_playing: None });
+    let view = core.state().media;
+    assert_eq!(view.forwarding, Some(false));
+    assert_eq!(view.note.as_deref(), Some("adapter missing"));
+    assert_eq!(view.now_playing, None);
+    assert_eq!(core.artwork(&new_key), None, "no picture without Now Playing");
+
+    // Asked for but the engine has no media system.
+    core.engine.sender.as_mut().unwrap().status.media = None;
+    let view = core.state().media;
+    assert_eq!(view.forwarding, Some(false));
+    assert!(view.note.is_some());
+}
+
+#[test]
+fn internet_and_media_settings_load_at_start() {
+    let store = MemoryStore {
+        initial: Settings {
+            manual_address: Some(MANUAL.into()),
+            use_manual_address: true,
+            media_control: false,
+            ..Settings::default()
+        },
+        ..Default::default()
+    };
+    let mut core = AppCore::new(FakeEngine::default(), store, FakeLogin::default());
+    let state = core.state();
+    assert!(state.internet.use_manual_address && !state.media.enabled);
+    core.start_sending(None).unwrap();
+    let call = &core.engine().calls[0];
+    assert!(call.contains(&format!("host: Some({})", manual())) && call.contains("media_control: false"), "{call}");
 }

@@ -2,8 +2,11 @@
 //! [`crate::live::LiveEngine`] implements it over `bridge-engine`; tests use
 //! a fake, so they never open a device or a socket.
 
+use std::net::SocketAddr;
+
 use bridge_core::JitterLatencyMode;
 use bridge_engine::sender_control::LocalCommand;
+use bridge_engine::sender_internet::TailscaleState;
 use bridge_engine::sender_service::SenderStatus;
 use bridge_proto::quality::StreamQuality;
 
@@ -19,6 +22,10 @@ pub struct SenderRequest {
     pub volume: f32,
     /// The receiver to stream to once visible (`None`: the phone decides).
     pub receiver: Option<String>,
+    /// The manual address in use: wins over every receiver.
+    pub host: Option<SocketAddr>,
+    /// Now Playing and the phone's media commands (a media system).
+    pub media_control: bool,
 }
 
 /// The sender as the engine sees it.
@@ -75,10 +82,21 @@ pub trait Engine: Send {
     fn start_sender(&mut self, request: SenderRequest) -> Result<(), String>;
     fn stop_sender(&mut self);
     fn sender_command(&mut self, command: LocalCommand);
+    /// Streams to `address` over every receiver (`None`: back to the
+    /// receivers, automatic).
+    fn sender_choose_host(&mut self, address: Option<SocketAddr>);
     fn sender_snapshot(&mut self) -> Option<SenderSnapshot>;
 
     fn start_receiver(&mut self, request: ReceiverRequest) -> Result<(), String>;
     fn stop_receiver(&mut self);
     fn set_receiver_volume(&mut self, volume: f32);
     fn receiver_snapshot(&mut self) -> Option<ReceiverSnapshot>;
+
+    /// The last `tailscale status` answer. The first call starts a
+    /// background monitor (`Unknown` until its first poll); nothing polls
+    /// before the window asks.
+    fn tailscale(&mut self) -> TailscaleState;
+    /// Why media control is limited here, before a sender runs (`None`:
+    /// Now Playing and commands are expected to work).
+    fn media_note(&self) -> Option<String>;
 }

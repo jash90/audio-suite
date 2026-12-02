@@ -4,10 +4,13 @@
 
 use std::fs;
 use std::io;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use bridge_proto::quality::StreamQuality;
+use bridge_proto::selection::ReceiverService;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::model::{latency_name, parse_latency};
 
@@ -28,6 +31,14 @@ pub struct Settings {
     pub latency: String,
     /// Off by default; the app changes the login item only when toggled.
     pub launch_at_login: bool,
+    /// The "Manual address": a phone's receiver by IP address and UDP port
+    /// (`ip:port`, IPv6 in brackets), as [`parse_manual_address`] writes it.
+    pub manual_address: Option<String>,
+    /// Stream to [`Self::manual_address`] instead of a Bonjour receiver.
+    pub use_manual_address: bool,
+    /// Now Playing to the phone and its play / pause / next / previous to
+    /// this computer's player (`suite send` without `--no-media-control`).
+    pub media_control: bool,
 }
 
 impl Default for Settings {
@@ -41,8 +52,42 @@ impl Default for Settings {
             receiver_volume: 1.0,
             latency: latency_name(bridge_core::JitterLatencyMode::Balanced).to_owned(),
             launch_at_login: false,
+            manual_address: None,
+            use_manual_address: false,
+            media_control: true,
         }
     }
+}
+
+/// Parses a typed "Manual address": an IP address (a phone's Tailscale
+/// `100.x.y.z` or `fd7a:…`, or its LAN address) with an optional UDP port
+/// (`ip:port`, IPv6 as `[ip]:port`); without one, the receiver's preferred
+/// port. Host names are refused: the sender does not resolve names.
+pub fn parse_manual_address(text: &str) -> Result<SocketAddr, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Type the phone's IP address.".into());
+    }
+    let address = if let Ok(address) = text.parse::<SocketAddr>() {
+        address
+    } else if let Ok(ip) = text.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+        SocketAddr::new(ip, ReceiverService::PREFERRED_PORT)
+    } else if let Some((_, port)) = text.rsplit_once(':').filter(|(host, _)| !host.contains(':') || host.ends_with(']')) {
+        return Err(match port.parse::<u16>() {
+            Ok(_) => format!("\"{text}\" is not an IP address; names are not resolved, use the phone's IP address."),
+            Err(_) => format!("\"{port}\" is not a port (1 to 65535)."),
+        });
+    } else {
+        return Err(format!("\"{text}\" is not an IP address; names are not resolved, use the phone's IP address."));
+    };
+    let ip = address.ip();
+    if address.port() == 0 {
+        return Err("The port must be from 1 to 65535.".into());
+    }
+    if ip.is_unspecified() || ip.is_multicast() || ip == IpAddr::from([255, 255, 255, 255]) {
+        return Err(format!("{ip} is not a phone's address."));
+    }
+    Ok(address)
 }
 
 impl Settings {
@@ -63,7 +108,37 @@ impl Settings {
                 *name = None;
             }
         }
+        self.manual_address =
+            self.manual_address.as_deref().and_then(|text| parse_manual_address(text).ok()).map(|a| a.to_string());
+        self.use_manual_address &= self.manual_address.is_some();
         self
+    }
+
+    /// The manual address while it is in use.
+    pub fn manual_target(&self) -> Option<SocketAddr> {
+        if !self.use_manual_address {
+            return None;
+        }
+        self.manual_address.as_deref().and_then(|text| parse_manual_address(text).ok())
+    }
+
+    /// Reads a settings file leniently: a field of the wrong type falls back
+    /// to its default without taking the other fields with it; unknown
+    /// fields are ignored; anything but a JSON object gives the defaults.
+    pub fn from_json(text: &str) -> Settings {
+        let Ok(Value::Object(file)) = serde_json::from_str::<Value>(text) else { return Settings::default() };
+        let Ok(Value::Object(mut merged)) = serde_json::to_value(Settings::default()) else { return Settings::default() };
+        for (key, value) in file {
+            if !merged.contains_key(&key) {
+                continue;
+            }
+            let mut candidate: Map<String, Value> = merged.clone();
+            candidate.insert(key, value);
+            if serde_json::from_value::<Settings>(Value::Object(candidate.clone())).is_ok() {
+                merged = candidate;
+            }
+        }
+        serde_json::from_value(Value::Object(merged)).unwrap_or_default()
     }
 
     pub fn quality(&self) -> Option<StreamQuality> {
@@ -98,11 +173,7 @@ impl FileSettingsStore {
 
 impl SettingsStore for FileSettingsStore {
     fn load(&self) -> Settings {
-        fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
-            .unwrap_or_default()
-            .sanitized()
+        fs::read_to_string(&self.path).map(|text| Settings::from_json(&text)).unwrap_or_default().sanitized()
     }
 
     fn save(&self, settings: &Settings) -> io::Result<()> {
@@ -141,6 +212,9 @@ mod tests {
             receiver_volume: 0.25,
             latency: "low".into(),
             launch_at_login: true,
+            manual_address: Some("100.64.0.10:49000".into()),
+            use_manual_address: true,
+            media_control: false,
         };
         store.save(&settings).unwrap();
         assert_eq!(store.load(), settings);
@@ -167,5 +241,70 @@ mod tests {
     #[test]
     fn launch_at_login_is_off_by_default() {
         assert!(!Settings::default().launch_at_login);
+    }
+
+    #[test]
+    fn internet_and_media_settings_have_safe_defaults() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.manual_address, None);
+        assert!(!defaults.use_manual_address, "no manual address unless the user chose one");
+        assert!(defaults.media_control, "on, like suite send");
+        // A file from before these settings: the defaults.
+        let old = Settings::from_json(r#"{"quality":"pcm","launchAtLogin":true}"#).sanitized();
+        assert_eq!(old.quality, "pcm");
+        assert!(old.launch_at_login);
+        assert_eq!((old.manual_address, old.use_manual_address, old.media_control), (None, false, true));
+    }
+
+    #[test]
+    fn a_wrong_value_falls_back_alone() {
+        let loaded = Settings::from_json(
+            r#"{"quality":"opus96","mediaControl":"yes","manualAddress":42,"useManualAddress":true,"senderVolume":"loud","latency":"low"}"#,
+        )
+        .sanitized();
+        assert_eq!(loaded.quality, "opus96", "the good fields survive");
+        assert_eq!(loaded.latency, "low");
+        assert!(loaded.media_control, "a string is not a bool: default");
+        assert_eq!(loaded.sender_volume, 1.0);
+        assert_eq!(loaded.manual_address, None);
+        assert!(!loaded.use_manual_address, "nothing to use without an address");
+        for text in ["", "[]", "null", "\"x\"", "{ broken"] {
+            assert_eq!(Settings::from_json(text), Settings::default(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_hand_edited_manual_address_is_checked() {
+        let load = |address: &str, used: bool| {
+            Settings::from_json(&format!(r#"{{"manualAddress":{address:?},"useManualAddress":{used}}}"#)).sanitized()
+        };
+        let good = load(" 100.64.0.10 ", true);
+        assert_eq!(good.manual_address.as_deref(), Some("100.64.0.10:49000"), "normalized, preferred port");
+        assert_eq!(good.manual_target(), Some("100.64.0.10:49000".parse().unwrap()));
+        let off = load("100.64.0.10:50000", false);
+        assert_eq!(off.manual_address.as_deref(), Some("100.64.0.10:50000"), "kept while not in use");
+        assert_eq!(off.manual_target(), None);
+        for bad in ["my-phone.tailnet.example", "100.64.0.10:0", "100.64.0.10:70000", "0.0.0.0", "  "] {
+            let loaded = load(bad, true);
+            assert_eq!((loaded.manual_address.as_deref(), loaded.use_manual_address), (None, false), "{bad}");
+        }
+    }
+
+    #[test]
+    fn manual_addresses_parse_like_suite_receive_sources() {
+        let ok = |text: &str| parse_manual_address(text).unwrap().to_string();
+        assert_eq!(ok("100.64.0.10"), "100.64.0.10:49000");
+        assert_eq!(ok("100.64.0.10:50123"), "100.64.0.10:50123");
+        assert_eq!(ok("192.168.1.20"), "192.168.1.20:49000");
+        assert_eq!(ok("fd7a:115c:a1e0::10"), "[fd7a:115c:a1e0::10]:49000");
+        assert_eq!(ok("[fd7a:115c:a1e0::10]"), "[fd7a:115c:a1e0::10]:49000");
+        assert_eq!(ok("[fd7a:115c:a1e0::10]:50123"), "[fd7a:115c:a1e0::10]:50123");
+        for bad in ["", "my-phone", "my-phone:49000", "100.64.0.10:", "100.64.0.10:port", "100.64.0.10:0", "100.64.0.10:65536",
+            "0.0.0.0", "::", "224.0.0.1", "255.255.255.255", "100.64.0.300"]
+        {
+            assert!(parse_manual_address(bad).is_err(), "{bad} must be refused");
+        }
+        assert!(parse_manual_address("my-phone:49000").unwrap_err().contains("not resolved"));
+        assert!(parse_manual_address("100.64.0.10:port").unwrap_err().contains("not a port"));
     }
 }

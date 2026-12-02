@@ -9,12 +9,13 @@ use bridge_core::JitterLatencyMode;
 use bridge_engine::sender_control::LocalCommand;
 use bridge_proto::quality::StreamQuality;
 
-use crate::engine::{Engine, ReceiverRequest, SenderRequest};
+use crate::engine::{Engine, ReceiverRequest, SenderRequest, SenderSnapshot};
 use crate::model::{
-    latency_choices, parse_latency, quality_choices, rate, ReceiverView, SenderView, UiState,
+    artwork_key, jpeg_data_url, latency_choices, parse_latency, path_view, quality_choices, rate, tailscale_view,
+    InternetView, MediaView, NowPlayingView, ReceiverView, SenderView, UiState,
 };
 use crate::model::CaptureDevice;
-use crate::settings::{Settings, SettingsStore};
+use crate::settings::{parse_manual_address, Settings, SettingsStore};
 
 /// "Launch at login" (the Tauri autostart plugin in the app).
 pub trait LoginItem: Send {
@@ -32,6 +33,10 @@ pub struct AppCore<E, S, L> {
     /// Last datagram count and time, for packets per second.
     last_datagrams: Option<(u64, f64)>,
     packets_per_second: f64,
+    /// [`Engine::media_note`], asked once.
+    media_note: Option<Option<String>>,
+    /// The Now Playing artwork last shown: its key and the JPEG.
+    artwork: Option<(String, Vec<u8>)>,
 }
 
 pub type CommandResult = Result<UiState, String>;
@@ -51,7 +56,17 @@ fn name(value: Option<String>) -> Option<String> {
 impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     pub fn new(engine: E, store: S, login: L) -> Self {
         let settings = store.load().sanitized();
-        Self { engine, store, login, settings, devices: None, last_datagrams: None, packets_per_second: 0.0 }
+        Self {
+            engine,
+            store,
+            login,
+            settings,
+            devices: None,
+            last_datagrams: None,
+            packets_per_second: 0.0,
+            media_note: None,
+            artwork: None,
+        }
     }
 
     pub fn engine(&self) -> &E {
@@ -92,10 +107,15 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     }
 
     pub fn state(&mut self) -> UiState {
-        let sender = self.sender_view();
+        let snapshot = self.engine.sender_snapshot();
+        let sender = self.sender_view(snapshot.as_ref());
+        let internet = self.internet_view(snapshot.as_ref());
+        let media = self.media_view(snapshot.as_ref());
         let receiver = self.receiver_view();
         UiState {
             sender,
+            internet,
+            media,
             receiver,
             settings: self.settings.clone(),
             capture_devices: self.devices(),
@@ -118,9 +138,9 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         Ok(self.state())
     }
 
-    fn sender_view(&mut self) -> SenderView {
+    fn sender_view(&mut self, snapshot: Option<&SenderSnapshot>) -> SenderView {
         let selected_receiver = self.settings.receiver.clone();
-        let Some(snapshot) = self.engine.sender_snapshot() else {
+        let Some(snapshot) = snapshot else {
             self.last_datagrams = None;
             self.packets_per_second = 0.0;
             return SenderView {
@@ -171,6 +191,76 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         }
     }
 
+    fn internet_view(&mut self, snapshot: Option<&SenderSnapshot>) -> InternetView {
+        let (tailscale, tailscale_label) = tailscale_view(&self.engine.tailscale());
+        let status = snapshot.map(|s| &s.status).filter(|s| s.streaming_to.is_some());
+        let manual_in_use = status.is_some_and(|s| s.host_target);
+        let path = status.and_then(|s| s.path).map(|p| path_view(p, manual_in_use));
+        InternetView {
+            tailscale: tailscale.to_owned(),
+            tailscale_label,
+            path: path.as_ref().map(|(kind, _)| (*kind).to_owned()),
+            path_label: path.map(|(_, label)| label),
+            manual_in_use,
+            manual_address: self.settings.manual_address.clone(),
+            use_manual_address: self.settings.use_manual_address,
+        }
+    }
+
+    fn media_view(&mut self, snapshot: Option<&SenderSnapshot>) -> MediaView {
+        let enabled = self.settings.media_control;
+        let Some(snapshot) = snapshot else {
+            self.artwork = None;
+            let note = if enabled {
+                self.media_note.get_or_insert_with(|| self.engine.media_note()).clone()
+            } else {
+                Some("Off: the phone's play / pause mutes this Mac instead.".into())
+            };
+            return MediaView { enabled, note, ..MediaView::default() };
+        };
+        let Some(media) = &snapshot.status.media else {
+            self.artwork = None;
+            let note = if enabled {
+                // Asked for but not available (another platform, or the
+                // system refused): the engine said why at start.
+                self.media_note.get_or_insert_with(|| self.engine.media_note()).clone()
+            } else {
+                Some("Off: the phone's play / pause mutes this Mac instead.".into())
+            }
+            .or_else(|| Some("Media control is not available.".into()));
+            return MediaView { enabled, forwarding: Some(false), note, ..MediaView::default() };
+        };
+        let now_playing = media.now_playing.as_ref().map(|info| {
+            let artwork_key = info.artwork.as_deref().filter(|a| !a.is_empty()).map(|bytes| {
+                let key = artwork_key(bytes);
+                if self.artwork.as_ref().map_or(true, |(current, _)| *current != key) {
+                    self.artwork = Some((key.clone(), bytes.to_vec()));
+                }
+                key
+            });
+            NowPlayingView {
+                title: info.title.clone(),
+                artist: info.artist.clone().filter(|a| !a.is_empty()),
+                app: info.app.clone().filter(|a| !a.is_empty()),
+                playing: info.is_playing,
+                artwork_key,
+            }
+        });
+        if now_playing.as_ref().map_or(true, |n| n.artwork_key.is_none()) {
+            self.artwork = None;
+        }
+        let note = media.problem.clone().or_else(|| {
+            (!media.can_control).then(|| "This Mac's player cannot be controlled now: the phone's play / pause mutes instead.".into())
+        });
+        MediaView { enabled, forwarding: Some(media.can_control), note, now_playing }
+    }
+
+    /// The Now Playing artwork as a `data:` URL, if `key` is still the
+    /// current one.
+    pub fn artwork(&self, key: &str) -> Option<String> {
+        self.artwork.as_ref().filter(|(current, _)| current == key).map(|(_, bytes)| jpeg_data_url(bytes))
+    }
+
     fn receiver_view(&mut self) -> ReceiverView {
         let macs = self.engine.macs();
         let base = ReceiverView {
@@ -203,6 +293,8 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             quality: self.quality(),
             volume: self.settings.sender_volume,
             receiver: self.settings.receiver.clone(),
+            host: self.settings.manual_target(),
+            media_control: self.settings.media_control,
         }
     }
 
@@ -283,9 +375,51 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     pub fn select_receiver(&mut self, receiver: Option<String>) -> CommandResult {
         let receiver = name(receiver);
         self.settings.receiver = receiver.clone();
+        // A receiver pick ends the manual address (the engine's selection
+        // drops a chosen host the same way).
+        self.settings.use_manual_address = false;
         self.save()?;
         if self.sending() {
             self.engine.sender_command(LocalCommand::SelectReceiver(receiver));
+        }
+        Ok(self.state())
+    }
+
+    /// Streams to a typed address ("Manual address": an IP and an optional
+    /// port) instead of any receiver; refused unless it parses.
+    pub fn use_manual_address(&mut self, text: &str) -> CommandResult {
+        let address = parse_manual_address(text)?;
+        self.settings.manual_address = Some(address.to_string());
+        self.settings.use_manual_address = true;
+        self.save()?;
+        if self.sending() {
+            self.engine.sender_choose_host(Some(address));
+        }
+        Ok(self.state())
+    }
+
+    /// Back to the receivers on the network (the address stays saved).
+    pub fn use_receivers(&mut self) -> CommandResult {
+        let was_manual = self.settings.use_manual_address;
+        self.settings.use_manual_address = false;
+        self.save()?;
+        if was_manual && self.sending() {
+            self.engine.sender_choose_host(None);
+            if let Some(receiver) = self.settings.receiver.clone() {
+                self.engine.sender_command(LocalCommand::SelectReceiver(Some(receiver)));
+            }
+        }
+        Ok(self.state())
+    }
+
+    /// Now Playing and the phone's media commands. The engine takes it at
+    /// start, so a running sender restarts (keeping its mute).
+    pub fn set_media_control(&mut self, enabled: bool) -> CommandResult {
+        let changed = enabled != self.settings.media_control;
+        self.settings.media_control = enabled;
+        self.save()?;
+        if changed && self.sending() {
+            return self.start_sending(self.settings.sender_device.clone());
         }
         Ok(self.state())
     }

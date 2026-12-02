@@ -33,6 +33,7 @@
 
       <label for="receiver">Stream to</label>
       <select id="receiver"></select>
+      <p class="hint" id="receiver-hint" hidden></p>
 
       <label for="quality">Quality</label>
       <select id="quality"></select>
@@ -50,6 +51,30 @@
         <dt>Data</dt><dd id="stat-data">-</dd>
       </dl>
       <p class="warning" id="send-warning" hidden></p>
+
+      <h2>Internet</h2>
+      <div class="card">
+        <div class="line"><span class="dot" id="ts-dot"></span><span id="ts-label">Checking Tailscale ...</span></div>
+        <div class="line" id="path-line" hidden>Path: <strong id="path-label"></strong></div>
+      </div>
+      <label for="manual-address">Manual address <span class="tag" id="manual-tag"></span></label>
+      <div class="row">
+        <input type="text" id="manual-address" placeholder="100.64.0.10 or 100.64.0.10:49000" spellcheck="false" autocomplete="off" autocapitalize="off">
+        <button class="small" id="manual-use">Use</button>
+      </div>
+      <p class="hint">Streams to this phone address even while receivers are found on Wi-Fi: its Tailscale or LAN IP, with the port (49000 if left out).</p>
+      <button class="small" id="manual-back" hidden>Back to receivers on the network</button>
+
+      <h2>Media control</h2>
+      <label class="check"><input type="checkbox" id="media-control"> Phone controls this Mac's player</label>
+      <div class="card nowplaying" id="now-playing" hidden>
+        <img id="artwork" alt="Artwork" hidden>
+        <div>
+          <div class="headline" id="np-title"></div>
+          <div class="detail" id="np-detail"></div>
+        </div>
+      </div>
+      <p class="hint" id="media-state"></p>
     </section>
 
     <section id="panel-receive" role="tabpanel" aria-labelledby="tab-receive" hidden>
