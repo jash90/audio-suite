@@ -178,9 +178,10 @@ public struct AudioFocusPolicy: Sendable, Equatable {
 
     /// The play state the lock screen, Control Center and AirPods should
     /// see for the receiver: the Mac's (`macIsPlaying`) while owned, paused
-    /// while yielded (`yielded`: `state == .yielded`, as the publisher sees it) — so the first tap there is Play and resumes locally
-    /// (`media(.play)` / `media(.togglePlayPause)`) instead of sending Pause
-    /// to a Mac the phone is not playing.
+    /// while yielded (`yielded`: `showsYielded`, which the publisher gets —
+    /// also while a resume is unconfirmed), so the first tap there is Play
+    /// and resumes locally (`media(.play)` / `media(.togglePlayPause)`)
+    /// instead of sending Pause to a Mac the phone is not playing.
     public static func isPlayingForNowPlaying(macIsPlaying: Bool, yielded: Bool) -> Bool {
         !yielded && macIsPlaying
     }

@@ -29,6 +29,9 @@ final class NowPlayingPublisher {
     /// Anchors the track's `elapsed` to when it arrived, so a republish
     /// later (yield / resume) shows the Mac's position now, not the stale one.
     private var positionClock = NowPlayingPositionClock()
+    /// The clock's time base: `ContinuousClock` keeps counting while the
+    /// device sleeps (the Mac kept playing), unlike `systemUptime`.
+    private let clockStart = ContinuousClock.now
     private var started = false
 
     /// Registers the remote commands once. `onCommand` hops to the main actor
@@ -47,7 +50,8 @@ final class NowPlayingPublisher {
             commands.nextTrackCommand.isEnabled = content.canControl
             commands.previousTrackCommand.isEnabled = content.canControl
         }
-        let now = ProcessInfo.processInfo.systemUptime
+        let sinceStart = ContinuousClock.now - clockStart
+        let now = Double(sinceStart.components.seconds) + Double(sinceStart.components.attoseconds) * 1e-18
         positionClock.observe(content.track, now: now)
         lastContent = content
         let center = MPNowPlayingInfoCenter.default()

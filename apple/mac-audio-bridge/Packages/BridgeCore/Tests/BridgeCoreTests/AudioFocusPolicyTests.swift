@@ -245,7 +245,10 @@ struct AudioFocusPolicyTests {
             #expect(decision.resumeLocally)
             #expect(decision.forward != .pause)
             #expect(decision.forward != .togglePlayPause)
-            #expect(AudioFocusPolicy.isPlayingForNowPlaying(macIsPlaying: true, yielded: !policy.allowsAutomaticStart))
+            // Shown paused until the engine has started, then the Mac's state.
+            #expect(!AudioFocusPolicy.isPlayingForNowPlaying(macIsPlaying: true, yielded: policy.showsYielded))
+            policy.startSucceeded()
+            #expect(AudioFocusPolicy.isPlayingForNowPlaying(macIsPlaying: true, yielded: policy.showsYielded))
         }
     }
 

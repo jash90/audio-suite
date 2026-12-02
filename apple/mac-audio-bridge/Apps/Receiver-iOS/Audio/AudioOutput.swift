@@ -68,6 +68,10 @@ final class AudioOutput {
     private(set) var captureEnabled = false
     /// Voice processing is on in the running engine.
     private(set) var voiceProcessingActive = false
+    /// Successful `setActive(true)` calls so far: a caller compares it
+    /// before and after a start to know whether that start activated the
+    /// session (and so may have interrupted another app).
+    private(set) var sessionActivations = 0
 
     /// The render format: the stream's native 48 kHz stereo, deinterleaved.
     private let renderFormat = AVAudioFormat(
@@ -123,6 +127,7 @@ final class AudioOutput {
         // 5 ms IO buffer (0.005 s). Bluetooth routes may grant more.
         try session.setPreferredIOBufferDuration(0.005)
         try session.setActive(true)
+        sessionActivations += 1
     }
 
     /// (Re)starts playback: activates the session, stops the engine, wires
