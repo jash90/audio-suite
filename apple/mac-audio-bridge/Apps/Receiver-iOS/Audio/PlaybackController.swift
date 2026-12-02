@@ -189,6 +189,11 @@ final class PlaybackController {
             output.beginFadeOut()
             try? await Task.sleep(for: Self.fadeOutDelay)
         }
+        if enabled, isYielded {
+            // An interruption began during the fade: refuse the same way.
+            logger.notice("capture refused (\(reason, privacy: .public)): interrupted while fading out")
+            return false
+        }
         output.setCaptureEnabled(enabled)
         output.rebuildEngine()
         // While yielded (disarming only) this just records the setting:
