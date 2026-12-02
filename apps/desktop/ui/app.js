@@ -14,11 +14,17 @@ let dragging = null;
 // The artwork key shown (the picture is fetched only when it changes).
 let artworkKey = null;
 
-function showError(message) {
+// One hide timer at a time; a sticky message (the save error) has none.
+let errorTimer = null;
+function showError(message, sticky = false) {
   const box = $("error");
+  clearTimeout(errorTimer);
+  errorTimer = null;
   box.textContent = message;
   box.hidden = !message;
-  if (message) setTimeout(() => { if (box.textContent === message) box.hidden = true; }, 6000);
+  if (message && !sticky) {
+    errorTimer = setTimeout(() => { if (box.textContent === message) box.hidden = true; }, 6000);
+  }
 }
 
 // A command that worked clears the error line, unless the settings could
@@ -27,13 +33,18 @@ function clearError() {
   if (!state?.saveError) showError("");
 }
 
-// The settings write failure from the Rust side, on the error line while
-// it lasts (each poll shows it again); cleared once a write succeeds.
+// The settings write failure from the Rust side stays on the error line
+// (no auto-hide) until a write succeeds. A command's own error keeps its
+// 6 s; the save error comes back after it. Not rewritten while shown, so
+// the alert is not announced again on every poll.
 let shownSaveError = null;
 function renderSaveError(saveError) {
+  const box = $("error");
   if (saveError) {
-    showError(saveError);
-  } else if (shownSaveError && $("error").textContent === shownSaveError) {
+    const showing = !box.hidden && box.textContent === saveError;
+    const free = box.hidden || box.textContent === shownSaveError;
+    if (!showing && free) showError(saveError, true);
+  } else if (shownSaveError && !box.hidden && box.textContent === shownSaveError) {
     showError("");
   }
   shownSaveError = saveError ?? null;
