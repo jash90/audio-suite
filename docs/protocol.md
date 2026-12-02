@@ -1,7 +1,7 @@
 # Wire format and control protocol
 
 This document is extracted from the Swift code of mac-audio-bridge at commit
-`7fa376c` (`Packages/BridgeCore/Sources/BridgeCore`: `AudioPacket.swift`,
+`396835c` (`Packages/BridgeCore/Sources/BridgeCore`: `AudioPacket.swift`,
 `MicStream.swift`, `StreamProfile.swift`, `ControlProtocol.swift`,
 `MediaControl.swift`, `ReceiverService.swift`, `OpusCodec.swift`) and from its tests.
 Where the code and the original M2 plan disagree, the code wins. The
