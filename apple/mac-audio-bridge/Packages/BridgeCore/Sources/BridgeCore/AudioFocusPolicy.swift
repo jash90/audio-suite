@@ -45,6 +45,15 @@ import Foundation
 /// (`isPlayingForNowPlaying(macIsPlaying:yielded:)`), so the first tap there is Play, which resumes
 /// here.
 ///
+/// The Mac follows the phone: yielding to another app pauses the Mac's
+/// media when the Mac takes playback commands and reports it is playing
+/// (`interruptionBegan(mac:)` returns `pause`), so the user misses nothing
+/// while the other app plays. The receiver remembers it paused that Mac and
+/// plays it again once a resume — of any kind — has started the engine
+/// (`macPlaybackObserved`), exactly once. The user's own play / pause on the
+/// Mac or from the phone in the meantime hands the Mac back to them: it is
+/// not played again.
+///
 /// Pure value type, so the policy is unit-testable; `PlaybackController`
 /// feeds it the system events and acts on the answers.
 public struct AudioFocusPolicy: Sendable, Equatable {
@@ -78,6 +87,34 @@ public struct AudioFocusPolicy: Sendable, Equatable {
         /// Another app holds the audio: do not arm (starting the capture
         /// would take the audio from it). A re-arm stays pending.
         case refuse
+    }
+
+    /// The play state of the Mac whose audio plays here, when that Mac takes
+    /// playback commands (otherwise the caller passes nil).
+    public struct MacPlayback: Sendable, Equatable {
+        /// The Mac's source id.
+        public var id: String
+        /// The Mac reports its Now Playing app is playing.
+        public var isPlaying: Bool
+
+        public init(id: String, isPlaying: Bool) {
+            self.id = id
+            self.isPlaying = isPlaying
+        }
+    }
+
+    /// The Mac the receiver paused when it yielded.
+    private struct MacPause: Sendable, Equatable {
+        var id: String
+        /// The Mac has reported paused since the pause was sent (until then
+        /// a `playing` report may be one already in flight).
+        var confirmed = false
+        /// The receiver plays again (a resume started the engine): play the
+        /// Mac as soon as it reports paused.
+        var playPending = false
+        /// Give up playing it after this (`macPlayWait`), when the Mac does
+        /// not report in time (set on the first observation that cannot play).
+        var playDeadline: TimeInterval?
     }
 
     /// What moved the receiver from yielded to owned, for the retry rule.
@@ -116,6 +153,21 @@ public struct AudioFocusPolicy: Sendable, Equatable {
     /// A failed resume dropped the microphone, or an arm was refused while
     /// another app held the audio: re-arm it once owned again.
     public private(set) var captureRearmPending = false
+    /// The Mac paused on yield, nil: none (or the user took it over).
+    private var macPause: MacPause?
+
+    /// The id of the Mac the receiver paused when it yielded and will play
+    /// again on resume (nil: none).
+    public var pausedMacID: String? { macPause?.id }
+    /// A resume has started the engine and the paused Mac is still to be
+    /// played (it has not reported paused since, e.g. its control connection
+    /// is reconnecting after the app was suspended).
+    public var macPlayPending: Bool { macPause?.playPending ?? false }
+
+    /// How long a pending Mac play waits for the paused Mac to report (it
+    /// reconnects after a foreground return): 15 s. After that the Mac is
+    /// left as it is.
+    public static let macPlayWait: TimeInterval = 15
 
     /// How long no other app must play, while the receiver is yielded and in
     /// the foreground, before it takes the audio back on its own: 2 s, so a
@@ -151,10 +203,50 @@ public struct AudioFocusPolicy: Sendable, Equatable {
     public var showsYielded: Bool { state == .yielded || resumeUnconfirmed }
 
     /// The engine started: a pending resume is confirmed and any background
-    /// retry series ends.
+    /// retry series ends. A Mac paused on yield is now to be played
+    /// (`macPlaybackObserved` hands out the `play`).
     public mutating func startSucceeded() {
         resumeUnconfirmed = false
         cancelRetry()
+        if state == .owned, macPause != nil { macPause?.playPending = true }
+    }
+
+    /// The paused Mac's latest report (`mac`: the active Mac's play state
+    /// while it takes playback commands, nil otherwise; `now`: a monotonic
+    /// clock in seconds). Call it on every Now Playing report, after a start
+    /// succeeded and periodically. Returns `play` once — to send to `mac` —
+    /// when a resume started the engine and the Mac still reports paused.
+    ///
+    /// A `playing` report after the Mac confirmed the pause means the user
+    /// started it themselves: it is theirs again, nothing is sent (a pause
+    /// that follows stays). One before that confirmation may be in flight
+    /// and is ignored. A pending play that the Mac does not answer within
+    /// `macPlayWait` (it stays unreachable or is no longer the active,
+    /// controllable Mac) is dropped.
+    public mutating func macPlaybackObserved(_ mac: MacPlayback?, now: TimeInterval) -> MediaCommand? {
+        guard var pause = macPause else { return nil }
+        defer { if macPause != nil { macPause = pause } }
+        if let mac, mac.id == pause.id {
+            if !mac.isPlaying {
+                pause.confirmed = true
+                if pause.playPending {
+                    macPause = nil
+                    return .play
+                }
+                return nil
+            }
+            if pause.confirmed {
+                macPause = nil
+                return nil
+            }
+        }
+        guard pause.playPending else { return nil }
+        guard let deadline = pause.playDeadline else {
+            pause.playDeadline = now + Self.macPlayWait
+            return nil
+        }
+        if now >= deadline { macPause = nil }
+        return nil
     }
 
     /// The engine start failed. After a resume (unconfirmed) the receiver
@@ -292,10 +384,26 @@ public struct AudioFocusPolicy: Sendable, Equatable {
     /// An interruption began: another session took the audio. (The
     /// `appWasSuspended` reason is not posted since iOS 16, below the
     /// deployment target, so every interruption yields.)
-    public mutating func interruptionBegan() {
+    ///
+    /// `mac`: the active Mac's play state when it takes playback commands
+    /// (nil: it does not, or nothing is known). Returns `pause` — to send to
+    /// that Mac — when it reports playing, so the user misses nothing while
+    /// the other app plays; the receiver remembers it paused it. A Mac
+    /// already paused on an earlier yield stays remembered (a play still
+    /// pending for it waits for the next resume).
+    @discardableResult
+    public mutating func interruptionBegan(mac: MacPlayback? = nil) -> MediaCommand? {
         state = .yielded
         otherAudioQuietSince = nil
         cancelRetry()
+        if macPause != nil {
+            macPause?.playPending = false
+            macPause?.playDeadline = nil
+            return nil
+        }
+        guard let mac, mac.isPlaying else { return nil }
+        macPause = MacPause(id: mac.id)
+        return .pause
     }
 
     /// An interruption ended; returns whether to restart playback now. Only
@@ -392,12 +500,25 @@ public struct AudioFocusPolicy: Sendable, Equatable {
     /// resumes here and starts the Mac. Pause, next and previous change
     /// nothing locally. Any command while yielded ends a background retry
     /// series (the user is now in charge).
+    ///
+    /// When the receiver paused the Mac on yield, play / toggle while
+    /// yielded forward nothing: the Mac is played once the resume has
+    /// started the engine (`macPlaybackObserved`), so it plays exactly once
+    /// and only if the phone plays again. Otherwise a play, pause or toggle
+    /// that goes to the Mac hands it back to the user: it is not played
+    /// again on resume.
     public mutating func media(_ command: MediaCommand, macIsPlaying: Bool? = nil) -> MediaDecision {
         guard state == .yielded else {
+            if command.changesPlayState { macPause = nil }
             return MediaDecision(resumeLocally: false, forward: command)
         }
         // The user acted: any background retry series ends.
         cancelRetry()
+        if macPause != nil, command == .play || command == .togglePlayPause {
+            take(.user)
+            return MediaDecision(resumeLocally: true, forward: nil)
+        }
+        if command.changesPlayState { macPause = nil }
         switch command {
         case .play:
             take(.user)
@@ -407,6 +528,16 @@ public struct AudioFocusPolicy: Sendable, Equatable {
             return MediaDecision(resumeLocally: true, forward: macIsPlaying == false ? .play : nil)
         case .pause, .nextTrack, .previousTrack:
             return MediaDecision(resumeLocally: false, forward: command)
+        }
+    }
+}
+
+extension MediaCommand {
+    /// Play, pause or toggle (not next / previous).
+    fileprivate var changesPlayState: Bool {
+        switch self {
+        case .play, .pause, .togglePlayPause: true
+        case .nextTrack, .previousTrack: false
         }
     }
 }

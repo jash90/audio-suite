@@ -99,6 +99,15 @@ final class ReceiverModel: ObservableObject {
         playback.onResumeError = { [weak sources] message in
             sources?.setLocalResumeError(message)
         }
+        playback.macPlayback = { [weak sources] in
+            sources?.controllableMacPlayback
+        }
+        playback.onMacCommand = { [weak sources] command, id in
+            sources?.sendMacCommand(command, to: id)
+        }
+        sources.onMacPlaybackReport = { [weak playback] in
+            playback?.macPlaybackChanged()
+        }
     }
 
     deinit {

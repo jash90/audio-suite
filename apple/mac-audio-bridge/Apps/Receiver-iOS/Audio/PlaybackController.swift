@@ -56,6 +56,12 @@ enum AudioSystemEvent: Sendable {
 /// change). `onYieldedChanged` reports the state so the UI offers Resume and
 /// the lock screen shows the receiver paused.
 ///
+/// The Mac follows: yielding pauses the active Mac's media when it takes
+/// playback commands and reports playing, and the first resume that starts
+/// the engine plays it again — only if this controller paused it and the
+/// user has not played or paused it since (`AudioFocusPolicy`). The commands
+/// go out through `onMacCommand`; `macPlayback` reads the Mac's state.
+///
 /// Capture ("Talk through iPhone"): `setCaptureEnabled` fades the output
 /// out, rebuilds the engine with or without the input (the category switch
 /// `.playback` ↔ `.playAndRecord` needs it) and starts it again. A route
@@ -112,6 +118,12 @@ final class PlaybackController {
     /// the message to show (nil clears it — a resume started or another
     /// one is under way).
     var onResumeError: ((String?) -> Void)?
+    /// The active Mac's play state while it takes playback commands (nil
+    /// otherwise), for pausing it on yield and playing it on resume.
+    var macPlayback: (() -> AudioFocusPolicy.MacPlayback?)?
+    /// Sends a playback command to the Mac with that source id (the pause on
+    /// yield, the play on resume).
+    var onMacCommand: ((MediaCommand, String) -> Void)?
     /// The pending resume was requested by the user (its failure is shown).
     private var userResumePending = false
     /// When the foreground re-check of other apps' audio last ran.
@@ -209,8 +221,8 @@ final class PlaybackController {
     }
 
     /// The in-app Resume: takes the audio back from the app that has it and
-    /// restarts local playback. Sends nothing to the Mac (it never stopped).
-    /// No-op while owned.
+    /// restarts local playback. The Mac is played again once the engine
+    /// runs, if it was paused on yield (`observeMac`). No-op while owned.
     func resumeLocalPlayback() {
         guard focus.userRequestedPlayback() else { return }
         logger.notice("resuming after interruption: in-app Resume")
@@ -336,7 +348,11 @@ final class PlaybackController {
         case .interruptionBegan(let reason):
             interruptions += 1
             userResumePending = false
-            focus.interruptionBegan()
+            let mac = macPlayback?()
+            if let command = focus.interruptionBegan(mac: mac), let mac {
+                logger.notice("yielded while the Mac plays: \(command.rawValue, privacy: .public) the Mac")
+                onMacCommand?(command, mac.id)
+            }
             logger.notice(
                 "interruption began (reason \(reason.map(String.init) ?? "-", privacy: .public)); engine running: \(self.output.isRunning), yielded: \(self.isYielded)"
             )
@@ -507,7 +523,27 @@ final class PlaybackController {
         }
         focus.startSucceeded()
         userResumePending = false
+        observeMac()
         return true
+    }
+
+    /// The active Mac reported its play state (or its control connection
+    /// went away): a pause sent on yield is confirmed, or the user took the
+    /// Mac over, or a play pending since the resume can go out.
+    func macPlaybackChanged() {
+        observeMac()
+    }
+
+    /// Hands the Mac paused on yield its `play` once a resume has started
+    /// the engine (`AudioFocusPolicy.macPlaybackObserved`). Cheap when
+    /// nothing was paused; runs on every supervision tick too, so a play
+    /// waiting for a reconnect is sent or given up on time.
+    private func observeMac() {
+        guard focus.pausedMacID != nil else { return }
+        let mac = macPlayback?()
+        guard let command = focus.macPlaybackObserved(mac, now: elapsedSeconds()), let mac else { return }
+        logger.notice("resumed: \(command.rawValue, privacy: .public) the Mac paused on yield")
+        onMacCommand?(command, mac.id)
     }
 
     /// One engine start; returns the error it failed with (nil: running).
@@ -586,6 +622,7 @@ final class PlaybackController {
         if output.needsVoiceProcessingChange, output.isRunning, pendingRecovery == nil {
             rebuildForRoute()
         }
+        observeMac()
         // Yielded: silence is expected, not a stall. The watchdog is not fed
         // (a stall clock kept running would restart at once on resume).
         guard focus.allowsAutomaticStart else {

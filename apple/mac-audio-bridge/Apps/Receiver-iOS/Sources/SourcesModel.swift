@@ -230,9 +230,32 @@ final class SourcesModel: ObservableObject {
         localResumeError = message
     }
 
-    /// The in-app Resume: local playback only, nothing goes to the Mac.
+    /// The in-app Resume: local playback; a Mac paused on yield is played
+    /// again by the playback controller once the phone plays.
     func resumeLocalPlayback() {
         localResumeHandler?()
+    }
+
+    /// Called when a Mac's Now Playing report arrives or its control
+    /// connection goes away (`controllableMacPlayback` may have changed).
+    var onMacPlaybackReport: (() -> Void)?
+
+    /// The active Mac's play state while it takes playback commands (nil:
+    /// none, it does not, or nothing reported yet).
+    var controllableMacPlayback: AudioFocusPolicy.MacPlayback? {
+        guard let active = arbiter.active, mediaRouter.canControl(active),
+            let info = mediaRouter.nowPlaying[active.id]
+        else { return nil }
+        return AudioFocusPolicy.MacPlayback(id: active.id, isPlaying: info.isPlaying)
+    }
+
+    /// A command local playback sends on its own (the pause on yield, the
+    /// play on resume): only to that Mac while it is the active one and
+    /// takes playback commands — never the mute fallback, and not through
+    /// `media(_:)`, which would treat it as the user's.
+    func sendMacCommand(_ command: MediaCommand, to id: String) {
+        guard let active = arbiter.active, active.id == id, mediaRouter.canControl(active) else { return }
+        clients[id]?.send(.media(command))
     }
 
     /// A playback command (in-app buttons, lock screen, Control Center,
@@ -488,6 +511,7 @@ final class SourcesModel: ObservableObject {
             case .nowPlaying(let info):
                 mediaRouter.nowPlayingReceived(id: id, info)
                 publish()
+                onMacPlaybackReport?()
             default:
                 break  // phone → Mac messages are not expected here
             }
@@ -504,6 +528,7 @@ final class SourcesModel: ObservableObject {
             micStateSent[id] = nil
             onMicCommand?(id, false, macTags[id] ?? 0)
             mediaRouter.forget(id: id)
+            onMacPlaybackReport?()
             // A path that never connected, or went silent, failed; a clean
             // close (Mac quit, LAN switch-back) did not.
             let movingToLocal = failedPath != .local && refreshFailover(id).current == .local
