@@ -1,0 +1,260 @@
+//! Audio Suite tray app: a menu-bar icon, a popover-style window with the
+//! static UI in `ui/`, and the commands it invokes. All state and logic is
+//! in `suite-desktop-core` ([`AppCore`]); each command here only locks it
+//! and forwards.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use suite_desktop_core::live::LiveEngine;
+use suite_desktop_core::model::UiState;
+use suite_desktop_core::{AppCore, FileSettingsStore, LoginItem};
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Rect, RunEvent, State, WebviewWindow, WindowEvent};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+
+/// "Launch at login" through the autostart plugin (a LaunchAgent on macOS).
+struct Autostart(AppHandle);
+
+impl LoginItem for Autostart {
+    fn set_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        let manager = self.0.autolaunch();
+        let result = if enabled { manager.enable() } else { manager.disable() };
+        result.map_err(|e| format!("launch at login: {e}"))
+    }
+}
+
+type Core = AppCore<LiveEngine, FileSettingsStore, Autostart>;
+
+struct AppState {
+    core: Mutex<Core>,
+    /// When the window last hid on losing focus: a click on the tray icon
+    /// takes the focus first, and must not show the window right again.
+    hidden_at: Mutex<Option<Instant>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Commands run off the main thread (`async`): a start opens devices and
+/// registers Bonjour, which must not freeze the tray. Async commands with
+/// borrowed arguments must return a `Result`.
+type Reply = Result<UiState, String>;
+
+#[tauri::command(async)]
+fn get_state(state: State<'_, AppState>) -> Reply {
+    Ok(lock(&state.core).state())
+}
+
+#[tauri::command(async)]
+fn start_sending(state: State<'_, AppState>, device: Option<String>) -> Reply {
+    lock(&state.core).start_sending(device)
+}
+
+#[tauri::command(async)]
+fn stop_sending(state: State<'_, AppState>) -> Reply {
+    lock(&state.core).stop_sending()
+}
+
+#[tauri::command(async)]
+fn set_capture_device(state: State<'_, AppState>, device: Option<String>) -> Reply {
+    lock(&state.core).set_capture_device(device)
+}
+
+#[tauri::command(async)]
+fn set_sender_volume(state: State<'_, AppState>, volume: f32) -> Reply {
+    lock(&state.core).set_sender_volume(volume)
+}
+
+#[tauri::command(async)]
+fn set_sender_muted(state: State<'_, AppState>, muted: bool) -> Reply {
+    lock(&state.core).set_sender_muted(muted)
+}
+
+#[tauri::command(async)]
+fn set_quality(state: State<'_, AppState>, quality: String) -> Reply {
+    lock(&state.core).set_quality(&quality)
+}
+
+#[tauri::command(async)]
+fn select_receiver(state: State<'_, AppState>, receiver: Option<String>) -> Reply {
+    lock(&state.core).select_receiver(receiver)
+}
+
+#[tauri::command(async)]
+fn start_receiving(state: State<'_, AppState>, mac: Option<String>) -> Reply {
+    lock(&state.core).start_receiving(mac)
+}
+
+#[tauri::command(async)]
+fn stop_receiving(state: State<'_, AppState>) -> Reply {
+    lock(&state.core).stop_receiving()
+}
+
+#[tauri::command(async)]
+fn set_receiver_volume(state: State<'_, AppState>, volume: f32) -> Reply {
+    lock(&state.core).set_receiver_volume(volume)
+}
+
+#[tauri::command(async)]
+fn set_latency(state: State<'_, AppState>, latency: String) -> Reply {
+    lock(&state.core).set_latency(&latency)
+}
+
+#[tauri::command(async)]
+fn set_launch_at_login(state: State<'_, AppState>, enabled: bool) -> Reply {
+    lock(&state.core).set_launch_at_login(enabled)
+}
+
+#[tauri::command(async)]
+fn quit(app: AppHandle) {
+    quit_app(&app);
+}
+
+fn quit_app(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        lock(&state.core).shutdown();
+    }
+    app.exit(0);
+}
+
+/// Shows the window under the tray icon (`rect`: the icon's frame).
+fn show_window(window: &WebviewWindow, rect: Option<Rect>) {
+    if let Some(rect) = rect {
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let icon = rect.position.to_physical::<f64>(scale);
+        let icon_size = rect.size.to_physical::<f64>(scale);
+        if let Ok(size) = window.outer_size() {
+            let x = icon.x + icon_size.width / 2.0 - f64::from(size.width) / 2.0;
+            let y = icon.y + icon_size.height + 4.0 * scale;
+            let _ = window.set_position(PhysicalPosition::new(x, y));
+        }
+    } else {
+        let _ = window.center();
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
+    // The UI polls the state only while shown.
+    let _ = window.emit("popover-shown", ());
+}
+
+fn toggle_window(app: &AppHandle, rect: Option<Rect>) {
+    let Some(window) = app.get_webview_window("main") else { return };
+    if window.is_visible().unwrap_or(false) {
+        let _ = window.hide();
+        return;
+    }
+    let state = app.state::<AppState>();
+    let just_hidden = lock(&state.hidden_at).is_some_and(|at| at.elapsed() < Duration::from_millis(300));
+    if !just_hidden {
+        show_window(&window, rect);
+    }
+}
+
+fn main() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            start_sending,
+            stop_sending,
+            set_capture_device,
+            set_sender_volume,
+            set_sender_muted,
+            set_quality,
+            select_receiver,
+            start_receiving,
+            stop_receiving,
+            set_receiver_volume,
+            set_latency,
+            set_launch_at_login,
+            quit,
+        ])
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let settings_path = FileSettingsStore::default_path()
+                .or_else(|| app.path().app_config_dir().ok().map(|dir| dir.join("desktop.json")))
+                .ok_or("no settings directory")?;
+            let engine = LiveEngine::start()?;
+            let core = AppCore::new(engine, FileSettingsStore::new(settings_path), Autostart(app.handle().clone()));
+            app.manage(AppState { core: Mutex::new(core), hidden_at: Mutex::new(None) });
+
+            let open = MenuItemBuilder::with_id("open", "Open Audio Suite").build(app)?;
+            let stop = MenuItemBuilder::with_id("stop", "Stop Sending and Receiving").build(app)?;
+            let quit = MenuItemBuilder::with_id("quit", "Quit Audio Suite").accelerator("Cmd+Q").build(app)?;
+            let menu = MenuBuilder::new(app).items(&[&open, &stop]).separator().item(&quit).build()?;
+            TrayIconBuilder::with_id("main")
+                // A template image: macOS tints it for the menu bar.
+                .icon_templated(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+                .tooltip("Audio Suite")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "open" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            show_window(&window, None);
+                        }
+                    }
+                    "stop" => {
+                        let state = app.state::<AppState>();
+                        lock(&state.core).shutdown();
+                    }
+                    "quit" => quit_app(app),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } =
+                        event
+                    {
+                        toggle_window(tray.app_handle(), Some(rect));
+                    }
+                })
+                .build(app)?;
+
+            if let Some(window) = app.get_webview_window("main") {
+                // For screenshots and UI checks: open the window at launch,
+                // without taking the focus.
+                if std::env::var_os("AUDIO_SUITE_OPEN_WINDOW").is_some() {
+                    let _ = window.center();
+                    let _ = window.show();
+                }
+                let handle = app.handle().clone();
+                window.on_window_event(move |event| match event {
+                    // A popover: it goes away when something else is clicked.
+                    WindowEvent::Focused(false) => {
+                        if let Some(window) = handle.get_webview_window("main") {
+                            let _ = window.hide();
+                        }
+                        *lock(&handle.state::<AppState>().hidden_at) = Some(Instant::now());
+                    }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        if let Some(window) = handle.get_webview_window("main") {
+                            let _ = window.hide();
+                        }
+                    }
+                    _ => {}
+                });
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building the Audio Suite app");
+
+    app.run(|app, event| match event {
+        // Hiding the window must not end a menu-bar app.
+        RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+        RunEvent::Exit => {
+            if let Some(state) = app.try_state::<AppState>() {
+                lock(&state.core).shutdown();
+            }
+        }
+        _ => {}
+    });
+}

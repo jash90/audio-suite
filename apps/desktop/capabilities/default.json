@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The tray window: core events and the app's own commands.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

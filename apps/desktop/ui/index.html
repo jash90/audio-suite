@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Audio Suite</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Audio Suite</h1>
+    <nav role="tablist">
+      <button role="tab" id="tab-send" aria-selected="true" data-panel="send">Send</button>
+      <button role="tab" id="tab-receive" aria-selected="false" data-panel="receive">Receive</button>
+    </nav>
+  </header>
+
+  <main>
+    <section id="panel-send" role="tabpanel" aria-labelledby="tab-send">
+      <div class="status" id="send-status">
+        <span class="dot" id="send-dot"></span>
+        <div>
+          <div class="headline" id="send-headline">Not sending</div>
+          <div class="detail" id="send-detail">Pick what to send, then Start.</div>
+        </div>
+      </div>
+
+      <label for="device">Send from</label>
+      <select id="device"></select>
+      <p class="hint" id="device-hint"></p>
+
+      <button class="primary" id="send-toggle">Start sending</button>
+
+      <label for="receiver">Stream to</label>
+      <select id="receiver"></select>
+
+      <label for="quality">Quality</label>
+      <select id="quality"></select>
+
+      <label for="send-volume">Volume <output id="send-volume-value"></output></label>
+      <div class="row">
+        <input type="range" id="send-volume" min="0" max="100" step="1">
+        <button class="small" id="mute" aria-pressed="false">Mute</button>
+      </div>
+
+      <dl class="stats" id="send-stats" hidden>
+        <dt>Phones</dt><dd id="stat-phones">-</dd>
+        <dt>Link</dt><dd id="stat-link">-</dd>
+        <dt>Packets</dt><dd id="stat-packets">-</dd>
+        <dt>Data</dt><dd id="stat-data">-</dd>
+      </dl>
+      <p class="warning" id="send-warning" hidden></p>
+    </section>
+
+    <section id="panel-receive" role="tabpanel" aria-labelledby="tab-receive" hidden>
+      <div class="status">
+        <span class="dot" id="recv-dot"></span>
+        <div>
+          <div class="headline" id="recv-headline">Not playing</div>
+          <div class="detail" id="recv-detail">Pick a Mac to play here.</div>
+        </div>
+      </div>
+
+      <label>Macs on the network</label>
+      <ul class="list" id="macs"><li class="empty">Looking for Macs ...</li></ul>
+
+      <button class="primary" id="recv-toggle" disabled>Play here</button>
+
+      <label for="latency">Latency</label>
+      <select id="latency"></select>
+
+      <label for="recv-volume">Volume <output id="recv-volume-value"></output></label>
+      <input type="range" id="recv-volume" min="0" max="100" step="1">
+      <p class="warning" id="recv-note" hidden></p>
+    </section>
+  </main>
+
+  <footer>
+    <label class="check"><input type="checkbox" id="login"> Launch at login</label>
+    <button class="small" id="quit">Quit</button>
+  </footer>
+  <p class="error" id="error" role="alert" hidden></p>
+  <script src="app.js"></script>
+</body>
+</html>

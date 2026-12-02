@@ -1,0 +1,258 @@
+// The tray window: renders UiState from the Rust side and calls its
+// commands. No framework, no build step (Tauri's global API).
+"use strict";
+
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const $ = (id) => document.getElementById(id);
+
+let state = null;
+let selectedMac = null;
+let pollTimer = null;
+// While a slider is dragged, a poll must not move it back.
+let dragging = null;
+
+function showError(message) {
+  const box = $("error");
+  box.textContent = message;
+  box.hidden = !message;
+  if (message) setTimeout(() => { if (box.textContent === message) box.hidden = true; }, 6000);
+}
+
+async function call(command, args = {}) {
+  try {
+    render(await invoke(command, args));
+    showError("");
+  } catch (error) {
+    showError(String(error));
+  }
+}
+
+function fillSelect(select, options, value) {
+  const key = JSON.stringify(options);
+  if (select.dataset.key !== key) {
+    select.replaceChildren();
+    for (const option of options) {
+      if (option.group) {
+        const group = document.createElement("optgroup");
+        group.label = option.group;
+        for (const item of option.items) group.append(new Option(item.label, item.value));
+        select.append(group);
+      } else {
+        select.append(new Option(option.label, option.value));
+      }
+    }
+    select.dataset.key = key;
+  }
+  select.value = value;
+}
+
+function setSlider(slider, output, volume, name) {
+  const percent = Math.round(volume * 100);
+  if (dragging !== name) slider.value = percent;
+  output.textContent = `${dragging === name ? slider.value : percent}%`;
+}
+
+const fmt = (n, digits = 0) => Number(n).toFixed(digits);
+
+function renderSender(s, settings, devices) {
+  const inputs = devices.filter((d) => d.kind === "input");
+  const outputs = devices.filter((d) => d.kind === "output");
+  const label = (d) => (d.bridge ? `${d.name} (recommended)` : d.name);
+  const options = [{ label: "Default input", value: "" }];
+  if (inputs.length) options.push({ group: "Inputs", items: inputs.map((d) => ({ label: label(d), value: d.name })) });
+  if (outputs.length) options.push({ group: "Outputs (what plays there)", items: outputs.map((d) => ({ label: label(d), value: d.name })) });
+  fillSelect($("device"), options, settings.senderDevice ?? "");
+  const chosen = devices.find((d) => d.name === settings.senderDevice);
+  $("device-hint").textContent = chosen && chosen.kind === "output"
+    ? "Captures what plays on this output (asks for the System Audio Recording permission once)."
+    : "";
+
+  const receivers = [{ label: "Automatic (the phone decides)", value: "" }]
+    .concat(s.receivers.map((r) => ({ label: r, value: r })));
+  if (s.selectedReceiver && !s.receivers.includes(s.selectedReceiver)) {
+    receivers.push({ label: `${s.selectedReceiver} (not visible)`, value: s.selectedReceiver });
+  }
+  fillSelect($("receiver"), receivers, s.selectedReceiver ?? "");
+  fillSelect($("quality"), state.qualities, s.quality);
+  setSlider($("send-volume"), $("send-volume-value"), s.volume, "send");
+
+  const toggle = $("send-toggle");
+  toggle.textContent = s.running ? "Stop sending" : "Start sending";
+  toggle.classList.toggle("stop", s.running);
+  const mute = $("mute");
+  mute.disabled = !s.running;
+  mute.setAttribute("aria-pressed", String(s.muted));
+  mute.textContent = s.muted ? "Muted" : "Mute";
+
+  let headline = "Not sending";
+  let detail = "Pick what to send, then Start.";
+  let dot = "";
+  if (s.running) {
+    if (s.streamingTo) {
+      headline = `Streaming to ${s.streamingTo}`;
+      detail = `${s.device} · ${s.audioPlaying ? "audio playing" : "silence"}`;
+      dot = s.link === "noResponse" ? "bad" : s.link === "alive" || s.link === "idle" ? "ok" : "warn";
+    } else {
+      headline = `Sending as ${s.name}`;
+      detail = s.receivers.length
+        ? "Waiting: pick a receiver above or press Connect on the phone."
+        : "Looking for phones: open the app on the phone (same Wi-Fi).";
+      dot = "warn";
+    }
+  }
+  $("send-headline").textContent = headline;
+  $("send-detail").textContent = detail;
+  $("send-dot").className = `dot ${dot}`;
+
+  $("send-stats").hidden = !s.running;
+  $("stat-phones").textContent = s.phones.length ? s.phones.join(", ") : "none";
+  $("stat-link").textContent = s.link ?? "-";
+  $("stat-packets").textContent = `${fmt(s.packetsPerSecond)}/s · ${fmt(s.kilobytesPerSecond)} kB/s`;
+  $("stat-data").textContent = `${fmt(s.sessionMegabytes, 1)} MB · ≈ ${fmt(s.megabytesPerHour)} MB/h`;
+  $("send-warning").textContent = s.warning ?? "";
+  $("send-warning").hidden = !s.warning;
+}
+
+function renderReceiver(r) {
+  const list = $("macs");
+  if (selectedMac === null && r.mac) selectedMac = r.mac;
+  const key = JSON.stringify([r.macs, selectedMac]);
+  if (list.dataset.key !== key) {
+    list.replaceChildren();
+    if (!r.macs.length) {
+      const empty = document.createElement("li");
+      empty.className = "empty";
+      empty.textContent = "Looking for Macs ...";
+      list.append(empty);
+    }
+    for (const mac of r.macs) {
+      const item = document.createElement("li");
+      item.textContent = mac.name;
+      if (mac.thisComputer) {
+        const tag = document.createElement("span");
+        tag.className = "tag";
+        tag.textContent = "this Mac";
+        item.append(tag);
+      }
+      item.setAttribute("aria-selected", String(mac.name === selectedMac));
+      item.addEventListener("click", () => { selectedMac = mac.name; renderReceiver(state.receiver); });
+      list.append(item);
+    }
+    list.dataset.key = key;
+  }
+
+  const toggle = $("recv-toggle");
+  const switching = r.running && selectedMac && selectedMac !== r.mac;
+  toggle.textContent = r.running && !switching ? "Stop" : switching ? `Play ${selectedMac} instead` : "Play here";
+  toggle.classList.toggle("stop", r.running && !switching);
+  toggle.disabled = !r.running && !selectedMac;
+
+  fillSelect($("latency"), state.latencies, r.latency);
+  setSlider($("recv-volume"), $("recv-volume-value"), r.volume, "recv");
+
+  let headline = "Not playing";
+  let detail = "Pick a Mac to play here.";
+  let dot = "";
+  if (r.running) {
+    if (!r.connected) {
+      headline = `Connecting to ${r.mac ?? "a Mac"}`;
+      detail = "";
+      dot = "warn";
+    } else if (r.streamingHere) {
+      headline = `Playing ${r.mac}`;
+      const latency = r.latencyMs == null ? "" : ` · ${fmt(r.latencyMs)} ms`;
+      detail = `${r.outputDevice ?? "no output"}${latency}${r.receiving ? "" : " · no audio arriving"}`;
+      dot = r.receiving ? "ok" : "warn";
+    } else {
+      headline = `Connected to ${r.mac}`;
+      detail = r.macPlaying ? "The Mac streams elsewhere." : "Waiting for the Mac to stream here.";
+      dot = "warn";
+    }
+  }
+  $("recv-headline").textContent = headline;
+  $("recv-detail").textContent = detail;
+  $("recv-dot").className = `dot ${dot}`;
+  $("recv-note").textContent = r.note ?? "";
+  $("recv-note").hidden = !r.note;
+}
+
+function render(next) {
+  state = next;
+  renderSender(next.sender, next.settings, next.captureDevices);
+  renderReceiver(next.receiver);
+  $("login").checked = next.settings.launchAtLogin;
+}
+
+async function refresh() {
+  try {
+    render(await invoke("get_state"));
+  } catch (error) {
+    showError(String(error));
+  }
+}
+
+function startPolling() {
+  if (pollTimer) return;
+  refresh();
+  pollTimer = setInterval(refresh, 1000);
+}
+
+function stopPolling() {
+  clearInterval(pollTimer);
+  pollTimer = null;
+}
+
+// Tabs.
+for (const tab of document.querySelectorAll("[role=tab]")) {
+  tab.addEventListener("click", () => {
+    for (const other of document.querySelectorAll("[role=tab]")) {
+      const selected = other === tab;
+      other.setAttribute("aria-selected", String(selected));
+      $(`panel-${other.dataset.panel}`).hidden = !selected;
+    }
+  });
+}
+
+// Sender controls.
+$("send-toggle").addEventListener("click", () => {
+  if (state?.sender.running) call("stop_sending");
+  else call("start_sending", { device: $("device").value || null });
+});
+$("device").addEventListener("change", (e) => call("set_capture_device", { device: e.target.value || null }));
+$("receiver").addEventListener("change", (e) => call("select_receiver", { receiver: e.target.value || null }));
+$("quality").addEventListener("change", (e) => call("set_quality", { quality: e.target.value }));
+$("mute").addEventListener("click", () => call("set_sender_muted", { muted: !state?.sender.muted }));
+
+function slider(id, name, command) {
+  const input = $(id);
+  input.addEventListener("input", () => {
+    dragging = name;
+    $(`${id}-value`).textContent = `${input.value}%`;
+  });
+  input.addEventListener("change", async () => {
+    await call(command, { volume: Number(input.value) / 100 });
+    dragging = null;
+  });
+}
+slider("send-volume", "send", "set_sender_volume");
+slider("recv-volume", "recv", "set_receiver_volume");
+
+// Receiver controls.
+$("recv-toggle").addEventListener("click", () => {
+  const r = state?.receiver;
+  if (r?.running && (!selectedMac || selectedMac === r.mac)) call("stop_receiving");
+  else call("start_receiving", { mac: selectedMac });
+});
+$("latency").addEventListener("change", (e) => call("set_latency", { latency: e.target.value }));
+
+// App.
+$("login").addEventListener("change", (e) => call("set_launch_at_login", { enabled: e.target.checked }));
+$("quit").addEventListener("click", () => invoke("quit"));
+
+// Poll only while the window is shown (Rust emits this on show; a window
+// shown before this script ran is caught by the visibility check).
+listen("popover-shown", startPolling);
+window.__TAURI__.window.getCurrentWindow().isVisible().then((visible) => { if (visible) startPolling(); });
+window.addEventListener("blur", stopPolling);
+window.addEventListener("focus", startPolling);

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Menu-bar app: no Dock icon, no app menu. -->
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Audio Suite finds phones and Macs on your network and streams audio to them.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_macaudiosrc._tcp</string>
+		<string>_macaudiobridge._udp</string>
+	</array>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Audio Suite captures what plays on the chosen output to stream it.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Audio Suite streams the chosen input device.</string>
+</dict>
+</plist>

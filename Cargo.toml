@@ -12,6 +12,8 @@ members = [
     "crates/peer-link",
     "crates/dsp",
     "apps/cli",
+    "apps/desktop-core",
+    "apps/desktop",
 ]
 exclude = ["crates/bridge-proto/fuzz"]
 

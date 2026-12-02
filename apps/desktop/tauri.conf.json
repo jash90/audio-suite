@@ -1,0 +1,37 @@
+{
+  "productName": "Audio Suite",
+  "version": "0.1.0",
+  "identifier": "dev.audiosuite.desktop",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Audio Suite",
+        "width": 340,
+        "height": 600,
+        "visible": false,
+        "resizable": false,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "icon": ["icons/icon.png"],
+    "category": "Utility",
+    "macOS": {
+      "minimumSystemVersion": "14.6"
+    }
+  }
+}

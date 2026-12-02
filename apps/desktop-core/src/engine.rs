@@ -1,0 +1,84 @@
+//! The engine facade: what the app needs from the audio and network side.
+//! [`crate::live::LiveEngine`] implements it over `bridge-engine`; tests use
+//! a fake, so they never open a device or a socket.
+
+use bridge_core::JitterLatencyMode;
+use bridge_engine::sender_control::LocalCommand;
+use bridge_engine::sender_service::SenderStatus;
+use bridge_proto::quality::StreamQuality;
+
+use crate::model::{CaptureDevice, MacEntry};
+
+/// What a sender start needs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SenderRequest {
+    /// An input device, or an output device to capture what plays there
+    /// (`None`: the default input).
+    pub device: Option<String>,
+    pub quality: StreamQuality,
+    pub volume: f32,
+    /// The receiver to stream to once visible (`None`: the phone decides).
+    pub receiver: Option<String>,
+}
+
+/// The sender as the engine sees it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SenderSnapshot {
+    pub status: SenderStatus,
+    /// The capture device as opened.
+    pub device_label: String,
+    /// Visible `_macaudiobridge._udp` receivers.
+    pub receivers: Vec<String>,
+    /// The preferred control port was taken: another sender (`suite send`
+    /// or Mac Audio Bridge) runs on this computer.
+    pub other_sender: bool,
+    /// The capture device stream reported an error (the receiver gets
+    /// silence until the sender restarts).
+    pub capture_failed: bool,
+    /// Monotonic seconds when the snapshot was taken (for rates).
+    pub at: f64,
+}
+
+/// What a receiver start needs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReceiverRequest {
+    /// The Mac by its Bonjour name; `connect` is sent once it answers
+    /// (`None`: the first Mac found, hello only).
+    pub mac: Option<String>,
+    pub latency: JitterLatencyMode,
+    pub volume: f32,
+}
+
+/// The receiver as the engine sees it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReceiverSnapshot {
+    pub mac: Option<String>,
+    pub connected: bool,
+    /// The Mac says it streams to this receiver.
+    pub streaming_here: bool,
+    /// The Mac says audio is playing there.
+    pub mac_playing: bool,
+    /// Datagrams arrived within the last second.
+    pub receiving: bool,
+    pub output_device: Option<String>,
+    /// End-to-end playout latency, ms.
+    pub latency_ms: Option<f64>,
+    pub note: Option<String>,
+}
+
+pub trait Engine: Send {
+    /// Inputs and outputs (outputs are captured as a loopback).
+    fn capture_devices(&self) -> Vec<CaptureDevice>;
+    /// Macs (`_macaudiosrc._tcp`) on the network.
+    fn macs(&mut self) -> Vec<MacEntry>;
+
+    fn start_sender(&mut self, request: SenderRequest) -> Result<(), String>;
+    fn stop_sender(&mut self);
+    fn sender_command(&mut self, command: LocalCommand);
+    fn sender_snapshot(&mut self) -> Option<SenderSnapshot>;
+
+    fn start_receiver(&mut self, request: ReceiverRequest) -> Result<(), String>;
+    fn stop_receiver(&mut self);
+    fn set_receiver_volume(&mut self, volume: f32);
+    fn receiver_snapshot(&mut self) -> Option<ReceiverSnapshot>;
+}

@@ -54,7 +54,11 @@ elif [[ -x "$bin/aarch64-linux-android26-clang" ]]; then
   export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang"
   export AR_aarch64_linux_android="$bin/llvm-ar"
   export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android26-clang"
-  run cargo test --workspace --exclude suite-cli --target aarch64-linux-android --no-run
+  # The desktop apps (suite-cli, the Tauri tray app and its core) are not
+  # Android code: the tray app needs a desktop webview and tray, its core
+  # the desktop cpal and mDNS backends. They build on the host only.
+  run cargo test --workspace --exclude suite-cli --exclude suite-desktop --exclude suite-desktop-core \
+    --target aarch64-linux-android --no-run
 else
   echo "== Android NDK not found; skipping bridge-opus for Android"
 fi
