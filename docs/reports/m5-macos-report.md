@@ -10,10 +10,10 @@ code is macOS-only except the activation policy and `Info.plist`.
 
 | Part | Where | What |
 |---|---|---|
-| Engine accessor (separate commit) | `crates/bridge-engine` `sender_control.rs`, `sender_service.rs` | `LocalCommand` (volume, mute, quality, receiver pick) and `SenderService::command`. The commands are validated like the phone's: volume is clamped, and only LAN qualities are accepted. Phones get the new status. A local receiver pick lifts a phone's pause, like the Swift "Resume streaming". `SenderStatus` gains `session_bytes` and `megabytes_per_hour`. 2 new tests. |
+| Engine accessor (separate commit) | `crates/bridge-engine` `sender_control.rs`, `sender_service.rs` | `LocalCommand` (volume, mute, quality, receiver pick) and `SenderService::command`. The commands are validated like the phone's: volume is clamped, and only LAN qualities are accepted. Phones get the new status. Picking a receiver by name lifts a phone's pause, like the Swift "Resume streaming"; "automatic" does not lift it. The control thread's `run()` takes one more channel. `SenderStatus` gains `session_bytes` and `megabytes_per_hour`. 2 new tests. |
 | App core | `apps/desktop-core` (`suite-desktop-core`) | No Tauri. `AppCore` holds the commands the UI calls, as plain functions over three traits: `Engine` (the facade), `SettingsStore` and `LoginItem`. `model` holds the serializable views. `settings` holds the JSON settings, written to a temporary file and then renamed. `live::LiveEngine` is the real engine. |
 | Live engine | `apps/desktop-core/src/live.rs` | Uses the same calls as `suite send --device` and `suite receive --source`. cpal streams are not `Send`, so one worker thread owns every session, and the handle passes jobs to it. mDNS browsing starts only when the window first asks for the Mac list. The capture, sockets and advertisements open only on Start / Play. Identity is shared with the CLI (the same `sender.conf` / `receiver.conf`, through a `#[path]` include of `apps/cli/src/identity.rs`). |
-| Tray shell | `apps/desktop` (`suite-desktop`, binary `audio-suite`) | Tauri 2.x: tray icon (template image, drawn for this repo), popover-style window (no decorations, always on top, placed under the icon, hides on blur), Accessory activation policy plus `LSUIElement` in `Info.plist` (no Dock icon), tray menu (Open, Stop sending and receiving, Quit), autostart plugin (LaunchAgent; the app calls `enable`/`disable` only when the toggle changes; off by default). Each `#[tauri::command]` only locks `AppCore` and forwards. |
+| Tray shell | `apps/desktop` (`suite-desktop`, binary `audio-suite`) | Tauri 2.13: tray icon (template image, drawn for this repo), popover-style window (no decorations, always on top, placed under the icon, hides on blur), Accessory activation policy plus `LSUIElement` in `Info.plist` (no Dock icon), tray menu (Open, Stop sending and receiving, Quit), autostart plugin (LaunchAgent; the app calls `enable`/`disable` only when the toggle changes; off by default). Each `#[tauri::command(async)]` only locks `AppCore` and forwards. The commands run off the main thread, so opening a device never freezes the tray. |
 | UI | `apps/desktop/ui` | Plain HTML/CSS/JS, no bundler or node (`withGlobalTauri`). Two tabs (Send, Receive) and a footer (Launch at login, Quit). Follows light and dark mode. The UI polls `get_state` once a second, and only while the window is shown. |
 
 ### Send tab
@@ -56,10 +56,32 @@ Taken from a debug build in dark mode, with `AUDIO_SUITE_OPEN_WINDOW=1` (this op
   - Latency Balanced, Volume 100%.
 
 The first screenshot showed the stats block while idle (CSS `display: grid` beat the `hidden` attribute). This is fixed: `[hidden] { display: none !important; }`.
-Not exercised: Start sending and Play here (no audio, no streaming), the tray click toggling the window (no synthetic click on a status item without moving the user's cursor), and the launch-at-login toggle (it would write a LaunchAgent).
+Not exercised: Start sending and Play here (no audio, no streaming), and the launch-at-login toggle (it would write a LaunchAgent).
 
 ## Tests and gates
-GATES_PLACEHOLDER
+- `cargo test --workspace`: 577 passed, 0 failed. New tests:
+  - `suite-desktop-core`: 17 (14 for the command layer against a fake engine, memory settings store and fake login item; 3 for settings: file round trip, broken or partial file, launch at login off by default);
+  - `bridge-engine`: 2 (local commands; a local pick resumes after a phone's pause, "automatic" does not).
+- `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings.
+- `scripts/check-targets.sh`: OK. The Android workspace line now excludes `suite-desktop` and `suite-desktop-core`, as it already excluded `suite-cli`.
+- Command-layer tests cover:
+  - nothing starts, saves or touches the login item at launch;
+  - settings feed the start requests and are saved;
+  - live changes reach a running sender only;
+  - bad values are refused and change nothing;
+  - a failed start leaves the sender stopped;
+  - a device change restarts only a running sender;
+  - the rates and warnings in the sender view;
+  - receiver start, volume and Mac switch;
+  - a latency change restarts the receiver once and only on a real change;
+  - launch at login goes through the login item, and a refusal keeps the old value;
+  - shutdown stops both sides.
+- `Cargo.lock`: only additions (Tauri and its dependencies). No locked version of an existing crate changed.
+- Smoke launch (debug binary; quit by its PID; the live `suite send` kept running):
+  - the menu-bar icon appeared, no Dock icon;
+  - an AX press on the status item hid the open window, and a second press showed it again, placed under the icon;
+  - the Send and Receive tabs rendered.
+- Not run: `cargo tauri build` (bundle, `Info.plist` merge with `LSUIElement` and the usage strings), the tray menu (Open / Stop / Quit), and hide-on-blur. Also unknown: whether the window takes the key focus after a real click on the icon. When the AX press opened it, the frontmost app did not change, so a click elsewhere may not hide it until the icon is clicked again.
 
 ## Gaps
 - **Not live-tested.** Following the task rules, no audio was played and no stream was started from the app. The receiver socket (UDP 49000) and the sender's control port (TCP 49001) were never bound during development.
