@@ -56,18 +56,12 @@ impl PathInputs<'_> {
         matches!(self.session_kind(), Some(NetworkAddressKind::Lan | NetworkAddressKind::Loopback))
     }
 
-    /// Remote candidates: the hello's tailnet addresses, then a tailnet
-    /// session's address when the hello did not list it.
-    fn remote_addresses(&self) -> Vec<String> {
-        let mut list: Vec<String> =
-            self.tailnet_addresses.iter().filter(|a| NetworkAddress::is_tailnet(a)).cloned().collect();
-        if let (Some(peer), Some(NetworkAddressKind::Tailnet)) = (self.session_peer, self.session_kind()) {
-            let address = peer.ip().to_string();
-            if !list.contains(&address) {
-                list.push(address);
-            }
+    /// The address of a control session that came over the tailnet.
+    fn tailnet_session(&self) -> Option<String> {
+        match (self.session_peer, self.session_kind()) {
+            (Some(peer), Some(NetworkAddressKind::Tailnet)) => Some(peer.ip().to_string()),
+            _ => None,
         }
-        list
     }
 }
 
@@ -81,6 +75,9 @@ pub struct ReceiverPath {
     current: Option<SocketAddr>,
     /// When the local path was last seen for this target.
     local_seen_at: Option<f64>,
+    /// Tailnet session addresses seen for this target (kept while the
+    /// session is down, so the remote path does not vanish with it).
+    session_tailnet: Vec<String>,
 }
 
 impl Default for ReceiverPath {
@@ -101,6 +98,7 @@ impl ReceiverPath {
             path: None,
             current: None,
             local_seen_at: None,
+            session_tailnet: Vec::new(),
         }
     }
 
@@ -142,10 +140,11 @@ impl ReceiverPath {
             self.target = target.cloned();
             self.local.restart();
             self.local_seen_at = None;
+            self.session_tailnet.clear();
             self.failover = match target {
                 Some(ReceiverTarget::Service(name)) => {
                     let local = self.local_available(name, inputs, now);
-                    let remote = inputs.remote_addresses();
+                    let remote = self.remote_addresses(inputs);
                     let refs: Vec<&str> = remote.iter().map(String::as_str).collect();
                     Some(PathFailover::new(local, &refs, now))
                 }
@@ -158,7 +157,7 @@ impl ReceiverPath {
         }
         if let Some(ReceiverTarget::Service(name)) = target {
             let local = self.local_available(name, inputs, now);
-            let remote = inputs.remote_addresses();
+            let remote = self.remote_addresses(inputs);
             let refs: Vec<&str> = remote.iter().map(String::as_str).collect();
             let evidence = inputs.session_is_local();
             if let Some(failover) = self.failover.as_mut() {
@@ -196,6 +195,24 @@ impl ReceiverPath {
         if let Some(failover) = self.failover.as_mut() {
             failover.path_alive(now);
         }
+    }
+
+    /// Remote candidates: the hello's tailnet addresses, then the tailnet
+    /// session addresses seen for this target that the hello did not list.
+    fn remote_addresses(&mut self, inputs: &PathInputs<'_>) -> Vec<String> {
+        if let Some(address) = inputs.tailnet_session() {
+            if !self.session_tailnet.contains(&address) {
+                self.session_tailnet.push(address);
+            }
+        }
+        let mut list: Vec<String> =
+            inputs.tailnet_addresses.iter().filter(|a| NetworkAddress::is_tailnet(a)).cloned().collect();
+        for address in &self.session_tailnet {
+            if !list.contains(address) {
+                list.push(address.clone());
+            }
+        }
+        list
     }
 
     fn local_available(&mut self, name: &str, inputs: &PathInputs<'_>, now: f64) -> bool {
@@ -453,6 +470,22 @@ mod tests {
             rig.poll(2.0 + f64::from(step) * 0.1);
         }
         assert_eq!(rig.set_targets.len(), 2);
+    }
+
+    /// Without tailnet addresses in the hello, the tailnet session's
+    /// address is the remote path; it stays while that session is down.
+    #[test]
+    fn a_session_derived_tailnet_address_survives_the_session_closing() {
+        let mut rig = Rig::new();
+        rig.book.clear();
+        rig.session = Some(tailnet(50_100));
+        rig.poll(0.0);
+        assert_eq!(rig.targets(), vec![Some(tailnet(RECEIVER_PORT))]);
+        rig.session = None;
+        for step in 1..100 {
+            rig.poll(f64::from(step) * 0.1);
+        }
+        assert_eq!(rig.targets(), vec![Some(tailnet(RECEIVER_PORT))], "the address must not be dropped");
     }
 
     /// The PR #6 live case: control sessions alternating between the

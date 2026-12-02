@@ -250,3 +250,39 @@ fn two_senders_compete_for_one_phone_over_real_connections() {
     laptop.stop();
     receiver.stop();
 }
+
+/// Failover and recovery through the service's liveness check: the
+/// receiver goes away (keepalives stop), the sender reconnects; a receiver
+/// back on the same port gets audio and keepalives flow again.
+#[test]
+fn a_receiver_that_disappears_and_returns_is_reconnected() {
+    let (_buffer, receiver) = start_receiver(false);
+    let port = receiver.port();
+    let service = start_service("LOOPBACK-RECOVER", "Loopback Sender", port);
+    let hello = receiver_hello("RECEIVER-ID", RECEIVER, "wifi", false, Vec::new());
+    let (client, events) = ControlClient::start(ControlClientConfig::new(control_address(&service), hello)).unwrap();
+    wait_for_status(&events, "first status", |_| true);
+    client.connect().unwrap();
+    wait_for_status(&events, "streaming", |s| s.streaming_to_you);
+    wait_for("keepalives", || service.status().keepalive_age.is_some_and(|age| age < 1.0));
+    let reconnects = service.status().reconnects;
+
+    receiver.stop();
+    wait_for("a liveness reconnect", || service.status().reconnects > reconnects);
+    assert!(service.status().streaming_to.is_some(), "still streaming to the receiver");
+
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
+    let buffer = Arc::new(JitterBuffer::new(JitterBufferConfig::latency(JitterLatencyMode::Balanced)));
+    let config = UdpReceiverConfig { preferred_port: port, ipv6: false, ..Default::default() };
+    let back = UdpReceiver::start(Arc::clone(&buffer), clock, config).unwrap();
+    assert_eq!(back.port(), port, "the port could be bound again");
+    wait_for("audio at the returned receiver", || buffer.stats().received > 100);
+    wait_for("keepalives again", || service.status().keepalive_age.is_some_and(|age| age < 1.0));
+    let settled = service.status().reconnects;
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(service.status().reconnects, settled, "no reconnects while keepalives flow");
+
+    client.stop();
+    service.stop();
+    back.stop();
+}

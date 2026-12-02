@@ -4,7 +4,7 @@ Branch `m3-arbiter-wan`, stacked on `m3-macos-sender` (PR #6, not merged). Local
 Status: **built and tested on loopback; the live tests below are open.**
 
 ## Gates (`CARGO_TARGET_DIR=~/Projects/audio-suite-wt/m3-macos-sender/.target-m3`)
-- `cargo test --workspace`: 584 passed, 0 failed. 26 of them are new: 18 unit tests and 8 integration tests.
+- `cargo test --workspace`: 586 passed, 0 failed. 28 of them are new: 19 unit tests and 9 integration tests.
 - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings.
 - `scripts/compat-check.sh`: OK. The regenerated Swift fixtures were byte-identical to the committed ones.
 - `scripts/check-targets.sh`: OK. As before, it skips cpal (ALSA) for Linux on this Mac.
@@ -44,8 +44,9 @@ does the same.
   `PathFailover` per logical target:
   - **Local** is chosen by a local-only `ReceiverEndpoint`, unchanged from PR #6: LAN before other, the session
     address first within a kind, sticky until Reconnect.
-  - **Remote** is the phone's tailnet address: the hello's addresses, plus the address of a control session that
-    came over the tailnet, on the browsed receiver port (default 49000).
+  - **Remote** is the phone's tailnet address: the hello's addresses, plus the addresses of control sessions that
+    came over the tailnet (remembered for the target, so the path does not vanish while that session is down), on
+    the browsed receiver port (default 49000).
   - **Reconnect** calls `path_failed`. If the path is still Local, the next local address is tried.
   - **Keepalives** call `path_alive` (1 Hz). A LAN control session of that phone counts as local evidence.
 
@@ -79,6 +80,10 @@ does the same.
     flapping.
   - A control session that came over the tailnet is used as a remote candidate even when the hello did not list it.
     This keeps PR #6 behaviour.
+- Change from PR #6: when a tailnet address is known and the LAN address times out, the audio moves to the tailnet
+  before any other LAN address is tried. It returns to the LAN only on fresh evidence, at least 10 s later.
+  `ReceiverEndpoint::new()` (which includes tailnet addresses) is no longer used at runtime; the runner uses a
+  local-only endpoint inside `ReceiverPath`.
 
 ## Gaps
 - The tailnet book is not persisted across runs (a phone's next hello refills it).
@@ -92,10 +97,10 @@ does the same.
 
 ## Tests
 - Unit tests:
-  - `receiver_path` (9): LAN preferred and tailnet after a timeout; the LAN comes back only after the backoff; a
+  - `receiver_path` (10): LAN preferred and tailnet after a timeout; the LAN comes back only after the backoff; a
     dead LAN that keeps looking alive returns at most 8 times in 10 minutes, with gaps that grow to minutes; the
     receiver reappearing after the hold brings the LAN back at once; with both paths dead, every timeout tries the
-    other path; a phone on the tailnet only; the PR #6 alternating-session replay; a link-local scope; host targets.
+    other path; a phone on the tailnet only; a tailnet session address survives that session closing; the PR #6 alternating-session replay; a link-local scope; host targets.
   - `sender_internet` (3), `sender_takeover` (3).
   - `tailscale_monitor` (3): poll timing; CLI missing, running, stopped, and hung then killed.
 - `tests/sender_arbitration.rs` (5), with real `SenderController`s and the real phone `SourceArbiter`:
@@ -104,10 +109,12 @@ does the same.
   - two phones on one sender: the newest connect wins.
   - WAN encoding, status and `setInternetQuality` against the golden fixture.
   - own tailnet addresses reach every phone, and a tailnet host target counts as that phone.
-- `tests/sender_internet_loopback.rs` (3), with real services, the M2 receiver and TCP:
+- `tests/sender_internet_loopback.rs` (4), with real services, the M2 receiver and TCP:
   - expensive keepalives give WAN with 20 ms datagrams, the Saver rung, and LAN again with no reconnect.
   - an expensive hello alone selects WAN.
   - two senders compete over real connections, with the receiver gate following the arbiter.
+  - failover and recovery through the service's liveness check: the receiver goes away, the sender reconnects; a
+    receiver back on the same port gets audio and keepalives, with no further reconnects.
 
 ## Live tests for the user
 Run `suite send --log-dir <dir>` with the usual options. Watch the 5 s CLI line, plus `sender-events.jsonl`
@@ -121,6 +128,9 @@ Run `suite send --log-dir <dir>` with the usual options. Watch the 5 s CLI line,
    4. On phone 2, tap Disconnect. The CLI shows "nobody (released)".
    5. Optional, with the Mac app running too: tap the Mac on phone 2. `suite send` shows "nobody (used by <Mac>)".
 2. **Phone on cellular through Tailscale.** Tailscale must run on the computer and the phone.
+   Cost warning: while `suite send` runs, a phone that leaves the LAN keeps receiving over cellular, about 87 MB/h
+   at Standard. The sender also streams silence, so data is used even when nothing plays. Disconnect on the phone
+   or stop `suite send` when you are done.
    1. Start on Wi-Fi and let the phone connect once, so it learns this computer's tailnet address from the status.
       Check that `tailscale status` lists the phone.
    2. Turn Wi-Fi off on the phone. Within about 3–5 s `sender-events.jsonl` logs a `reconnect` to a 100.x address,

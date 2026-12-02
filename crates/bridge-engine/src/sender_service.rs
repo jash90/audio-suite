@@ -680,7 +680,13 @@ impl ControlRunner {
         if streaming {
             self.usage.record(datagrams as usize, bytes as usize, link_state.path);
         }
-        if self.udp.snapshot().link == Some(LivenessState::Alive) {
+        // Keepalives from the address the path chose (set_target resets
+        // the link, so an Alive here belongs to the current connection).
+        let snapshot = self.udp.snapshot();
+        if snapshot.link == Some(LivenessState::Alive)
+            && snapshot.keepalive_age.is_some()
+            && snapshot.target == self.path.current().map(crate::udp_sender::canonical)
+        {
             self.path.alive(now);
         }
         self.controller.set_report(StreamReport {

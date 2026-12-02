@@ -228,8 +228,14 @@ mod tests {
         wait_for(|| probe.polls.load(Ordering::SeqCst) == 1);
         wait_for(|| monitor.latest().is_some());
         monitor.set_active(true);
-        wait_for(|| probe.polls.load(Ordering::SeqCst) == 2);
-        assert_eq!(monitor.latest(), Some((TailscaleState::NotInstalled, None)));
+        // The result is sent after the probe counts the poll.
+        let mut latest = None;
+        wait_for(|| {
+            latest = latest.take().or_else(|| monitor.latest());
+            latest.is_some()
+        });
+        assert_eq!(probe.polls.load(Ordering::SeqCst), 2);
+        assert_eq!(latest, Some((TailscaleState::NotInstalled, None)));
     }
 
     #[test]
