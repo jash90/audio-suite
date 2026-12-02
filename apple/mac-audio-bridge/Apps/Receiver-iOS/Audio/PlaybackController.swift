@@ -7,10 +7,11 @@ import UIKit
 /// One system audio event, parsed into Sendable values on the posting
 /// thread before it hops to the main actor.
 enum AudioSystemEvent: Sendable {
-    /// `appWasSuspended`: the late notice about a suspension, not another
-    /// app taking the audio.
-    case interruptionBegan(reason: UInt?, appWasSuspended: Bool)
+    case interruptionBegan(reason: UInt?)
     case interruptionEnded(shouldResume: Bool)
+    /// `silenceSecondaryAudioHintNotification` with `.end`: another app's
+    /// primary audio stopped (`.begin` is not delivered as an event).
+    case otherAudioHintEnded
     case routeChanged(reason: UInt)
     case mediaServicesLost
     case mediaServicesReset
@@ -38,8 +39,13 @@ enum AudioSystemEvent: Sendable {
 /// interruption begins (a video, another player, a call, Siri) the
 /// controller yields (`AudioFocusPolicy`): none of the automatic paths above
 /// starts the engine, and the network session keeps running. Playback comes
-/// back on `.shouldResume`, on the user's play / toggle (`handleMediaCommand`),
-/// or when the app becomes active while no other app is playing.
+/// back on `.shouldResume`, on the user's play / toggle (`handleMediaCommand`)
+/// or in-app Resume (`resumeLocalPlayback`), when the app becomes active
+/// while no other app is playing, or — while the app stays in the
+/// foreground — when the other app's audio stops (the secondary-audio hint,
+/// best effort; a 1 Hz `isOtherAudioPlaying` re-check). `onYieldedChanged`
+/// reports the state so the UI offers Resume and the lock screen shows the
+/// receiver paused.
 ///
 /// Capture ("Talk through iPhone"): `setCaptureEnabled` fades the output
 /// out, rebuilds the engine with or without the input (the category switch
@@ -75,7 +81,15 @@ final class PlaybackController {
     private let observerTokens = ObserverTokens()
     private let clockStart = ContinuousClock.now
     private var watchdog = PlaybackWatchdog()
-    private var focus = AudioFocusPolicy()
+    private var focus = AudioFocusPolicy() {
+        didSet {
+            if focus.state != oldValue.state { onYieldedChanged?(isYielded) }
+        }
+    }
+    /// Called on the main actor whenever `isYielded` flips.
+    var onYieldedChanged: ((Bool) -> Void)?
+    /// When the foreground re-check of other apps' audio last ran.
+    private var lastOtherAudioCheck: TimeInterval = -.infinity
     private var superviseLoop: Task<Void, Never>?
     private var pendingRecovery: Task<Void, Never>?
     private var started = false
@@ -130,6 +144,15 @@ final class PlaybackController {
             resume(reason: "user \(command.rawValue)")
         }
         return decision.forward
+    }
+
+    /// The in-app Resume: takes the audio back from the app that has it and
+    /// restarts local playback. Sends nothing to the Mac (it never stopped).
+    /// No-op while owned.
+    func resumeLocalPlayback() {
+        guard focus.userRequestedPlayback() else { return }
+        logger.notice("resuming after interruption: in-app Resume")
+        resume(reason: "user resume")
     }
 
     var partiallyPlayedFrames: Double { output.partiallyPlayedFrames }
@@ -224,9 +247,9 @@ final class PlaybackController {
 
     private func handle(_ event: AudioSystemEvent) {
         switch event {
-        case .interruptionBegan(let reason, let appWasSuspended):
+        case .interruptionBegan(let reason):
             interruptions += 1
-            focus.interruptionBegan(appWasSuspended: appWasSuspended)
+            focus.interruptionBegan()
             logger.notice(
                 "interruption began (reason \(reason.map(String.init) ?? "-", privacy: .public)); engine running: \(self.output.isRunning), yielded: \(self.isYielded)"
             )
@@ -238,6 +261,16 @@ final class PlaybackController {
             logger.notice("interruption ended (shouldResume \(shouldResume)); yielded: \(self.isYielded)")
             if restart {
                 resume(reason: "interruption ended")
+            }
+        case .otherAudioHintEnded:
+            // Delivered only to a foreground app with an active session, so
+            // usually not while yielded; the 1 Hz re-check in `supervise`
+            // covers the rest.
+            let appActive = UIApplication.shared.applicationState == .active
+            let otherAudioPlaying = AVAudioSession.sharedInstance().isOtherAudioPlaying
+            if focus.otherAudioHintEnded(appActive: appActive, otherAudioPlaying: otherAudioPlaying) {
+                logger.notice("other app's audio stopped (secondary-audio hint): resuming after interruption")
+                resume(reason: "other audio stopped")
             }
         case .routeChanged(let reason):
             routeChanges += 1
@@ -397,7 +430,10 @@ final class PlaybackController {
         }
         // Yielded: silence is expected, not a stall. The watchdog is not fed
         // (a stall clock kept running would restart at once on resume).
-        guard focus.allowsAutomaticStart else { return }
+        guard focus.allowsAutomaticStart else {
+            checkOtherAudio(now: now)
+            return
+        }
 
         let verdict = watchdog.evaluate(
             now: now, received: stats.received, played: stats.played, renderCalls: renderCalls)
@@ -409,6 +445,21 @@ final class PlaybackController {
         )
         watchdog.recordRestart(now: now)
         startEngine(reason: "watchdog: \(causeText)")
+    }
+
+    /// Yielded: once a second, while the app is in the foreground, whether
+    /// the other app's audio stopped (a PiP video closed or paused after the
+    /// app became active) — resumes after the policy's quiet period.
+    private func checkOtherAudio(now: TimeInterval) {
+        guard now - lastOtherAudioCheck >= 1 else { return }
+        lastOtherAudioCheck = now
+        let appActive = UIApplication.shared.applicationState == .active
+        // Queried only in the foreground: the background answer is unused.
+        let otherAudioPlaying = appActive && AVAudioSession.sharedInstance().isOtherAudioPlaying
+        if focus.foregroundCheck(now: now, appActive: appActive, otherAudioPlaying: otherAudioPlaying) {
+            logger.notice("no other app playing for a while in the foreground: resuming after interruption")
+            resume(reason: "other audio stopped")
+        }
     }
 
     private func elapsedSeconds() -> TimeInterval {
@@ -432,6 +483,7 @@ final class PlaybackController {
             AVAudioSession.mediaServicesWereLostNotification,
             AVAudioSession.mediaServicesWereResetNotification,
             .AVAudioEngineConfigurationChange,
+            AVAudioSession.silenceSecondaryAudioHintNotification,
             appDidBecomeActive,
         ]
         let center = NotificationCenter.default
@@ -470,10 +522,9 @@ final class PlaybackController {
             else { return nil }
             switch type {
             case .began:
-                let reason = info?[AVAudioSessionInterruptionReasonKey] as? UInt
-                // `AVAudioSession.InterruptionReason.appWasSuspended` (raw 1,
-                // deprecated): spelled as the raw value to stay warning-free.
-                return .interruptionBegan(reason: reason, appWasSuspended: reason == 1)
+                // No `appWasSuspended` special case: iOS has not posted that
+                // reason since 16, below the deployment target (18).
+                return .interruptionBegan(reason: info?[AVAudioSessionInterruptionReasonKey] as? UInt)
             case .ended:
                 let rawOptions = info?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                 let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
@@ -487,6 +538,11 @@ final class PlaybackController {
             return .mediaServicesLost
         case AVAudioSession.mediaServicesWereResetNotification:
             return .mediaServicesReset
+        case AVAudioSession.silenceSecondaryAudioHintNotification:
+            let rawType = info?[AVAudioSessionSilenceSecondaryAudioHintTypeKey] as? UInt
+            guard let rawType, AVAudioSession.SilenceSecondaryAudioHintType(rawValue: rawType) == .end
+            else { return nil }
+            return .otherAudioHintEnded
         case .AVAudioEngineConfigurationChange:
             return .engineConfigurationChanged(
                 engine: (notification.object as AnyObject?).map { ObjectIdentifier($0) })

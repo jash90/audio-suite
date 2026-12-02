@@ -4,7 +4,7 @@ import Testing
 struct AudioFocusPolicyTests {
     private func yielded() -> AudioFocusPolicy {
         var policy = AudioFocusPolicy()
-        policy.interruptionBegan(appWasSuspended: false)
+        policy.interruptionBegan()
         return policy
     }
 
@@ -20,13 +20,6 @@ struct AudioFocusPolicyTests {
         let policy = yielded()
         #expect(policy.state == .yielded)
         #expect(!policy.allowsAutomaticStart)
-    }
-
-    @Test("The late app-was-suspended notice does not yield")
-    func suspendedNoticeDoesNotYield() {
-        var policy = AudioFocusPolicy()
-        policy.interruptionBegan(appWasSuspended: true)
-        #expect(policy.allowsAutomaticStart)
     }
 
     @Test("Interruption ended with shouldResume (call, Siri, video done) resumes")
@@ -105,18 +98,124 @@ struct AudioFocusPolicyTests {
         }
     }
 
-    @Test("An explicit user request takes the audio back")
+    @Test("An explicit user request (in-app Resume) takes the audio back")
     func userRequestResumes() {
         var policy = yielded()
-        policy.userRequestedPlayback()
+        let r1 = policy.userRequestedPlayback()
+        #expect(r1)
         #expect(policy.allowsAutomaticStart)
+    }
+
+    @Test("An explicit user request while owned needs no restart")
+    func userRequestWhileOwnedIsNoOp() {
+        var policy = AudioFocusPolicy()
+        let r2 = policy.userRequestedPlayback()
+        #expect(!r2)
+        #expect(policy.allowsAutomaticStart)
+    }
+
+    @Test("Secondary-audio hint ended: resumes only when yielded, active and nothing else plays")
+    func hintEnded() {
+        for appActive in [false, true] {
+            for otherAudioPlaying in [false, true] {
+                var policy = yielded()
+                let result = policy.otherAudioHintEnded(appActive: appActive, otherAudioPlaying: otherAudioPlaying)
+                let expected = appActive && !otherAudioPlaying
+                #expect(result == expected)
+                #expect(policy.allowsAutomaticStart == expected)
+            }
+        }
+        var owned = AudioFocusPolicy()
+        let r3 = owned.otherAudioHintEnded(appActive: true, otherAudioPlaying: false)
+        #expect(!r3)
+        #expect(owned.allowsAutomaticStart)
+    }
+
+    @Test("Foreground re-check: other audio stopped later (PiP closed) resumes after the quiet period")
+    func foregroundCheckResumesAfterQuietPeriod() {
+        var policy = yielded()
+        let r4 = policy.foregroundCheck(now: 10, appActive: true, otherAudioPlaying: true)
+        #expect(!r4)
+        let r5 = policy.foregroundCheck(now: 11, appActive: true, otherAudioPlaying: false)
+        #expect(!r5)
+        let r6 = policy.foregroundCheck(now: 12.5, appActive: true, otherAudioPlaying: false)
+        #expect(!r6)
+        #expect(!policy.allowsAutomaticStart)
+        let r7 = policy.foregroundCheck(now: 13, appActive: true, otherAudioPlaying: false)
+        #expect(r7)
+        #expect(policy.allowsAutomaticStart)
+        // Owned: nothing more to do.
+        let r8 = policy.foregroundCheck(now: 20, appActive: true, otherAudioPlaying: false)
+        #expect(!r8)
+    }
+
+    @Test("Foreground re-check: a brief gap in the other app's audio does not resume")
+    func foregroundCheckIgnoresBriefGap() {
+        var policy = yielded()
+        let r9 = policy.foregroundCheck(now: 0, appActive: true, otherAudioPlaying: false)
+        #expect(!r9)
+        let r10 = policy.foregroundCheck(now: 1.5, appActive: true, otherAudioPlaying: true)
+        #expect(!r10)
+        let r11 = policy.foregroundCheck(now: 2.5, appActive: true, otherAudioPlaying: false)
+        #expect(!r11)
+        let r12 = policy.foregroundCheck(now: 4, appActive: true, otherAudioPlaying: false)
+        #expect(!r12)
+        #expect(!policy.allowsAutomaticStart)
+        let r13 = policy.foregroundCheck(now: 4.5, appActive: true, otherAudioPlaying: false)
+        #expect(r13)
+    }
+
+    @Test("Foreground re-check: in the background nothing resumes and the quiet clock restarts")
+    func foregroundCheckInBackground() {
+        var policy = yielded()
+        let r14 = policy.foregroundCheck(now: 0, appActive: true, otherAudioPlaying: false)
+        #expect(!r14)
+        let r15 = policy.foregroundCheck(now: 5, appActive: false, otherAudioPlaying: false)
+        #expect(!r15)
+        #expect(!policy.allowsAutomaticStart)
+        let r16 = policy.foregroundCheck(now: 6, appActive: true, otherAudioPlaying: false)
+        #expect(!r16)
+        #expect(!policy.allowsAutomaticStart)
+        let r17 = policy.foregroundCheck(now: 8, appActive: true, otherAudioPlaying: false)
+        #expect(r17)
+    }
+
+    @Test("A new interruption restarts the quiet clock")
+    func newInterruptionRestartsQuietClock() {
+        var policy = yielded()
+        let r18 = policy.foregroundCheck(now: 0, appActive: true, otherAudioPlaying: false)
+        #expect(!r18)
+        policy.interruptionBegan()
+        let r19 = policy.foregroundCheck(now: 2, appActive: true, otherAudioPlaying: false)
+        #expect(!r19)
+        #expect(!policy.allowsAutomaticStart)
+    }
+
+    @Test("Lock screen shows paused while yielded, mirrors the Mac while owned")
+    func nowPlayingState() {
+        #expect(AudioFocusPolicy.isPlayingForNowPlaying(macIsPlaying: true, yielded: false))
+        #expect(!AudioFocusPolicy.isPlayingForNowPlaying(macIsPlaying: false, yielded: false))
+        #expect(!AudioFocusPolicy.isPlayingForNowPlaying(macIsPlaying: true, yielded: true))
+        #expect(!AudioFocusPolicy.isPlayingForNowPlaying(macIsPlaying: false, yielded: true))
+    }
+
+    @Test("While shown paused, the first lock-screen / AirPods tap resumes without pausing the Mac")
+    func firstTapWhileYieldedResumes() {
+        for command in [MediaCommand.play, .togglePlayPause] {
+            var policy = yielded()
+            let decision = policy.media(command)
+            #expect(decision.resumeLocally)
+            #expect(decision.forward != .pause)
+            #expect(decision.forward != .togglePlayPause)
+            #expect(AudioFocusPolicy.isPlayingForNowPlaying(macIsPlaying: true, yielded: !policy.allowsAutomaticStart))
+        }
     }
 
     @Test("A second interruption after a resume yields again")
     func reYieldsAfterResume() {
         var policy = yielded()
         _ = policy.interruptionEnded(shouldResume: true)
-        policy.interruptionBegan(appWasSuspended: false)
+        policy.interruptionBegan()
         #expect(!policy.allowsAutomaticStart)
     }
 }

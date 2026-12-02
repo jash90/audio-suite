@@ -29,6 +29,9 @@ final class SourcesModel: ObservableObject {
     @Published private(set) var activeNowPlaying: NowPlayingInfo?
     /// The active Mac takes playback commands (play / pause / next / previous).
     @Published private(set) var activeCanControl = false
+    /// Local playback yielded to another app's audio (a video, another
+    /// player): the UI offers Resume and Now Playing shows the receiver paused.
+    @Published private(set) var localPlaybackYielded = false
     /// Addresses the user added; each one's Mac name once it answered.
     @Published private(set) var manualHosts: [String] = []
     @Published private(set) var manualHostNames: [String: String] = [:]
@@ -204,6 +207,23 @@ final class SourcesModel: ObservableObject {
     /// the phone's output when the user asks for it after an interruption,
     /// and returns the command to forward (nil: consumed).
     var localMediaHandler: ((MediaCommand) -> MediaCommand?)?
+    /// Restarts local playback after an interruption (the in-app Resume).
+    var localResumeHandler: (() -> Void)?
+
+    /// Local playback yielded (true) or took the audio back (false):
+    /// republishes Now Playing, paused while yielded so the first lock-screen
+    /// or AirPods tap is Play (which resumes locally), mirroring the Mac again
+    /// afterwards.
+    func setLocalPlaybackYielded(_ yielded: Bool) {
+        guard localPlaybackYielded != yielded else { return }
+        localPlaybackYielded = yielded
+        publish()
+    }
+
+    /// The in-app Resume: local playback only, nothing goes to the Mac.
+    func resumeLocalPlayback() {
+        localResumeHandler?()
+    }
 
     /// A playback command (in-app buttons, lock screen, Control Center,
     /// AirPods): to the active Mac's player when it takes commands,
@@ -616,7 +636,8 @@ final class SourcesModel: ObservableObject {
         nowPlaying.update(
             NowPlayingPublisher.Content(
                 sourceName: active?.name, muted: active?.status?.muted ?? false,
-                track: track, canControl: canControl))
+                track: track, canControl: canControl,
+                localPlaybackYielded: localPlaybackYielded))
     }
 
     /// 1 Hz: dead connections, an unknown stream gone silent, a renamed

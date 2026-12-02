@@ -20,6 +20,9 @@ final class NowPlayingPublisher {
         var track: NowPlayingInfo?
         /// next / previous are offered (the Mac takes commands).
         var canControl: Bool
+        /// Local playback yielded to another app: shown paused, so the first
+        /// tap on the lock screen / AirPods is Play and resumes locally.
+        var localPlaybackYielded = false
     }
 
     private var lastContent: Content?
@@ -42,7 +45,21 @@ final class NowPlayingPublisher {
             commands.previousTrackCommand.isEnabled = content.canControl
         }
         lastContent = content
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = Self.makeInfo(content)
+        let center = MPNowPlayingInfoCenter.default()
+        center.nowPlayingInfo = Self.makeInfo(content)
+        if content.sourceName == nil {
+            center.playbackState = .stopped
+        } else {
+            center.playbackState = Self.isPlaying(content) ? .playing : .paused
+        }
+    }
+
+    /// The play state shown: the Mac's (its player's, or unmuted without
+    /// track info) while local playback owns the audio, paused while yielded.
+    private static func isPlaying(_ content: Content) -> Bool {
+        let macIsPlaying = content.track?.isPlaying ?? !content.muted
+        return AudioFocusPolicy.isPlayingForNowPlaying(
+            macIsPlaying: macIsPlaying, yielded: content.localPlaybackYielded)
     }
 
     private static func makeInfo(_ content: Content) -> [String: Any] {
@@ -59,7 +76,7 @@ final class NowPlayingPublisher {
                 MPMediaItemPropertyTitle: name,
                 MPMediaItemPropertyArtist: "Mac Audio Bridge",
                 MPNowPlayingInfoPropertyIsLiveStream: true,
-                MPNowPlayingInfoPropertyPlaybackRate: content.muted ? 0.0 : 1.0,
+                MPNowPlayingInfoPropertyPlaybackRate: isPlaying(content) ? 1.0 : 0.0,
             ]
         }
         // "Artist · Mac" so the lock screen names the Mac as well.
@@ -67,7 +84,7 @@ final class NowPlayingPublisher {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: artist,
-            MPNowPlayingInfoPropertyPlaybackRate: track.isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying(content) ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyIsLiveStream: track.duration == nil,
         ]
         if let album = track.album ?? track.app {

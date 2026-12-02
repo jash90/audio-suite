@@ -12,8 +12,15 @@ import Foundation
 /// - the interruption ended with `.shouldResume` (the call or Siri ended, or
 ///   the other app deactivated and asked others to resume);
 /// - the user asked for playback (play / toggle in the app, on the lock
-///   screen, in Control Center or on AirPods);
-/// - the app came to the foreground while no other app is playing.
+///   screen, in Control Center or on AirPods, or the in-app Resume);
+/// - the app came to the foreground while no other app is playing, or,
+///   while it is in the foreground, the other app's audio stopped (the
+///   system's secondary-audio hint ended, or nothing else played for
+///   `foregroundQuietPeriod`).
+///
+/// While yielded, the lock screen shows the receiver as paused
+/// (`isPlayingForNowPlaying(macIsPlaying:yielded:)`), so the first tap there is Play, which resumes
+/// here.
 ///
 /// Pure value type, so the policy is unit-testable; `PlaybackController`
 /// feeds it the system events and acts on the answers.
@@ -38,7 +45,17 @@ public struct AudioFocusPolicy: Sendable, Equatable {
         }
     }
 
-    public private(set) var state: State = .owned
+    public private(set) var state: State = .owned {
+        didSet { if state != oldValue { otherAudioQuietSince = nil } }
+    }
+    /// While yielded and in the foreground: since when no other app plays.
+    private var otherAudioQuietSince: TimeInterval?
+
+    /// How long no other app must play, while the receiver is yielded and in
+    /// the foreground, before it takes the audio back on its own: 2 s, so a
+    /// video's brief gap (buffering, the switch to the next item) does not
+    /// pause it.
+    public static let foregroundQuietPeriod: TimeInterval = 2
 
     public init() {}
 
@@ -47,13 +64,12 @@ public struct AudioFocusPolicy: Sendable, Equatable {
     /// activates the session.
     public var allowsAutomaticStart: Bool { state == .owned }
 
-    /// An interruption began. `appWasSuspended` marks the late notification
-    /// iOS posts about the app having been suspended: it does not mean that
-    /// another app took the audio now (it can arrive right after the app was
-    /// resumed in the foreground), so it does not yield.
-    public mutating func interruptionBegan(appWasSuspended: Bool) {
-        guard !appWasSuspended else { return }
+    /// An interruption began: another session took the audio. (The
+    /// `appWasSuspended` reason is not posted since iOS 16, below the
+    /// deployment target, so every interruption yields.)
+    public mutating func interruptionBegan() {
         state = .yielded
+        otherAudioQuietSince = nil
     }
 
     /// An interruption ended; returns whether to restart playback now. Only
@@ -76,10 +92,54 @@ public struct AudioFocusPolicy: Sendable, Equatable {
         return true
     }
 
-    /// The user explicitly asked for local playback (e.g. armed the
-    /// microphone from the app): take the audio back.
-    public mutating func userRequestedPlayback() {
+    /// The system's secondary-audio hint ended (another app's primary
+    /// audio stopped). iOS posts it only to a foreground app with an active
+    /// session, so it may never arrive while yielded; when it does and the
+    /// app is active with nothing else playing, take the audio back now.
+    /// Returns whether to restart playback.
+    public mutating func otherAudioHintEnded(appActive: Bool, otherAudioPlaying: Bool) -> Bool {
+        guard state == .yielded, appActive, !otherAudioPlaying else { return false }
         state = .owned
+        return true
+    }
+
+    /// Periodic re-check while the app is in the foreground (`now`: a
+    /// monotonic clock in seconds). While yielded it takes the audio back
+    /// once no other app has played for `foregroundQuietPeriod` — a PiP
+    /// video or another player that stopped after the app became active.
+    /// Returns whether to restart playback. In the background nothing
+    /// changes here: the lock screen's Play resumes.
+    public mutating func foregroundCheck(now: TimeInterval, appActive: Bool, otherAudioPlaying: Bool) -> Bool {
+        guard state == .yielded, appActive, !otherAudioPlaying else {
+            otherAudioQuietSince = nil
+            return false
+        }
+        guard let since = otherAudioQuietSince else {
+            otherAudioQuietSince = now
+            return false
+        }
+        guard now - since >= Self.foregroundQuietPeriod else { return false }
+        state = .owned
+        return true
+    }
+
+    /// The user explicitly asked for local playback (the in-app Resume, or
+    /// armed the microphone from the app): take the audio back. Returns
+    /// whether it was yielded (whether playback has to restart).
+    @discardableResult
+    public mutating func userRequestedPlayback() -> Bool {
+        guard state == .yielded else { return false }
+        state = .owned
+        return true
+    }
+
+    /// The play state the lock screen, Control Center and AirPods should
+    /// see for the receiver: the Mac's (`macIsPlaying`) while owned, paused
+    /// while yielded (`yielded`: `state == .yielded`, as the publisher sees it) — so the first tap there is Play and resumes locally
+    /// (`media(.play)` / `media(.togglePlayPause)`) instead of sending Pause
+    /// to a Mac the phone is not playing.
+    public static func isPlayingForNowPlaying(macIsPlaying: Bool, yielded: Bool) -> Bool {
+        !yielded && macIsPlaying
     }
 
     /// A playback command from the app, the lock screen, Control Center or

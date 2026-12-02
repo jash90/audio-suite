@@ -87,8 +87,14 @@ final class ReceiverModel: ObservableObject {
         playback = PlaybackController(jitterBuffer: jitterBuffer)
         sources = SourcesModel(receiver: receiver)
         mic = MicrophoneModel(playback: playback, sources: sources, receiver: receiver)
-        sources.localMediaHandler = { [playback] command in
-            playback.handleMediaCommand(command)
+        sources.localMediaHandler = { [weak playback] command in
+            playback.map { $0.handleMediaCommand(command) } ?? command
+        }
+        sources.localResumeHandler = { [weak playback] in
+            playback?.resumeLocalPlayback()
+        }
+        playback.onYieldedChanged = { [weak sources] yielded in
+            sources?.setLocalPlaybackYielded(yielded)
         }
     }
 
