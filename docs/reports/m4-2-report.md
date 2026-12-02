@@ -41,6 +41,8 @@ A remote binary target (a zip and checksum on a release) is possible later. It w
 
 `Package.swift` picks the variant from `SUITECORE_VARIANT=testing` in the environment of `xcodebuild` / `swift`, read through `Context.environment`. `test-ios.sh` sets it. Without it, the app variant is used, so running the tests never leaves the package in a state where the app picks up test helpers.
 
+The reverse leak is closed by naming: the testing variant vends the library product `SuiteCoreTesting` and not `SuiteCore` (`productName` in `Package.swift`). An app depends on `SuiteCore`, so if `SUITECORE_VARIANT=testing` is exported in its build environment, package resolution fails with a missing-product error instead of linking `FakeMac` / `startTestTone`. `test-ios.sh` runs the tests with `-scheme SuiteCoreTesting`.
+
 Why not one XCFramework plus a test-only library: two Rust static libraries in one binary each carry the Rust runtime and the shared crates, so the link sees duplicate symbols.
 
 ## Swift tests (`xcodebuild test`, iOS Simulator)

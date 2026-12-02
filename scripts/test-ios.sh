@@ -115,7 +115,7 @@ status=0
 (
   cd apple/SuiteCore
   SUITECORE_VARIANT=testing xcodebuild test \
-    -scheme SuiteCore ${jobs[@]+"${jobs[@]}"} \
+    -scheme SuiteCoreTesting ${jobs[@]+"${jobs[@]}"} \
     -destination "platform=iOS Simulator,id=$simulator" \
     -derivedDataPath "$work/DerivedData" \
     -resultBundlePath "$work/result.xcresult" \
