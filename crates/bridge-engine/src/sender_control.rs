@@ -19,7 +19,9 @@
 //! - Volume and mute are a software gain (the Mac applies the virtual
 //!   device's volume scalar the same way, `VolumeGate`).
 //! - Sends `claim` only after [`SenderController::resume_after_release`]
-//!   (no Mac-side output selection to report, see `sender_takeover`); never
+//!   or a receiver picked on this computer while a phone's release holds
+//!   the stream ([`LocalCommand::SelectReceiver`]); no Mac-side output
+//!   selection to report, see `sender_takeover`. Never
 //!   sends `micStart` (no phone microphone path yet). `nowPlaying` and
 //!   `media` are not handled here but by `now_playing::MediaLink` next to
 //!   this controller (macOS today; TODO Windows GSMTC, Linux MPRIS).
@@ -66,6 +68,18 @@ pub struct StreamReport {
     pub session_bytes: u64,
     /// ≈ MB per hour at the recent rate (status `megabytesPerHour`).
     pub megabytes_per_hour: f64,
+}
+
+/// A change made on this computer (the desktop app's menu), not by a
+/// phone. Validated like the phone's commands; phones get the new status.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LocalCommand {
+    SetVolume(f32),
+    SetMuted(bool),
+    /// Ignored unless a LAN choice.
+    SetQuality(StreamQuality),
+    /// A receiver by service name (`None`: automatic).
+    SelectReceiver(Option<String>),
 }
 
 /// Fixed facts about this sender.
@@ -392,6 +406,41 @@ impl SenderController {
             | ControlMessage::NowPlaying(_)
             | ControlMessage::MicStart
             | ControlMessage::MicStop => Vec::new(),
+        }
+    }
+
+    /// A change from this computer's UI ([`LocalCommand`]).
+    pub fn local(&mut self, command: LocalCommand, now: f64) -> Vec<SenderCommand> {
+        match command {
+            LocalCommand::SetVolume(volume) => {
+                self.volume = volume.clamp(0.0, 1.0);
+                self.remote_state_changed(false, now)
+            }
+            LocalCommand::SetMuted(muted) => {
+                self.muted = muted;
+                self.remote_state_changed(false, now)
+            }
+            LocalCommand::SetQuality(quality) => {
+                if quality == self.quality || !StreamQuality::LAN_CHOICES.contains(&quality) {
+                    return Vec::new();
+                }
+                self.quality = quality;
+                self.remote_state_changed(false, now)
+            }
+            LocalCommand::SelectReceiver(name) => {
+                // Picking a receiver resumes a stream a phone paused (Swift
+                // menu "Resume streaming", `resumeAfterRelease`: it claims
+                // the phone back); "automatic" leaves the pause to the
+                // phones.
+                if name.as_deref().is_some_and(|n| !n.is_empty()) {
+                    if self.released_hold {
+                        self.claim.arm(now);
+                    }
+                    self.released_hold = false;
+                    self.used_by = None;
+                }
+                self.select_receiver(name.as_deref(), now)
+            }
         }
     }
 
@@ -734,5 +783,45 @@ mod tests {
         assert_eq!(s[0].1.megabytes_per_hour, Some(0.0));
         assert_eq!(s[0].1.session_bytes, Some(0));
         assert!(!s[0].1.audio_playing);
+    }
+
+    #[test]
+    fn local_commands_change_gain_quality_and_target_and_tell_the_phones() {
+        let mut c = controller();
+        c.session_opened(1, peer());
+        c.handle(1, hello("P1", "iPhone ABCD"), 0.0);
+        let s = statuses(&c.local(LocalCommand::SetVolume(1.5), 1.0));
+        assert_eq!(c.volume(), 1.0, "clamped");
+        assert!(s.is_empty(), "no change, no status");
+        let s = statuses(&c.local(LocalCommand::SetVolume(0.25), 2.0));
+        assert_eq!((c.volume(), c.gain()), (0.25, 0.25));
+        assert_eq!(s.len(), 1, "the phone hears about the change");
+        c.local(LocalCommand::SetMuted(true), 3.0);
+        assert_eq!(c.gain(), 0.0);
+        c.local(LocalCommand::SetQuality(StreamQuality::Pcm), 4.0);
+        assert_eq!(c.quality(), StreamQuality::Pcm);
+        assert!(c.local(LocalCommand::SetQuality(StreamQuality::Opus64), 5.0).is_empty(), "not a LAN choice");
+        assert_eq!(c.quality(), StreamQuality::Pcm);
+        c.receivers_changed(&["iPhone ABCD".to_owned()], 6.0);
+        c.local(LocalCommand::SelectReceiver(Some("iPhone ABCD".into())), 6.0);
+        assert_eq!(c.stream_target(), Some(&ReceiverTarget::Service("iPhone ABCD".into())));
+    }
+
+    #[test]
+    fn a_local_receiver_pick_resumes_after_a_phone_disconnect() {
+        let mut c = controller();
+        c.session_opened(1, peer());
+        c.handle(1, hello("P1", "iPhone ABCD"), 0.0);
+        c.receivers_changed(&["iPhone ABCD".to_owned()], 0.0);
+        c.handle(1, ControlMessage::Connect, 0.0);
+        c.handle(1, ControlMessage::Disconnect, 1.0);
+        assert_eq!(c.stream_target(), None, "paused by the phone");
+        let commands = c.local(LocalCommand::SelectReceiver(None), 2.0);
+        assert_eq!(c.stream_target(), None, "automatic keeps the phone's pause");
+        assert!(!commands.contains(&SenderCommand::Send(1, ControlMessage::Claim)));
+        let commands = c.local(LocalCommand::SelectReceiver(Some("iPhone ABCD".into())), 3.0);
+        assert_eq!(c.stream_target(), Some(&ReceiverTarget::Service("iPhone ABCD".into())));
+        // Like Swift's resumeAfterRelease, the resume claims the phone back.
+        assert!(commands.contains(&SenderCommand::Send(1, ControlMessage::Claim)), "{commands:?}");
     }
 }

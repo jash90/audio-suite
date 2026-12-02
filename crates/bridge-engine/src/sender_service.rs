@@ -51,7 +51,7 @@ use crate::control_server::{ControlServer, ServerEvent};
 use crate::jsonl::RollingJsonlWriter;
 use crate::now_playing::{phone_budget, MediaLink, MediaSystem, PhoneBudget};
 use crate::receiver_path::{PathInputs, ReceiverPath};
-use crate::sender_control::{SenderCommand, SenderController, SenderIdentity, StreamReport};
+use crate::sender_control::{LocalCommand, SenderCommand, SenderController, SenderIdentity, StreamReport};
 use crate::sender_core::{SenderCore, SenderSettings, SenderSource};
 use crate::sender_frames::SenderFramer;
 use crate::stats::unix_timestamp;
@@ -127,6 +127,10 @@ pub struct SenderStatus {
     /// Paused by a phone's release (`used_by`: the computer that took over).
     pub released: bool,
     pub used_by: Option<String>,
+    /// Wire bytes this streaming session.
+    pub session_bytes: u64,
+    /// ≈ MB per hour at the recent rate.
+    pub megabytes_per_hour: f64,
 }
 
 /// The 1 Hz stats line (`sender-stats.jsonl`), close to the Swift sender's.
@@ -226,6 +230,8 @@ enum ServiceRequest {
     SetProblem(Option<String>),
     /// "Resume streaming" after another computer took the phone over.
     ResumeAfterRelease,
+    /// Volume, mute, quality or receiver pick from this computer's UI.
+    Local(LocalCommand),
 }
 
 /// What the control thread tells the pipeline thread.
@@ -387,6 +393,13 @@ impl SenderService {
         lock(&self.status).clone()
     }
 
+    /// Volume, mute, quality or receiver pick from this computer's UI
+    /// (applied on the control thread; [`Self::status`] shows it within
+    /// a second).
+    pub fn command(&self, command: LocalCommand) {
+        let _ = self.requests.send(ServiceRequest::Local(command));
+    }
+
     pub fn stop(mut self) {
         self.shutdown();
     }
@@ -518,6 +531,7 @@ impl ControlRunner {
                         self.log_event("resume", None, None, None);
                         self.controller.resume_after_release(now)
                     }
+                    ServiceRequest::Local(command) => self.controller.local(command, now),
                 };
                 self.execute(commands);
             }
@@ -795,6 +809,8 @@ impl ControlRunner {
             internet_quality: self.controller.internet_quality(),
             released: self.controller.is_released(),
             used_by: self.controller.used_by().map(str::to_owned),
+            session_bytes: self.usage.total_bytes() as u64,
+            megabytes_per_hour: self.usage.megabytes_per_hour(),
         };
         (pipeline.frames, pipeline.zero_frames)
     }
