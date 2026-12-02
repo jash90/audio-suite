@@ -191,28 +191,35 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     /// (phones that stopped reading) cannot turn a stale selection into a
     /// save.
     fn follow_selection(&mut self, selection: &SenderSelection) {
-        if selection.pending || self.selection_seen == Some(selection.generation) {
-            return;
-        }
-        self.selection_seen = Some(selection.generation);
-        if selection.host.is_some() {
-            return;
-        }
-        let receiver = name(selection.receiver.clone());
-        if self.settings.receiver != receiver || self.settings.use_manual_address {
-            self.settings.receiver = receiver;
-            self.settings.use_manual_address = false;
+        if self.adopt_selection(selection) {
             self.save();
         }
     }
 
-    /// Stops a running sender; the settings follow its final selection
-    /// (a phone's Connect or a pick just before the stop is in it).
-    fn stop_sender(&mut self) {
-        if let Some(selection) = self.engine.stop_sender() {
-            self.follow_selection(&selection);
+    /// [`Self::follow_selection`] without the write; true when the
+    /// settings changed.
+    fn adopt_selection(&mut self, selection: &SenderSelection) -> bool {
+        if selection.pending || self.selection_seen == Some(selection.generation) {
+            return false;
         }
+        self.selection_seen = Some(selection.generation);
+        if selection.host.is_some() {
+            return false;
+        }
+        let receiver = name(selection.receiver.clone());
+        let changed = self.settings.receiver != receiver || self.settings.use_manual_address;
+        self.settings.receiver = receiver;
+        self.settings.use_manual_address = false;
+        changed
+    }
+
+    /// Stops a running sender; the settings take its final selection (a
+    /// phone's Connect or a pick just before the stop is in it), unsaved:
+    /// true when they changed, so the caller writes them once.
+    fn stop_sender(&mut self) -> bool {
+        let changed = self.engine.stop_sender().is_some_and(|selection| self.adopt_selection(&selection));
         self.selection_seen = None;
+        changed
     }
 
     fn sender_view(&mut self, snapshot: Option<&SenderSnapshot>) -> SenderView {
@@ -398,7 +405,8 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         self.settings.sender_device = device;
         // A restart keeps the session's mute (volume and quality are in the
         // settings) and the engine's receiver choice: its final selection
-        // has a phone's Connect from just before the restart.
+        // has a phone's Connect from just before the restart (one write
+        // below saves it with the device).
         let muted = self.engine.sender_snapshot().is_some_and(|s| s.status.muted);
         if self.sending() {
             self.stop_sender();
@@ -415,7 +423,9 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     }
 
     pub fn stop_sending(&mut self) -> CommandResult {
-        self.stop_sender();
+        if self.stop_sender() {
+            self.save();
+        }
         Ok(self.state())
     }
 
@@ -503,14 +513,19 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     }
 
     /// Now Playing and the phone's media commands. The engine takes it at
-    /// start, so a running sender restarts (keeping its mute).
+    /// start, so a running sender restarts (keeping its mute), and the
+    /// restart saves it; a restart refused while the sender runs on (its
+    /// device is gone) keeps the value that sender has.
     pub fn set_media_control(&mut self, enabled: bool) -> CommandResult {
-        let changed = enabled != self.settings.media_control;
-        self.settings.media_control = enabled;
-        self.save();
-        if changed && self.sending() {
-            return self.start_sending(self.settings.sender_device.clone());
+        let previous = std::mem::replace(&mut self.settings.media_control, enabled);
+        if previous != enabled && self.sending() {
+            let restarted = self.start_sending(self.settings.sender_device.clone());
+            if restarted.is_err() && self.sending() {
+                self.settings.media_control = previous;
+            }
+            return restarted;
         }
+        self.save();
         Ok(self.state())
     }
 
@@ -575,7 +590,9 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     /// Stops both sides (quit); the settings follow the sender's final
     /// selection.
     pub fn shutdown(&mut self) {
-        self.stop_sender();
+        if self.stop_sender() {
+            self.save();
+        }
         self.engine.stop_receiver();
     }
 }

@@ -27,10 +27,12 @@ function showError(message, sticky = false) {
   }
 }
 
-// A command that worked clears the error line, unless the settings could
-// not be saved: that stays until a write succeeds (render shows it).
+// A command that worked clears its error from the line. The save error
+// stays until a write succeeds (render shows it) and replaces an older
+// command error at once.
 function clearError() {
-  if (!state?.saveError) showError("");
+  const saveError = state?.saveError ?? "";
+  if ($("error").textContent !== saveError) showError(saveError, Boolean(saveError));
 }
 
 // The settings write failure from the Rust side stays on the error line

@@ -354,8 +354,10 @@ pub struct SenderService {
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<SenderStatus>>,
     selection: Arc<Mutex<PublishedSelection>>,
-    /// The ticket of the last pick sent from this computer.
-    picks_sent: AtomicU64,
+    /// The ticket of the last pick sent from this computer. Held while
+    /// the pick is sent, so tickets reach the control thread in order
+    /// whichever thread sends them.
+    picks_sent: Mutex<u64>,
     requests: std::sync::mpsc::Sender<ServiceRequest>,
     threads: Vec<JoinHandle<()>>,
 }
@@ -458,7 +460,7 @@ impl SenderService {
             stop,
             status,
             selection,
-            picks_sent: AtomicU64::new(0),
+            picks_sent: Mutex::new(0),
             requests: requests_tx,
             threads: vec![control_thread, pipeline_thread],
         })
@@ -492,21 +494,27 @@ impl SenderService {
     /// The receiver choice now (published as it changes, not once a
     /// second).
     pub fn selection(&self) -> SenderSelection {
-        let sent = self.picks_sent.load(Ordering::SeqCst);
+        let sent = *lock(&self.picks_sent);
         let published = lock(&self.selection);
         SenderSelection { pending: published.applied < sent, ..published.selection.clone() }
     }
 
-    fn pick_ticket(&self) -> u64 {
-        self.picks_sent.fetch_add(1, Ordering::SeqCst) + 1
+    /// Sends a pick from this computer with the next ticket.
+    fn send_pick(&self, request: impl FnOnce(u64) -> ServiceRequest) {
+        let mut sent = lock(&self.picks_sent);
+        *sent += 1;
+        let _ = self.requests.send(request(*sent));
     }
 
     /// Volume, mute, quality or receiver pick from this computer's UI
     /// (applied on the control thread; [`Self::status`] shows it within
     /// a second, [`Self::selection`] marks a pick pending until then).
     pub fn command(&self, command: LocalCommand) {
-        let ticket = matches!(command, LocalCommand::SelectReceiver(_)).then(|| self.pick_ticket());
-        let _ = self.requests.send(ServiceRequest::Local(command, ticket));
+        if matches!(command, LocalCommand::SelectReceiver(_)) {
+            self.send_pick(|ticket| ServiceRequest::Local(command, Some(ticket)));
+        } else {
+            let _ = self.requests.send(ServiceRequest::Local(command, None));
+        }
     }
 
     /// Streams to `address` (an IP literal and the receiver's UDP port)
@@ -514,8 +522,7 @@ impl SenderService {
     /// "Manual address"); `None` goes back to the receivers (automatic;
     /// send [`LocalCommand::SelectReceiver`] after it to restore a pick).
     pub fn choose_host(&self, address: Option<SocketAddr>) {
-        let ticket = self.pick_ticket();
-        let _ = self.requests.send(ServiceRequest::ChooseHost(address, ticket));
+        self.send_pick(|ticket| ServiceRequest::ChooseHost(address, ticket));
     }
 
     /// Stops the threads and returns the final selection: picks sent from

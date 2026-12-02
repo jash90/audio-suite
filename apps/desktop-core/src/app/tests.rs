@@ -103,6 +103,9 @@ struct FakeEngine {
     tailscale: TailscaleState,
     media_note: Option<String>,
     media_note_asks: std::cell::Cell<usize>,
+    /// A phone's Connect the next started engine applies before anything
+    /// polls it.
+    connect_on_start: Option<String>,
 }
 
 impl Engine for FakeEngine {
@@ -132,6 +135,10 @@ impl Engine for FakeEngine {
             ..Default::default()
         });
         self.selection = FakeSelection::started(&request);
+        if let Some(receiver) = self.connect_on_start.take() {
+            self.selection.queue.push(SelectionChange::PhoneConnect(receiver));
+            self.selection.run();
+        }
         Ok(())
     }
     fn stop_sender(&mut self) -> Option<SenderSelection> {
@@ -716,12 +723,20 @@ fn a_restart_stop_or_quit_right_after_a_phone_connect_follows_the_engine() {
             core.state();
             // Not even processed by the engine yet, and no poll since.
             phone_connects(&mut core, "Phone ABCD");
+            let writes = saves(&store);
             match end {
                 "device" => core.set_capture_device(Some("Built-in Microphone".into())).map(drop).unwrap(),
                 "media" => core.set_media_control(false).map(drop).unwrap(),
                 "stop" => core.stop_sending().map(drop).unwrap(),
-                _ => core.shutdown(),
+                _ => {
+                    core.shutdown();
+                    // Quit, then the app's exit event: stopped already.
+                    core.shutdown();
+                }
             }
+            // The final selection is written once (a restart writes it with
+            // the device or the media toggle).
+            assert_eq!(saves(&store) - writes, 1, "{end}, manual: {manual}");
             let settings = saved(&store);
             assert_eq!(settings.receiver.as_deref(), Some("Phone ABCD"), "{end}, manual: {manual}");
             assert!(!settings.use_manual_address, "{end}, manual: {manual}");
@@ -731,6 +746,23 @@ fn a_restart_stop_or_quit_right_after_a_phone_connect_follows_the_engine() {
             }
         }
     }
+}
+
+/// Each engine counts its generations from 0: a Connect the restarted
+/// engine applies before its first poll is followed, although its
+/// generation equals the one last seen from the engine before the restart.
+#[test]
+fn a_restarted_engine_s_generations_count_afresh() {
+    let (mut core, store, _) = core();
+    core.start_sending(None).unwrap();
+    phone_connects(&mut core, "Phone ABCD");
+    engine_runs(&mut core);
+    assert_eq!(core.state().sender.selected_receiver.as_deref(), Some("Phone ABCD"));
+    core.engine.connect_on_start = Some("Phone WXYZ".into());
+    let state = core.set_capture_device(Some("Built-in Microphone".into())).unwrap();
+    assert_eq!(core.engine.selection.generation, 1, "the same generation as before the restart");
+    assert_eq!(state.sender.selected_receiver.as_deref(), Some("Phone WXYZ"));
+    assert_eq!(saved(&store).receiver.as_deref(), Some("Phone WXYZ"));
 }
 
 #[test]
@@ -1121,6 +1153,22 @@ fn turning_media_control_off_restarts_only_a_running_sender_and_keeps_the_mute()
     assert_eq!(calls[1], "stop_sender");
     assert!(calls[2].starts_with("start_sender") && calls[2].contains("media_control: true"));
     assert_eq!(calls[3], "sender_command SetMuted(true)");
+}
+
+/// Finding: the toggle was saved before the restart, which a capture
+/// device that went away refuses while the sender runs on with the old
+/// media mode, so the window and the next launch disagreed with it.
+#[test]
+fn a_media_toggle_whose_restart_is_refused_keeps_the_running_mode() {
+    let (mut core, store, _) = core();
+    core.start_sending(Some("iPhone (Mac Audio Bridge)".into())).unwrap();
+    let writes = saves(&store);
+    core.engine.missing_device = true;
+    assert!(core.set_media_control(false).is_err());
+    assert_eq!(core.engine().calls.len(), 1, "still the first sender: {:?}", core.engine().calls);
+    assert!(core.settings().media_control);
+    assert!(core.state().media.enabled);
+    assert_eq!(saves(&store), writes, "nothing written");
 }
 
 #[test]
