@@ -41,6 +41,7 @@ use audio_io::Clock;
 use bridge_core::AudioCodec;
 use bridge_proto::control::{ControlMessage, ControlProtocol, ControlProtocolError};
 use bridge_proto::keepalive::KeepaliveFlags;
+use bridge_proto::media::NowPlayingInfo;
 use bridge_proto::quality::{DataUsageMeter, InternetQuality, StreamPath, StreamProfileExt, StreamQuality};
 use bridge_proto::selection::{LivenessDecision, LivenessState, ReceiverTarget};
 use bridge_proto::trust::{NetworkAddress, NetworkAddressKind};
@@ -51,6 +52,7 @@ use crate::control_server::{ControlServer, ServerEvent};
 use crate::jsonl::RollingJsonlWriter;
 use crate::now_playing::{phone_budget, MediaLink, MediaSystem, PhoneBudget};
 use crate::receiver_path::{PathInputs, ReceiverPath};
+use crate::sender_internet::TailscaleState;
 use crate::sender_control::{LocalCommand, SenderCommand, SenderController, SenderIdentity, StreamReport};
 use crate::sender_core::{SenderCore, SenderSettings, SenderSource};
 use crate::sender_frames::SenderFramer;
@@ -82,6 +84,10 @@ pub struct SenderServiceConfig {
     /// Reads `tailscale status` (`None`: Internet mode without Tailscale
     /// status: no own tailnet addresses, no direct/relay distinction).
     pub tailscale_probe: Option<Arc<dyn TailscaleProbe>>,
+    /// A receiver address chosen up front (a tray's "Manual address"): it
+    /// wins over every Bonjour receiver until [`SenderService::choose_host`]
+    /// clears it. An IP literal and the receiver's UDP port.
+    pub stored_host: Option<SocketAddr>,
 }
 
 impl SenderServiceConfig {
@@ -95,6 +101,7 @@ impl SenderServiceConfig {
             stats_path: None,
             events_path: None,
             tailscale_probe: None,
+            stored_host: None,
         }
     }
 }
@@ -131,6 +138,26 @@ pub struct SenderStatus {
     pub session_bytes: u64,
     /// ≈ MB per hour at the recent rate.
     pub megabytes_per_hour: f64,
+    /// The last Tailscale poll (`Unknown` without a probe).
+    pub tailscale: TailscaleState,
+    /// The stream goes to a chosen address ([`SenderService::choose_host`]),
+    /// not a Bonjour receiver.
+    pub host_target: bool,
+    /// Media control (`None`: started without a media system).
+    pub media: Option<MediaStatus>,
+}
+
+/// Media control as a tray shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MediaStatus {
+    /// The phone's play / pause / next / previous reach this computer's
+    /// player (false: the phone falls back to muting).
+    pub can_control: bool,
+    /// Why Now Playing cannot be read (`None`: it can, or nothing reported
+    /// yet).
+    pub problem: Option<String>,
+    /// What plays, as the phones get it (with the large artwork).
+    pub now_playing: Option<NowPlayingInfo>,
 }
 
 /// The 1 Hz stats line (`sender-stats.jsonl`), close to the Swift sender's.
@@ -232,6 +259,9 @@ enum ServiceRequest {
     ResumeAfterRelease,
     /// Volume, mute, quality or receiver pick from this computer's UI.
     Local(LocalCommand),
+    /// A receiver address chosen in this computer's UI (`None`: back to
+    /// the Bonjour receivers).
+    ChooseHost(Option<SocketAddr>),
 }
 
 /// What the control thread tells the pipeline thread.
@@ -336,6 +366,12 @@ impl SenderService {
             let mut controller =
                 SenderController::new(config.identity.clone(), config.stored_receiver.as_deref(), config.quality, clock.now());
             controller.set_local_volume(config.volume);
+            let mut path = ReceiverPath::new();
+            if let Some(host) = config.stored_host {
+                path.set_host_port(Some(host.port()));
+                // No sessions yet: nothing to send.
+                let _ = controller.choose_host(Some(&host.ip().to_string()), clock.now());
+            }
             let mut runner = ControlRunner {
                 controller,
                 server,
@@ -346,7 +382,7 @@ impl SenderService {
                 stats,
                 event_log,
                 session_kinds: HashMap::new(),
-                path: ReceiverPath::new(),
+                path,
                 usage: DataUsageMeter::default(),
                 last_stream: None,
                 tailscale,
@@ -398,6 +434,14 @@ impl SenderService {
     /// a second).
     pub fn command(&self, command: LocalCommand) {
         let _ = self.requests.send(ServiceRequest::Local(command));
+    }
+
+    /// Streams to `address` (an IP literal and the receiver's UDP port)
+    /// even while Bonjour receivers are visible (Swift `chooseHost`, the
+    /// "Manual address"); `None` goes back to the receivers (automatic;
+    /// send [`LocalCommand::SelectReceiver`] after it to restore a pick).
+    pub fn choose_host(&self, address: Option<SocketAddr>) {
+        let _ = self.requests.send(ServiceRequest::ChooseHost(address));
     }
 
     pub fn stop(mut self) {
@@ -532,6 +576,11 @@ impl ControlRunner {
                         self.controller.resume_after_release(now)
                     }
                     ServiceRequest::Local(command) => self.controller.local(command, now),
+                    ServiceRequest::ChooseHost(address) => {
+                        self.path.set_host_port(address.map(|a| a.port()));
+                        let host = address.map(|a| a.ip().to_string());
+                        self.controller.choose_host(host.as_deref(), now)
+                    }
                 };
                 self.execute(commands);
             }
@@ -811,6 +860,13 @@ impl ControlRunner {
             used_by: self.controller.used_by().map(str::to_owned),
             session_bytes: self.usage.total_bytes() as u64,
             megabytes_per_hour: self.usage.megabytes_per_hour(),
+            tailscale: self.controller.internet().tailscale_state().clone(),
+            host_target: matches!(self.controller.stream_target(), Some(ReceiverTarget::Host(_))),
+            media: self.media.as_ref().map(|link| MediaStatus {
+                can_control: link.can_control(),
+                problem: link.relay().problem().map(str::to_owned),
+                now_playing: link.relay().now_playing(unix_timestamp()),
+            }),
         };
         (pipeline.frames, pipeline.zero_frames)
     }

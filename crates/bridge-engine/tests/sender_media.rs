@@ -121,6 +121,10 @@ fn now_playing_reaches_the_phone_and_media_commands_reach_the_system() {
     };
     let first = first.expect("something plays");
     assert_eq!(first.title, "First");
+    // A tray reads the same value from the status.
+    wait_for("the media status", || {
+        service.status().media.is_some_and(|m| m.can_control && m.now_playing.is_some_and(|n| n.title == "First"))
+    });
     assert_eq!(first.app.as_deref(), Some("Player"));
     assert_eq!(first.artwork, Some(vec![0xFF, 0xD8, 0xFF]));
     assert!(first.can_control && first.is_playing);

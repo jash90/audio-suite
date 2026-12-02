@@ -368,6 +368,11 @@ impl MediaLink {
         &self.relay
     }
 
+    /// Whether the system can carry out a phone's command right now.
+    pub fn can_control(&self) -> bool {
+        self.system.can_control()
+    }
+
     /// A message from session `id`, after `SenderController::handle` saw it
     /// (`has_hello`: the session has said hello by now). A hello gets the
     /// current Now Playing value (after the controller's status, as in
