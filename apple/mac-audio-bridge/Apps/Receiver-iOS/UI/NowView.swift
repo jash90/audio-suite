@@ -167,8 +167,8 @@ private struct PlayerCard: View {
         }
     }
 
-    /// Another app (a video, another player) took the audio: the Mac keeps
-    /// streaming, the phone plays nothing until the user resumes. Shown
+    /// Another app (a video, another player) took the audio: the phone plays
+    /// nothing until the user resumes or the other app's audio ends. Shown
     /// whether or not the Mac takes playback commands.
     private var resumeRow: some View {
         VStack(spacing: 10) {

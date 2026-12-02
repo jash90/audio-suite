@@ -299,6 +299,13 @@ final class PlaybackController {
         // starting would take the audio from the app that has it.
         startEngine(reason: reason)
         guard enabled else { return .off }
+        if isYielded {
+            // The resume this arm made failed (another app still holds the
+            // audio): a refusal, not a mic failure — the re-arm stays pending.
+            focus.captureArmRefused()
+            logger.notice("capture refused (\(reason, privacy: .public)): the resume for it failed")
+            return .refusedOtherAppAudio
+        }
         guard output.captureEnabled, output.isRunning else { return .failed }
         focus.captureStarted()
         return .running

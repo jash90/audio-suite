@@ -19,8 +19,8 @@ import Foundation
 ///   `foregroundQuietPeriod`).
 ///
 /// A resume the system asked for (`.shouldResume`) that fails — the other
-/// app kept the session — is retried while the app is in the background,
-/// paced like the playback watchdog (1, 2, 4 … 30 s), until a start
+/// app kept the session — is retried while the app is in the background
+/// (within the background time described below), paced like the playback watchdog (1, 2, 4 … 30 s), until a start
 /// succeeds, the user acts, a new interruption begins, or another app is
 /// seen playing (`backgroundRetryCheck`). In the foreground the quiet-period
 /// re-check (`foregroundCheck`) takes over.

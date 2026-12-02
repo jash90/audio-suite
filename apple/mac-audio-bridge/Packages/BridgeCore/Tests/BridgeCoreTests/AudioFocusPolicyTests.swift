@@ -731,4 +731,21 @@ struct AudioFocusPolicyTests {
         let ownedDecision = owned.media(.togglePlayPause, macIsPlaying: false)
         #expect(ownedDecision == AudioFocusPolicy.MediaDecision(resumeLocally: false, forward: .togglePlayPause))
     }
+
+    @Test("An arm that resumed, whose resume then failed, keeps the re-arm for the next successful resume")
+    func armWhoseResumeFailedKeepsRearm() {
+        var policy = yielded()
+        let decision = policy.captureArmRequested(byUser: false, appActive: true, otherAudioPlaying: false)
+        #expect(decision == .resumeAndArm)
+        let reverted = policy.startFailed(captureDropped: true)
+        #expect(reverted)
+        policy.captureArmRefused()
+        #expect(policy.captureRearmPending)
+        let early = policy.takeCaptureRearm(appActive: true, callInProgress: false)
+        #expect(!early)
+        policy.userRequestedPlayback()
+        policy.startSucceeded()
+        let rearm = policy.takeCaptureRearm(appActive: true, callInProgress: false)
+        #expect(rearm)
+    }
 }
