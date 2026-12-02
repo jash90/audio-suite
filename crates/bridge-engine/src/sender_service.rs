@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use audio_io::Clock;
 use bridge_core::AudioCodec;
-use bridge_proto::control::{ControlMessage, ControlProtocol};
+use bridge_proto::control::{ControlMessage, ControlProtocol, ControlProtocolError};
 use bridge_proto::quality::{DataUsageMeter, StreamPath, StreamProfileExt, StreamQuality};
 use bridge_proto::selection::{LivenessDecision, LivenessState, ReceiverTarget};
 use bridge_proto::trust::{NetworkAddress, NetworkAddressKind};
@@ -151,6 +151,45 @@ struct SenderEventLine<'a> {
     kind: Option<NetworkAddressKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     endpoint: Option<String>,
+    /// What a phone command asked for (mute, volume, quality, ...) or the
+    /// version of a rejected frame.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<serde_json::Value>,
+    /// The command came before the session's hello, so it was ignored.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    before_hello: bool,
+}
+
+impl<'a> SenderEventLine<'a> {
+    fn new(event: &'a str, session: Option<u64>, kind: Option<NetworkAddressKind>) -> Self {
+        Self { timestamp: unix_timestamp(), event, session, kind, endpoint: None, value: None, before_hello: false }
+    }
+}
+
+/// The event name and value logged for a control message (`None`: not
+/// logged). Never the phone's name (the hello is logged without it).
+fn message_event(message: &ControlMessage) -> Option<(&'static str, Option<serde_json::Value>)> {
+    use serde_json::{json, to_value};
+    let value = match message {
+        ControlMessage::Hello(_)
+        | ControlMessage::Connect
+        | ControlMessage::Disconnect
+        | ControlMessage::Release { .. }
+        | ControlMessage::MicState(_) => None,
+        // The f32's shortest text (0.8, not 0.800000011920929), as on the wire.
+        ControlMessage::SetVolume(volume) => volume.to_string().parse::<f64>().ok().map(|v| json!(v)),
+        ControlMessage::SetMuted(muted) => Some(json!(muted)),
+        ControlMessage::SetQuality(quality) => to_value(quality).ok(),
+        ControlMessage::SetInternetQuality(quality) => to_value(quality).ok(),
+        ControlMessage::Media(command) => to_value(command).ok(),
+        // Mac → phone only.
+        ControlMessage::Status(_)
+        | ControlMessage::Claim
+        | ControlMessage::NowPlaying(_)
+        | ControlMessage::MicStart
+        | ControlMessage::MicStop => return None,
+    };
+    Some((message.type_name(), value))
 }
 
 /// What the control thread tells the pipeline thread.
@@ -417,6 +456,7 @@ impl ControlRunner {
                         Vec::new()
                     }
                     ServerEvent::Message(id, message) => self.controller.handle(id, message, now),
+                    ServerEvent::Rejected(..) => Vec::new(),
                     ServerEvent::Closed(id) => self.controller.session_closed(id, now),
                 };
                 self.execute(commands);
@@ -472,24 +512,35 @@ impl ControlRunner {
                 self.log_event("sessionClosed", Some(*id), kind, None);
             }
             ServerEvent::Message(id, message) => {
-                let name = match message {
-                    ControlMessage::Hello(_) => "hello",
-                    ControlMessage::Connect => "connect",
-                    ControlMessage::Disconnect => "disconnect",
-                    ControlMessage::Release { .. } => "release",
-                    _ => return,
+                let Some((name, value)) = message_event(message) else { return };
+                let mut line = SenderEventLine::new(name, Some(*id), self.session_kinds.get(id).copied());
+                line.value = value;
+                // Called before the controller sees the message.
+                line.before_hello = !matches!(message, ControlMessage::Hello(_)) && !self.controller.has_hello(*id);
+                self.write_event(&line);
+            }
+            ServerEvent::Rejected(id, error) => {
+                let (name, value) = match error {
+                    ControlProtocolError::VersionMismatch(version) => ("versionMismatch", Some((*version).into())),
+                    ControlProtocolError::Malformed => ("malformedFrame", None),
+                    ControlProtocolError::FrameTooLarge(_) | ControlProtocolError::EmptyFrame => ("badFraming", None),
                 };
-                let kind = self.session_kinds.get(id).copied();
-                self.log_event(name, Some(*id), kind, None);
+                let mut line = SenderEventLine::new(name, Some(*id), self.session_kinds.get(id).copied());
+                line.value = value;
+                self.write_event(&line);
             }
         }
     }
 
     fn log_event(&self, event: &str, session: Option<u64>, kind: Option<NetworkAddressKind>, endpoint: Option<SocketAddr>) {
+        let mut line = SenderEventLine::new(event, session, kind);
+        line.endpoint = endpoint.map(|a| a.to_string());
+        self.write_event(&line);
+    }
+
+    fn write_event(&self, line: &SenderEventLine<'_>) {
         let Some(log) = &self.event_log else { return };
-        let line =
-            SenderEventLine { timestamp: unix_timestamp(), event, session, kind, endpoint: endpoint.map(|a| a.to_string()) };
-        if let Ok(bytes) = serde_json::to_vec(&line) {
+        if let Ok(bytes) = serde_json::to_vec(line) {
             log.append(bytes);
         }
     }

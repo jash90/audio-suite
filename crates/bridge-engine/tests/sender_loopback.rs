@@ -317,3 +317,92 @@ fn a_link_local_ipv6_session_gets_audio_on_the_scoped_address() {
     service.stop();
     receiver.stop();
 }
+
+/// The live mute desync, over real TCP: mute, the phone's control session
+/// drops, a new session says hello, unmute. The new session hears "muted"
+/// at once, the unmute is applied and reported, and `sender-events.jsonl`
+/// records each command with its value and session (plus a command sent
+/// before hello and a frame that does not decode).
+#[test]
+fn unmute_after_a_control_reconnect_is_applied_and_logged() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!(
+        "sender-mute-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let events_path = dir.join("sender-events.jsonl");
+    // No receiver is browsed: control plane only, nothing is streamed.
+    let (_browse_tx, browse_rx) = mpsc::channel::<BrowseEvent>();
+    let identity = SenderIdentity {
+        source_id: "LOOPBACK-MUTE".into(),
+        name: "Loopback Sender".into(),
+        output_device_name: Some("Test tone".into()),
+    };
+    let mut config = SenderServiceConfig::new(identity);
+    config.control_port = 0;
+    config.events_path = Some(events_path.clone());
+    let service =
+        SenderService::start(config, Box::new(ToneSource::new()), browse_rx, Arc::new(SystemClock::new())).unwrap();
+    let control = SocketAddr::from((Ipv4Addr::LOCALHOST, service.control_port()));
+    let phone = || receiver_hello("PHONE-ID", "Loopback Receiver M3T1", "other", false, Vec::new());
+
+    // A command before hello and a frame that does not decode.
+    let mut raw = std::net::TcpStream::connect(control).unwrap();
+    raw.write_all(&ControlMessage::SetMuted(false).frame()).unwrap();
+    raw.write_all(&bridge_proto::framing::encode_frame(b"{\"v\":1,\"type\":\"setMuted\"}")).unwrap();
+    raw.flush().unwrap();
+
+    let (first, events) = ControlClient::start(ControlClientConfig::new(ControlTarget::Address(control), phone())).unwrap();
+    wait_for_status(&events, "first status", |s| !s.muted);
+    first.set_volume(0.8).unwrap();
+    wait_for_status(&events, "volume", |s| s.volume == 0.8);
+    first.set_muted(true).unwrap();
+    wait_for_status(&events, "muted", |s| s.muted);
+    wait_for("the service to mute", || service.status().muted);
+    first.stop();
+    drop(events);
+
+    let (second, events) = ControlClient::start(ControlClientConfig::new(ControlTarget::Address(control), phone())).unwrap();
+    let status = wait_for_status(&events, "first status after the reconnect", |_| true);
+    assert!(status.muted, "the new session must hear the mute at once");
+    second.set_muted(false).unwrap();
+    let status = wait_for_status(&events, "unmuted", |s| !s.muted);
+    assert_eq!(status.volume, 0.8);
+    wait_for("the service to unmute", || !service.status().muted);
+    assert_eq!(service.status().volume, 0.8);
+    second.set_quality(StreamQuality::Opus128).unwrap();
+    wait_for_status(&events, "quality", |s| s.quality == StreamQuality::Opus128);
+
+    second.stop();
+    drop(raw);
+    service.stop();
+    let lines: Vec<serde_json::Value> = std::fs::read_to_string(&events_path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    let find = |event: &str, value: serde_json::Value| {
+        lines
+            .iter()
+            .find(|l| l["event"] == event && l["value"] == value)
+            .unwrap_or_else(|| panic!("no {event} {value} in {lines:?}"))
+    };
+    let early = find("setMuted", false.into());
+    assert_eq!(early["beforeHello"], true);
+    assert!(lines.iter().any(|l| l["event"] == "malformedFrame" && l["session"] == early["session"]));
+    let muted = find("setMuted", true.into());
+    assert!(muted.get("beforeHello").is_none());
+    let unmuted = lines
+        .iter()
+        .find(|l| l["event"] == "setMuted" && l["value"] == false && l.get("beforeHello").is_none())
+        .expect("the unmute is logged");
+    assert_ne!(unmuted["session"], muted["session"], "the unmute came on the new session");
+    assert!(find("setVolume", serde_json::json!(0.8))["session"].is_u64());
+    find("setQuality", serde_json::to_value(StreamQuality::Opus128).unwrap());
+    // No names in the log.
+    let text = serde_json::to_string(&lines).unwrap();
+    assert!(!text.contains("Loopback Receiver") && !text.contains("Loopback Sender"));
+}

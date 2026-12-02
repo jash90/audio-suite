@@ -40,6 +40,9 @@ pub enum ServerEvent {
     /// link-local IPv6 peer keeps its scope id).
     Opened(SessionId, SocketAddr),
     Message(SessionId, ControlMessage),
+    /// A frame that did not decode (for the event log): a malformed one is
+    /// skipped, a version mismatch closes the session.
+    Rejected(SessionId, ControlProtocolError),
     Closed(SessionId),
 }
 
@@ -205,7 +208,13 @@ fn session_loop(
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         };
-        let Ok(payloads) = decoder.append(&buffer[..n]) else { break };
+        let payloads = match decoder.append(&buffer[..n]) {
+            Ok(payloads) => payloads,
+            Err(error) => {
+                let _ = events.send(ServerEvent::Rejected(id, error));
+                break;
+            }
+        };
         for payload in payloads {
             match ControlMessage::decode(&payload) {
                 Ok(message) => {
@@ -213,9 +222,13 @@ fn session_loop(
                         break 'read;
                     }
                 }
-                Err(ControlProtocolError::VersionMismatch(_)) => break 'read,
-                // Malformed frame: skipped, the length prefix keeps us in step.
-                Err(_) => {}
+                Err(error) => {
+                    let closes = matches!(error, ControlProtocolError::VersionMismatch(_));
+                    // Malformed frame: skipped, the length prefix keeps us in step.
+                    if events.send(ServerEvent::Rejected(id, error)).is_err() || closes {
+                        break 'read;
+                    }
+                }
             }
         }
     }

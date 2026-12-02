@@ -178,6 +178,12 @@ impl SenderController {
         self.sessions.iter().filter_map(|(id, s)| s.hello.as_ref().map(|h| (*id, h.phone_name.clone()))).collect()
     }
 
+    /// Whether session `id` is open and said hello (its other messages
+    /// are acted on only then, as in Swift `handle(_:from:)`).
+    pub fn has_hello(&self, id: SessionId) -> bool {
+        self.sessions.get(&id).is_some_and(|s| s.hello.is_some())
+    }
+
     pub fn set_problem(&mut self, problem: Option<String>, now: f64) -> Vec<SenderCommand> {
         if self.problem == problem {
             return Vec::new();
@@ -502,6 +508,41 @@ mod tests {
         }
         let s = statuses(&c.handle(1, ControlMessage::SetInternetQuality(InternetQuality::Saver), 0.6));
         assert_eq!(s[0].1.internet_quality, Some(InternetQuality::Saver));
+    }
+
+    /// The live sequence: mute, the phone's control session drops and a
+    /// new one says hello, then unmute. The new session must learn the
+    /// mute at once (its status is not de-duplicated against the old
+    /// session) and the unmute must restore the gain and be reported.
+    #[test]
+    fn unmute_after_the_phone_reconnects_restores_the_gain_and_is_reported() {
+        let mut c = controller();
+        c.session_opened(3, peer());
+        c.handle(3, hello("P1", "iPhone A"), 0.0);
+        c.receivers_changed(&["iPhone A".into()], 0.0);
+        c.handle(3, ControlMessage::Connect, 0.1);
+        c.handle(3, ControlMessage::SetVolume(0.8), 0.2);
+        let s = statuses(&c.handle(3, ControlMessage::SetMuted(true), 0.3));
+        assert!(s[0].1.muted);
+        assert_eq!(c.gain(), 0.0);
+        // The session drops and comes back; the stream keeps going.
+        c.session_closed(3, 1.0);
+        c.session_opened(4, peer());
+        assert!(!c.has_hello(4));
+        let s = statuses(&c.handle(4, hello("P1", "iPhone A"), 1.2));
+        assert_eq!(s.len(), 1, "the new session gets its status at once");
+        assert!(s[0].1.muted, "and it says muted");
+        assert!(s[0].1.streaming_to_you);
+        assert!(c.has_hello(4));
+        let s = statuses(&c.handle(4, ControlMessage::SetMuted(false), 1.3));
+        assert_eq!(s.len(), 1);
+        assert!(!s[0].1.muted);
+        assert_eq!(s[0].1.volume, 0.8);
+        assert!((c.gain() - 0.8).abs() < 1e-6);
+        // Heartbeats keep saying unmuted.
+        let s = statuses(&c.tick(4.0));
+        assert!(!s[0].1.muted);
+        assert!((c.gain() - 0.8).abs() < 1e-6);
     }
 
     #[test]
