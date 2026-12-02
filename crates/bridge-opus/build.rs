@@ -1,5 +1,5 @@
 //! Compiles the vendored libopus 1.5.2 (`third_party/opus`) with the same
-//! defines and optimisation level as the Swift package `ThirdParty/opus`:
+//! defines and optimisation level as the Swift package `apple/mac-audio-bridge/ThirdParty/opus`:
 //! portable float path, no SIMD or fixed-point variants, no dnn/ features,
 //! scratch on the stack (`USE_ALLOCA`). No cmake, no system libopus.
 
