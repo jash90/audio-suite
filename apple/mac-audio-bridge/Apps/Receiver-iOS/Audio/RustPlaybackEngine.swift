@@ -31,11 +31,10 @@ import SuiteCore
 /// in `SourcesModel` (`SourceTarget.none`).
 final class RustPlaybackEngine: PlaybackEngine, @unchecked Sendable {
     private let receiver: SuiteCore.Receiver
-    /// Kept alive as long as this engine (the app's lifetime): the render
-    /// block holds only its handle, and no UniFFI call runs on the audio
-    /// thread.
-    private let renderer: SuiteCore.Renderer
-    private let renderHandle: UInt64
+    /// The renderer and its `suite_ffi_render` handle. Every render block
+    /// holds it too, so the renderer outlives any `AVAudioSourceNode` that
+    /// can still call the block, whoever releases this engine first.
+    let render: RenderHandle
 
     /// Binds the UDP socket (49000, else any port; see `udpPort`) and starts
     /// the session's keepalive and event threads.
@@ -45,8 +44,7 @@ final class RustPlaybackEngine: PlaybackEngine, @unchecked Sendable {
         config.watchdog = false
         config.source = .none
         receiver = try SuiteCore.Receiver.start(config: config, listener: RustEventLogger())
-        renderer = receiver.renderer()
-        renderHandle = renderer.renderHandle()
+        render = RenderHandle(receiver.renderer())
     }
 
     deinit {
@@ -71,11 +69,12 @@ final class RustPlaybackEngine: PlaybackEngine, @unchecked Sendable {
 
     // MARK: - PlaybackEngine
 
-    /// Captures only the render handle (a plain integer): no Swift object
-    /// is retained, released or called on the render thread.
+    /// Holds `render` (and so the renderer) for the block's lifetime. On the
+    /// render thread it only reads the handle: no UniFFI call runs there.
     func makeRenderBlock() -> AVAudioSourceNodeRenderBlock {
-        let handle = renderHandle
+        let render = render
         return { _, _, frameCount, audioBufferList in
+            let handle = render.value
             let buffers = UnsafeMutableAudioBufferListPointer(audioBufferList)
             let sampleSize = UInt32(MemoryLayout<Float>.size)
             if buffers.count >= 2 {
@@ -94,16 +93,16 @@ final class RustPlaybackEngine: PlaybackEngine, @unchecked Sendable {
     }
 
     func restart() {
-        renderer.restart()
+        render.renderer.restart()
     }
 
     func beginFadeOut() {
-        renderer.beginFadeOut()
+        render.renderer.beginFadeOut()
     }
 
-    var renderCallCount: Int { Int(clamping: renderer.renderCalls()) }
+    var renderCallCount: Int { Int(clamping: render.renderer.renderCalls()) }
 
-    var partiallyPlayedFrames: Double { renderer.partiallyPlayedFrames() }
+    var partiallyPlayedFrames: Double { render.renderer.partiallyPlayedFrames() }
 
     var jitterStats: JitterBufferStats { Self.jitterStats(receiver.stats()) }
 
@@ -112,7 +111,7 @@ final class RustPlaybackEngine: PlaybackEngine, @unchecked Sendable {
     var playoutStream: PlayoutStream? { Self.playoutStream(receiver.stats()) }
 
     func setOutputLatency(ioBuffer: TimeInterval, output: TimeInterval) {
-        renderer.setOutputLatency(ioBufferMs: ioBuffer * 1000, outputLatencyMs: output * 1000)
+        render.renderer.setOutputLatency(ioBufferMs: ioBuffer * 1000, outputLatencyMs: output * 1000)
     }
 
     // MARK: - Mapping to the BridgeCore types the UI and the watchdog read
@@ -185,6 +184,18 @@ final class RustPlaybackEngine: PlaybackEngine, @unchecked Sendable {
     }
 }
 
+/// The Rust renderer plus the raw `suite_ffi_render` handle, which is
+/// valid only while `renderer` is alive: whoever holds this keeps it so.
+final class RenderHandle: Sendable {
+    let renderer: SuiteCore.Renderer
+    let value: UInt64
+
+    init(_ renderer: SuiteCore.Renderer) {
+        self.renderer = renderer
+        value = renderer.renderHandle()
+    }
+}
+
 /// Logs the session's events. Called on the session's event thread.
 private final class RustEventLogger: SuiteCore.ReceiverListener {
     private let logger = Logger(subsystem: "dev.jash90.MacAudioBridge", category: "rust-engine")
@@ -213,36 +224,48 @@ private final class RustEventLogger: SuiteCore.ReceiverListener {
 /// path. Callbacks arrive on the main queue.
 ///
 /// A failed registration (at the call or later in the callback, e.g. the
-/// daemon restarted) is retried with a backoff of 1, 2, 4, 8, 16 and 30 s
-/// (about a minute), then given up until the next `start` (today: the next
-/// launch); a success resets the backoff and `stop` cancels a pending retry. Without the retry the Mac could not find
-/// the phone until the app was reopened.
+/// daemon restarted, or Local Network access granted only later) is retried
+/// after 1, 2, 4, 8 and 16 s, then every 30 s until it succeeds or `stop`
+/// cancels it, as `UDPReceiver` recreates a failed listener for as long as
+/// it runs. A success resets the backoff. Without the retry the Mac could
+/// not find the phone until the app was reopened.
 @MainActor
 final class RustServiceAdvertiser {
-    /// Retries after the first failure before giving up.
-    nonisolated static let maxRetries = 6
-
-    /// Delay before retry `attempt` (0-based): 1, 2, 4, 8, 16, 30 s.
+    /// Delay before retry `attempt` (0-based): 1, 2, 4, 8, 16 s, then 30 s
+    /// for every later one.
     nonisolated static func retryDelay(attempt: Int) -> TimeInterval {
         min(30, TimeInterval(1 << min(attempt, 5)))
     }
 
-    private var service: DNSServiceRef?
-    /// The callback's context, retained while `service` is alive.
-    private var context: Unmanaged<RegisterReplyContext>?
+    /// The live registration; releasing it deregisters the service.
+    private var service: ServiceRegistration?
     private var registration: (name: String, port: UInt16)?
+    /// Identifies each `DNSServiceRegister` call, so a callback reported for
+    /// an earlier registration (after `stop`, a retry or a new `start`) is
+    /// ignored.
+    private var lastToken: UInt64 = 0
     private var retryAttempt = 0
-    private var pendingRetry: DispatchWorkItem?
+    private var pendingRetry: PendingRetry?
     private let logger = Logger(subsystem: "dev.jash90.MacAudioBridge", category: "rust-engine")
 
+    /// Cancels a pending retry; releasing `service` ends the registration
+    /// (`ServiceRegistration.deinit`). Like `stop`, without touching
+    /// `ReceiverAdvertisement`.
+    deinit {
+        pendingRetry?.cancel()
+    }
+
     /// Registers `name` on `port`; failures are reported to
-    /// `ReceiverAdvertisement` and the log, and retried. A no-op while
-    /// registered or while a retry is pending; after the retries ran out it
-    /// starts a fresh cycle.
+    /// `ReceiverAdvertisement` and the log, and retried until `stop`. A
+    /// no-op while registered or while a retry is pending.
     func start(name: String, port: UInt16) {
         guard service == nil, pendingRetry == nil else { return }
         registration = (name, port)
         retryAttempt = 0
+        // Once per start: a retry keeps the failure status on show (no
+        // `.starting` blink every 30 s) until a registration succeeds.
+        ReceiverAdvertisement.shared.apply(.status(.starting))
+        ReceiverAdvertisement.shared.apply(.port(port))
         register()
     }
 
@@ -250,18 +273,16 @@ final class RustServiceAdvertiser {
         registration = nil
         pendingRetry?.cancel()
         pendingRetry = nil
-        deallocateService()
+        service = nil
         ReceiverAdvertisement.shared.apply(.status(.starting))
         ReceiverAdvertisement.shared.apply(.registeredName(nil))
     }
 
     private func register() {
         guard let registration, service == nil else { return }
-        let advertisement = ReceiverAdvertisement.shared
-        advertisement.apply(.status(.starting))
-        advertisement.apply(.port(registration.port))
+        lastToken += 1
         let txt = Self.txtRecord([ReceiverService.versionKey: ReceiverService.protocolVersion])
-        let context = Unmanaged.passRetained(RegisterReplyContext(owner: self))
+        let context = Unmanaged.passRetained(RegisterReplyContext(owner: self, token: lastToken))
         var reference: DNSServiceRef?
         let error = txt.withUnsafeBytes { bytes in
             DNSServiceRegister(
@@ -273,27 +294,39 @@ final class RustServiceAdvertiser {
             failed(error)
             return
         }
-        DNSServiceSetDispatchQueue(reference, .main)
-        service = reference
-        self.context = context
+        let live = ServiceRegistration(reference: reference, context: context, token: lastToken)
+        let queueError = DNSServiceSetDispatchQueue(reference, .main)
+        guard queueError == kDNSServiceErr_NoError else {
+            // No callback would ever arrive for it; `live` deallocates it.
+            failed(queueError)
+            return
+        }
+        service = live
         logger.notice("rust engine: advertising on UDP port \(registration.port)")
     }
 
-    /// The callback reported success for `reference` (its address).
-    fileprivate func registered(_ reference: Int, name: String?) {
-        guard let service, Int(bitPattern: service) == reference else { return }
+    /// The callback reported success for registration `token`: `name` was
+    /// registered, or (`added` false) removed, which Bonjour reports before
+    /// it re-registers under a new name after a conflict.
+    fileprivate func registered(token: UInt64, name: String?, added: Bool) {
+        guard service?.token == token else { return }
+        guard added else {
+            ReceiverAdvertisement.shared.apply(.registeredName(nil))
+            ReceiverAdvertisement.shared.apply(.status(.starting))
+            return
+        }
         retryAttempt = 0
         ReceiverAdvertisement.shared.apply(.registeredName(name))
         ReceiverAdvertisement.shared.apply(.status(.advertising))
     }
 
-    /// The callback reported `error` for `reference` (its address). Runs after the
+    /// The callback reported `error` for registration `token`. Runs after the
     /// callback has returned (see `rustServiceRegisterReply`), so the
-    /// reference is not deallocated from inside its own callback; a stale
-    /// report (the reference was replaced meanwhile) is ignored.
-    fileprivate func registrationFailed(_ reference: Int, error: DNSServiceErrorType) {
-        guard let service, Int(bitPattern: service) == reference else { return }
-        deallocateService()
+    /// reference is not deallocated from inside its own callback; a report
+    /// for an earlier registration is ignored.
+    fileprivate func registrationFailed(token: UInt64, error: DNSServiceErrorType) {
+        guard service?.token == token else { return }
+        service = nil
         failed(error)
     }
 
@@ -310,10 +343,6 @@ final class RustServiceAdvertiser {
 
     private func scheduleRetry() {
         guard registration != nil, pendingRetry == nil else { return }
-        guard retryAttempt < Self.maxRetries else {
-            logger.error("rust engine: Bonjour registration given up after \(Self.maxRetries) retries")
-            return
-        }
         let delay = Self.retryDelay(attempt: retryAttempt)
         retryAttempt += 1
         let work = DispatchWorkItem { [weak self] in
@@ -323,16 +352,8 @@ final class RustServiceAdvertiser {
                 self.register()
             }
         }
-        pendingRetry = work
+        pendingRetry = PendingRetry(work)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
-    }
-
-    /// Ends the registration; no callback arrives for it afterwards.
-    private func deallocateService() {
-        if let service { DNSServiceRefDeallocate(service) }
-        service = nil
-        context?.release()
-        context = nil
     }
 
     /// DNS TXT wire format: length-prefixed "key=value" strings.
@@ -347,38 +368,93 @@ final class RustServiceAdvertiser {
     }
 }
 
-/// The `DNSServiceRegister` context: a weak way back to the advertiser.
+/// A scheduled retry. Sendable so the advertiser's nonisolated `deinit` can
+/// cancel it; it is otherwise only touched on the main actor.
+private final class PendingRetry: @unchecked Sendable {
+    private let work: DispatchWorkItem
+
+    init(_ work: DispatchWorkItem) {
+        self.work = work
+    }
+
+    func cancel() {
+        work.cancel()
+    }
+}
+
+/// One `DNSServiceRegister` call: the reference and the retained callback
+/// context. Deallocating it ends the registration (no callback arrives for
+/// it afterwards) and then releases the context. Released on the main queue,
+/// the reference's dispatch queue, as `DNSServiceRefDeallocate` requires:
+/// by the main-actor advertiser, or hopped there if the last release
+/// happens elsewhere.
+private final class ServiceRegistration: @unchecked Sendable {
+    let token: UInt64
+    private let reference: DNSServiceRef
+    private let context: Unmanaged<RegisterReplyContext>
+
+    init(reference: DNSServiceRef, context: Unmanaged<RegisterReplyContext>, token: UInt64) {
+        self.reference = reference
+        self.context = context
+        self.token = token
+    }
+
+    deinit {
+        if Thread.isMainThread {
+            DNSServiceRefDeallocate(reference)
+            context.release()
+            return
+        }
+        // Plain addresses cross to the main queue: pointers are not Sendable.
+        let referenceAddress = Int(bitPattern: reference)
+        let contextAddress = Int(bitPattern: context.toOpaque())
+        DispatchQueue.main.async {
+            DNSServiceRefDeallocate(OpaquePointer(bitPattern: referenceAddress))
+            if let pointer = UnsafeMutableRawPointer(bitPattern: contextAddress) {
+                Unmanaged<RegisterReplyContext>.fromOpaque(pointer).release()
+            }
+        }
+    }
+}
+
+/// The `DNSServiceRegister` context: a weak way back to the advertiser and
+/// the registration's token.
 private final class RegisterReplyContext {
     weak var owner: RustServiceAdvertiser?
+    let token: UInt64
 
-    init(owner: RustServiceAdvertiser) {
+    init(owner: RustServiceAdvertiser, token: UInt64) {
         self.owner = owner
+        self.token = token
     }
 }
 
 /// `DNSServiceRegister` callback (a C function: no captures, no actor
 /// isolation). `DNSServiceSetDispatchQueue(.main)` delivers it on the main
-/// queue, while the context is retained by the advertiser.
+/// queue, while its `ServiceRegistration` (holding the context) is alive.
 private func rustServiceRegisterReply(
     _ service: DNSServiceRef?, _ flags: DNSServiceFlags, _ error: DNSServiceErrorType,
     _ name: UnsafePointer<CChar>?, _ type: UnsafePointer<CChar>?, _ domain: UnsafePointer<CChar>?,
     _ context: UnsafeMutableRawPointer?
 ) {
-    // Plain addresses cross into the main actor: pointers are not Sendable.
+    // A plain address crosses into the main actor: pointers are not Sendable.
     guard let contextAddress = context.map({ Int(bitPattern: $0) }) else { return }
-    let reference = Int(bitPattern: service)
-    let registeredName = name.map { String(cString: $0) }
+    // The other parameters are undefined when `error` is set.
+    let registeredName = error == kDNSServiceErr_NoError ? name.map { String(cString: $0) } : nil
+    let added = flags & DNSServiceFlags(kDNSServiceFlagsAdd) != 0
     MainActor.assumeIsolated {
         guard let pointer = UnsafeMutableRawPointer(bitPattern: contextAddress) else { return }
-        let owner = Unmanaged<RegisterReplyContext>.fromOpaque(pointer).takeUnretainedValue().owner
+        let replyContext = Unmanaged<RegisterReplyContext>.fromOpaque(pointer).takeUnretainedValue()
+        let owner = replyContext.owner
+        let token = replyContext.token
         guard error == kDNSServiceErr_NoError else {
             // Deallocate the reference after this callback returns.
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { owner?.registrationFailed(reference, error: error) }
+                MainActor.assumeIsolated { owner?.registrationFailed(token: token, error: error) }
             }
             return
         }
-        owner?.registered(reference, name: registeredName)
+        owner?.registered(token: token, name: registeredName, added: added)
     }
 }
 #endif

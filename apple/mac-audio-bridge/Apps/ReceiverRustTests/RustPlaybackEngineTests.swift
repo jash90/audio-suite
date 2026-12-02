@@ -112,6 +112,27 @@ struct RustPlaybackEngineTests {
         #expect(waitUntil { engine.statsJSONLine().contains("\"foreignDropped\":200,") }, "\(engine.statsJSONLine())")
         #expect(engine.jitterStats.received == receivedBefore, "\(engine.statsJSONLine())")
     }
+
+    /// The render block owns the renderer: released after the engine, as
+    /// an `AVAudioSourceNode` may be, it still renders, and the renderer
+    /// goes away only with the last block.
+    @Test func renderBlockKeepsTheRendererAlive() throws {
+        var engine: RustPlaybackEngine? = try RustPlaybackEngine(
+            receiverID: "rust-engine-lifetime-test", advertisedName: "Rust lifetime test", latency: .low)
+        weak var renderer = engine?.render.renderer
+        var render = engine?.makeRenderBlock()
+        engine = nil
+        #expect(renderer != nil)
+
+        let output = RenderTarget(frames: AudioFormat.samplesPerFrame)
+        output.left.update(repeating: 1)
+        output.right.update(repeating: 1)
+        output.render(with: try #require(render))
+        #expect(output.peak == 0)
+
+        render = nil
+        #expect(renderer == nil)
+    }
 }
 
 /// Polls `condition` every 10 ms for up to `timeout` seconds (a loaded
@@ -146,12 +167,55 @@ private func waitUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) -> Bo
         #expect(advertisement.registeredName == nil)
     }
 
-    /// A failed Bonjour registration is retried after 1, 2, 4, 8, 16 and
-    /// 30 s, then given up (bounded).
-    @Test func retryBackoffIsBoundedAndCapped() {
-        let delays = (0..<RustServiceAdvertiser.maxRetries).map { RustServiceAdvertiser.retryDelay(attempt: $0) }
-        #expect(delays == [1, 2, 4, 8, 16, 30])
-        #expect(RustServiceAdvertiser.retryDelay(attempt: 40) == 30)
+    /// `stop` deregisters and a new `start` registers again, also when it
+    /// follows at once (the earlier registration's callbacks are ignored).
+    /// A registration left behind would make Bonjour rename the next one.
+    @Test func stopThenStartRegistersTheSameNameAgain() async {
+        let advertiser = RustServiceAdvertiser()
+        let name = "RustAdvertiserTest \(UInt32.random(in: 0...UInt32.max))"
+        advertiser.start(name: name, port: 49_999)
+        advertiser.stop()
+        advertiser.start(name: name, port: 49_999)
+        #expect(await advertised(name))
+        advertiser.stop()
+        advertiser.start(name: name, port: 49_998)
+        #expect(await advertised(name))
+        #expect(ReceiverAdvertisement.shared.port == 49_998)
+        advertiser.stop()
+    }
+
+    /// Releasing the advertiser ends its registration: a new one gets the
+    /// same name instead of a Bonjour rename.
+    @Test func releasingTheAdvertiserDeregisters() async {
+        let name = "RustAdvertiserTest \(UInt32.random(in: 0...UInt32.max))"
+        var first: RustServiceAdvertiser? = RustServiceAdvertiser()
+        first?.start(name: name, port: 49_999)
+        #expect(await advertised(name))
+        first = nil
+
+        let second = RustServiceAdvertiser()
+        second.start(name: name, port: 49_999)
+        #expect(await advertised(name))
+        second.stop()
+    }
+
+    /// Waits up to 10 s for `.advertising`, then reports whether `name` is
+    /// the registered name.
+    private func advertised(_ name: String) async -> Bool {
+        let advertisement = ReceiverAdvertisement.shared
+        let deadline = Date().addingTimeInterval(10)
+        while advertisement.status != .advertising, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return advertisement.status == .advertising && advertisement.registeredName == name
+    }
+
+    /// A failed Bonjour registration is retried after 1, 2, 4, 8 and 16 s,
+    /// then every 30 s for as long as the advertiser runs.
+    @Test func retryBackoffDoublesThenStaysAt30Seconds() {
+        let delays = (0..<8).map { RustServiceAdvertiser.retryDelay(attempt: $0) }
+        #expect(delays == [1, 2, 4, 8, 16, 30, 30, 30])
+        #expect(RustServiceAdvertiser.retryDelay(attempt: 1_000) == 30)
     }
 }
 

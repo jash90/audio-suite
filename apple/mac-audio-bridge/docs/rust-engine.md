@@ -131,5 +131,8 @@ Known differences while Rust plays. Account for them when you compare the runs:
   Swift engine.
 - **No voice traffic class on the socket.** The Swift listener uses
   `.interactiveVoice`, which can tighten Wi-Fi delay. Rust's socket does not set it yet.
+- **The render thread can wait on a lock.** SuiteCore's jitter buffer is
+  read under a `std::sync::Mutex` (a pthread mutex on Apple) that the UDP
+  thread and the stats calls also take; the Swift engine uses `os_unfair_lock`.
 - **Expensive path is fixed at start.** Cellular / hotspot changes reach the Mac
   through `SourcesModel`'s hello, but not the Rust keepalive flag.
