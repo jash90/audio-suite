@@ -533,7 +533,11 @@ case "verify":
     exit(try verify(from: args[2]) ? 0 : 1)
 case "verify-proto":
     exit(try verifyProto(from: args[2]) ? 0 : 1)
+case "generate-sender":
+    try generateSender(to: args[2])
 default:
-    print("usage: SwiftGolden generate <out.json> | verify <rust-dump.json> | verify-proto <rust-proto-dump.json>")
+    print(
+        "usage: SwiftGolden generate <out.json> | verify <rust-dump.json> | verify-proto <rust-proto-dump.json>"
+            + " | generate-sender <out.json>")
     exit(2)
 }

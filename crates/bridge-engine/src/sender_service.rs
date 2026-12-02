@@ -1,0 +1,673 @@
+//! The desktop sender: threads, sockets and timers around
+//! [`SenderController`] (control logic) and [`SenderCore`] (audio path).
+//!
+//! - Pipeline thread: a 2.5 ms drain tick with absolute deadlines (Swift
+//!   `FrameConverter`: a strict 2.5 ms timer on a user-interactive queue);
+//!   each tick runs [`SenderCore::tick_with_clock`] and sends the datagrams
+//!   at once.
+//!   On Apple platforms the thread runs the Mach time-constraint policy
+//!   (user-interactive QoS if that fails), so a loaded machine cannot keep
+//!   it off a core for tens of ms. It never waits for a lock: settings,
+//!   target and report go through `try_lock` with a cached copy, so a
+//!   preempted control or receive thread cannot stall the tick.
+//! - Control thread: control-server events, the receiver browse, the 500 ms
+//!   liveness check (Swift `UDPSender`), the 1 Hz pass (status heartbeats,
+//!   data usage, the stats line). It and the socket's receive threads run
+//!   user-interactive (Swift: the main actor and the user-interactive
+//!   `UDPSender` queue).
+//!
+//! The receiver's address: see [`ReceiverEndpoint`] (the browsed LAN
+//! address first, chosen once per target and kept until the liveness check
+//! says Reconnect, like Swift's `UDPSender`).
+
+use std::collections::HashMap;
+use std::io;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use audio_io::Clock;
+use bridge_core::AudioCodec;
+use bridge_proto::control::{ControlMessage, ControlProtocol, ControlProtocolError};
+use bridge_proto::quality::{DataUsageMeter, StreamPath, StreamProfileExt, StreamQuality};
+use bridge_proto::selection::{LivenessDecision, LivenessState, ReceiverTarget};
+use bridge_proto::trust::{NetworkAddress, NetworkAddressKind};
+use discovery::BrowseEvent;
+use serde::Serialize;
+
+use crate::control_server::{ControlServer, ServerEvent};
+use crate::jsonl::RollingJsonlWriter;
+use crate::receiver_endpoint::ReceiverEndpoint;
+use crate::sender_control::{SenderCommand, SenderController, SenderIdentity, StreamReport};
+use crate::sender_core::{SenderCore, SenderSettings, SenderSource};
+use crate::sender_frames::SenderFramer;
+use crate::stats::unix_timestamp;
+use crate::thread_qos;
+use crate::udp_sender::{TargetCache, UdpSender};
+
+/// Swift `FrameConverter.timerIntervalSeconds`.
+pub const DRAIN_TICK: Duration = Duration::from_micros(2_500);
+const CONTROL_POLL: Duration = Duration::from_millis(20);
+const LIVENESS_INTERVAL: f64 = 0.5;
+const STATS_INTERVAL: f64 = 1.0;
+
+#[derive(Clone, Debug)]
+pub struct SenderServiceConfig {
+    pub identity: SenderIdentity,
+    /// A receiver service picked up front (Swift: the persisted menu pick).
+    pub stored_receiver: Option<String>,
+    pub quality: StreamQuality,
+    pub volume: f32,
+    /// Usually [`ControlProtocol::PREFERRED_PORT`]; 0 for any.
+    pub control_port: u16,
+    /// Where to append the 1 Hz stats line (`None`: no log).
+    pub stats_path: Option<PathBuf>,
+    /// Where to append control events: sessions, commands, endpoint
+    /// changes (`None`: no log).
+    pub events_path: Option<PathBuf>,
+}
+
+impl SenderServiceConfig {
+    pub fn new(identity: SenderIdentity) -> Self {
+        Self {
+            identity,
+            stored_receiver: None,
+            quality: StreamQuality::default(),
+            volume: 1.0,
+            control_port: ControlProtocol::PREFERRED_PORT,
+            stats_path: None,
+            events_path: None,
+        }
+    }
+}
+
+/// What the CLI prints, refreshed once per second.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SenderStatus {
+    pub name: String,
+    pub streaming_to: Option<String>,
+    pub endpoint: Option<SocketAddr>,
+    pub link: Option<LivenessState>,
+    pub keepalive_age: Option<f64>,
+    pub reconnects: u64,
+    /// Datagrams the socket refused since the start.
+    pub send_errors: u64,
+    pub quality: StreamQuality,
+    pub volume: f32,
+    pub muted: bool,
+    pub phones: Vec<String>,
+    pub frames: u64,
+    pub zero_frames: u64,
+    pub datagrams: u64,
+    pub audio_playing: bool,
+    /// Largest gap between drain ticks in the last second, ms.
+    pub max_tick_ms: f64,
+}
+
+/// The 1 Hz stats line (`sender-stats.jsonl`), close to the Swift sender's.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SenderStatsLine {
+    timestamp: f64,
+    mode: &'static str,
+    receiver: String,
+    endpoint: String,
+    link: &'static str,
+    keepalive_age_ms: f64,
+    reconnects: u64,
+    send_errors: u64,
+    codec: &'static str,
+    quality: &'static str,
+    volume: f32,
+    packets_sent: u64,
+    bytes_sent: u64,
+    frames: u64,
+    zero_frames: u64,
+    max_tick_ms: f64,
+    max_tick_body_ms: f64,
+    ring_fill_samples: usize,
+    ring_dropped_samples: usize,
+    samples_captured: usize,
+    audio_playing: bool,
+    phones: usize,
+    bytes_total: u64,
+    mb_per_hour: f64,
+}
+
+/// One line of `sender-events.jsonl`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SenderEventLine<'a> {
+    timestamp: f64,
+    event: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<u64>,
+    /// The session's address kind (lan, tailnet, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<NetworkAddressKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endpoint: Option<String>,
+    /// What a phone command asked for (mute, volume, quality, ...) or the
+    /// version of a rejected frame.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<serde_json::Value>,
+    /// The command came before the session's hello, so it was ignored.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    before_hello: bool,
+}
+
+impl<'a> SenderEventLine<'a> {
+    fn new(event: &'a str, session: Option<u64>, kind: Option<NetworkAddressKind>) -> Self {
+        Self { timestamp: unix_timestamp(), event, session, kind, endpoint: None, value: None, before_hello: false }
+    }
+}
+
+/// The event name and value logged for a control message (`None`: not
+/// logged). Never the phone's name (the hello is logged without it).
+fn message_event(message: &ControlMessage) -> Option<(&'static str, Option<serde_json::Value>)> {
+    use serde_json::{json, to_value};
+    let value = match message {
+        ControlMessage::Hello(_)
+        | ControlMessage::Connect
+        | ControlMessage::Disconnect
+        | ControlMessage::Release { .. }
+        | ControlMessage::MicState(_) => None,
+        // The f32's shortest text (0.8, not 0.800000011920929), as on the wire.
+        ControlMessage::SetVolume(volume) => volume.to_string().parse::<f64>().ok().map(|v| json!(v)),
+        ControlMessage::SetMuted(muted) => Some(json!(muted)),
+        ControlMessage::SetQuality(quality) => to_value(quality).ok(),
+        ControlMessage::SetInternetQuality(quality) => to_value(quality).ok(),
+        ControlMessage::Media(command) => to_value(command).ok(),
+        // Mac → phone only.
+        ControlMessage::Status(_)
+        | ControlMessage::Claim
+        | ControlMessage::NowPlaying(_)
+        | ControlMessage::MicStart
+        | ControlMessage::MicStop => return None,
+    };
+    Some((message.type_name(), value))
+}
+
+/// What the owner asks of the control thread.
+enum ServiceRequest {
+    /// The name Bonjour registered.
+    SetName(String),
+    /// A problem to show on the phone (`None`: cleared).
+    SetProblem(Option<String>),
+}
+
+/// What the control thread tells the pipeline thread.
+struct PipelineControl {
+    settings: Mutex<SenderSettings>,
+    /// Bumped on every run start or stop.
+    generation: AtomicU64,
+    running: AtomicBool,
+    stop: AtomicBool,
+}
+
+/// What the pipeline thread reports back.
+#[derive(Clone, Copy, Debug, Default)]
+struct PipelineReport {
+    frames: u64,
+    zero_frames: u64,
+    datagrams: u64,
+    last_codec: Option<AudioCodec>,
+    audible: bool,
+    max_tick_gap: f64,
+    /// Longest pass (tick start to the last datagram), seconds: tells a
+    /// stall inside the pass from a late wake-up.
+    max_tick_body: f64,
+    ring_fill: usize,
+    ring_dropped: usize,
+    captured: usize,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The lock if it is free right now (a poisoned lock counts as free).
+fn try_lock<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match mutex.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+pub struct SenderService {
+    control_port: u16,
+    stop: Arc<AtomicBool>,
+    status: Arc<Mutex<SenderStatus>>,
+    requests: std::sync::mpsc::Sender<ServiceRequest>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl SenderService {
+    /// Starts the control listener, the audio socket and both threads.
+    /// `browse` delivers `_macaudiobridge._udp` events.
+    pub fn start(
+        config: SenderServiceConfig,
+        source: Box<dyn SenderSource>,
+        browse: Receiver<BrowseEvent>,
+        clock: Arc<dyn Clock>,
+    ) -> io::Result<Self> {
+        let (server, events) = ControlServer::start(config.control_port)?;
+        let control_port = server.port();
+        let udp = Arc::new(UdpSender::start(Arc::clone(&clock))?);
+        let framer = SenderFramer::new(&config.identity.source_id);
+        let core = SenderCore::new(source, framer);
+        let pipeline = Arc::new(PipelineControl {
+            settings: Mutex::new(SenderSettings { gain: config.volume, ..Default::default() }),
+            generation: AtomicU64::new(0),
+            running: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+        });
+        let report = Arc::new(Mutex::new(PipelineReport::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let status = Arc::new(Mutex::new(SenderStatus::default()));
+        let (requests_tx, requests_rx) = std::sync::mpsc::channel();
+        let writer = |path: &Option<PathBuf>| -> io::Result<Option<RollingJsonlWriter>> {
+            path.as_ref().map(|p| RollingJsonlWriter::new(p, RollingJsonlWriter::DEFAULT_MAX_BYTES)).transpose()
+        };
+        let stats = writer(&config.stats_path)?;
+        let event_log = writer(&config.events_path)?;
+
+        let pipeline_thread = {
+            let (pipeline, report, udp, clock) =
+                (Arc::clone(&pipeline), Arc::clone(&report), Arc::clone(&udp), Arc::clone(&clock));
+            std::thread::Builder::new()
+                .name("sender-pipeline".into())
+                .spawn(move || pipeline_loop(core, &pipeline, &report, &udp, clock.as_ref()))?
+        };
+        let control_thread = {
+            let (stop, status) = (Arc::clone(&stop), Arc::clone(&status));
+            let mut controller =
+                SenderController::new(config.identity.clone(), config.stored_receiver.as_deref(), config.quality, clock.now());
+            controller.set_local_volume(config.volume);
+            let mut runner = ControlRunner {
+                controller,
+                server,
+                udp,
+                pipeline: Arc::clone(&pipeline),
+                report,
+                clock,
+                stats,
+                event_log,
+                session_kinds: HashMap::new(),
+                endpoint: ReceiverEndpoint::new(),
+                usage: DataUsageMeter::default(),
+                last_stream: None,
+            };
+            let spawned = std::thread::Builder::new()
+                .name("sender-control".into())
+                .spawn(move || runner.run(&events, &browse, &requests_rx, &stop, &status));
+            match spawned {
+                Ok(thread) => thread,
+                Err(e) => {
+                    // Only the control thread stops the pipeline thread.
+                    pipeline.stop.store(true, Ordering::SeqCst);
+                    let _ = pipeline_thread.join();
+                    return Err(e);
+                }
+            }
+        };
+        Ok(Self { control_port, stop, status, requests: requests_tx, threads: vec![control_thread, pipeline_thread] })
+    }
+
+    pub fn control_port(&self) -> u16 {
+        self.control_port
+    }
+
+    /// The name Bonjour registered (it may rename on a conflict).
+    pub fn set_name(&self, name: String) {
+        let _ = self.requests.send(ServiceRequest::SetName(name));
+    }
+
+    /// A problem to show on every phone's status (capture failed, …);
+    /// `None` clears it. Streaming goes on, as in Swift.
+    pub fn set_problem(&self, problem: Option<String>) {
+        let _ = self.requests.send(ServiceRequest::SetProblem(problem));
+    }
+
+    pub fn status(&self) -> SenderStatus {
+        lock(&self.status).clone()
+    }
+
+    pub fn stop(mut self) {
+        self.shutdown();
+    }
+
+    fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for SenderService {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+// MARK: - Pipeline thread
+
+fn pipeline_loop(
+    mut core: SenderCore,
+    control: &PipelineControl,
+    report: &Mutex<PipelineReport>,
+    udp: &UdpSender,
+    clock: &dyn Clock,
+) {
+    thread_qos::raise_pipeline_thread();
+    let mut generation = 0;
+    let mut next = Instant::now();
+    let mut last_tick: Option<Instant> = None;
+    let (mut max_gap, mut max_body) = (0.0f64, 0.0f64);
+    // Nothing on this thread waits for a lock another thread may hold:
+    // the settings, the target and the report go through `try_lock`
+    // (Swift reads gain and encoding from atomics on its drain path).
+    let mut settings = *lock(&control.settings);
+    let mut target = TargetCache::default();
+    while !control.stop.load(Ordering::SeqCst) {
+        next += DRAIN_TICK;
+        let now_instant = Instant::now();
+        if let Some(wait) = next.checked_duration_since(now_instant) {
+            std::thread::sleep(wait);
+        } else if now_instant.duration_since(next) > Duration::from_millis(100) {
+            // Far behind (suspended): restart the deadline grid.
+            next = now_instant;
+        }
+        let tick = Instant::now();
+        if let Some(last) = last_tick {
+            max_gap = max_gap.max(tick.duration_since(last).as_secs_f64());
+        }
+        last_tick = Some(tick);
+        let current = control.generation.load(Ordering::SeqCst);
+        if current != generation {
+            generation = current;
+            if control.running.load(Ordering::SeqCst) {
+                core.start_run(clock.now());
+            } else {
+                core.stop_run();
+            }
+        }
+        if let Some(fresh) = try_lock(&control.settings) {
+            settings = *fresh;
+        }
+        udp.refresh(&mut target);
+        core.tick_with_clock(&|| clock.now(), settings, &mut |datagram| udp.send_cached(&target, datagram));
+        max_body = max_body.max(tick.elapsed().as_secs_f64());
+        if let Some(mut r) = try_lock(report) {
+            let counters = core.counters();
+            let diagnostics = core.source_diagnostics();
+            r.frames = counters.frames;
+            r.zero_frames = counters.zero_frames;
+            r.datagrams = counters.datagrams;
+            r.last_codec = counters.last_codec;
+            r.audible = core.audible_within(SenderController::AUDIBLE_WINDOW);
+            r.max_tick_gap = r.max_tick_gap.max(max_gap);
+            r.max_tick_body = r.max_tick_body.max(max_body);
+            r.ring_fill = diagnostics.fill_samples;
+            r.ring_dropped = diagnostics.dropped_samples;
+            r.captured = diagnostics.captured_samples;
+            max_gap = 0.0;
+            max_body = 0.0;
+        }
+    }
+}
+
+// MARK: - Control thread
+
+struct ControlRunner {
+    controller: SenderController,
+    server: ControlServer,
+    udp: Arc<UdpSender>,
+    pipeline: Arc<PipelineControl>,
+    report: Arc<Mutex<PipelineReport>>,
+    clock: Arc<dyn Clock>,
+    stats: Option<RollingJsonlWriter>,
+    event_log: Option<RollingJsonlWriter>,
+    /// Address kind of each open session (for the event log).
+    session_kinds: HashMap<u64, NetworkAddressKind>,
+    /// The receivers seen and the address the UDP sender is pointed at.
+    endpoint: ReceiverEndpoint,
+    usage: DataUsageMeter,
+    /// The stream target the pipeline last saw.
+    last_stream: Option<ReceiverTarget>,
+}
+
+impl ControlRunner {
+    fn run(
+        &mut self,
+        events: &Receiver<ServerEvent>,
+        browse: &Receiver<BrowseEvent>,
+        requests: &Receiver<ServiceRequest>,
+        stop: &AtomicBool,
+        status: &Mutex<SenderStatus>,
+    ) {
+        thread_qos::raise_to_user_interactive();
+        let mut next_liveness = self.clock.now() + LIVENESS_INTERVAL;
+        let mut next_stats = self.clock.now() + STATS_INTERVAL;
+        let mut previous_frames = (0, 0);
+        while !stop.load(Ordering::SeqCst) {
+            let now = self.clock.now();
+            while let Ok(request) = requests.try_recv() {
+                let commands = match request {
+                    ServiceRequest::SetName(name) => self.controller.set_name(name, now),
+                    ServiceRequest::SetProblem(problem) => self.controller.set_problem(problem, now),
+                };
+                self.execute(commands);
+            }
+            let mut receivers_changed = false;
+            while let Ok(event) = browse.try_recv() {
+                receivers_changed |= self.endpoint.browse_event(event);
+            }
+            if receivers_changed {
+                let names = self.endpoint.names();
+                let commands = self.controller.receivers_changed(&names, now);
+                self.execute(commands);
+            }
+            while let Ok(event) = events.try_recv() {
+                self.log_server_event(&event);
+                let commands = match event {
+                    ServerEvent::Opened(id, peer) => {
+                        self.controller.session_opened(id, peer);
+                        Vec::new()
+                    }
+                    ServerEvent::Message(id, message) => self.controller.handle(id, message, now),
+                    ServerEvent::Rejected(..) => Vec::new(),
+                    ServerEvent::Closed(id) => self.controller.session_closed(id, now),
+                };
+                self.execute(commands);
+            }
+            self.apply_state();
+            if now >= next_liveness {
+                next_liveness = now + LIVENESS_INTERVAL;
+                let timeout = bridge_core::StreamProfile::Lan.liveness_timeout();
+                if self.udp.check_liveness(timeout) == LivenessDecision::Reconnect {
+                    // Resolve again (the phone may have a new address).
+                    let target = self.controller.stream_target().cloned();
+                    let address = self.endpoint.reconnect(target.as_ref(), self.session_peer(target.as_ref()));
+                    self.log_event("reconnect", None, None, address);
+                    self.udp.set_target(address);
+                }
+            }
+            if now >= next_stats {
+                next_stats = now + STATS_INTERVAL;
+                previous_frames = self.second_pass(now, previous_frames, status);
+            }
+            std::thread::sleep(CONTROL_POLL);
+        }
+        self.pipeline.stop.store(true, Ordering::SeqCst);
+        self.udp.set_target(None);
+    }
+
+    fn execute(&mut self, commands: Vec<SenderCommand>) {
+        for command in commands {
+            match command {
+                SenderCommand::Send(id, message) => self.server.send(id, &message),
+                SenderCommand::Close(id) => self.server.close(id),
+            }
+        }
+    }
+
+    /// The peer of the control session of the phone receiving on `target`.
+    fn session_peer(&self, target: Option<&ReceiverTarget>) -> Option<SocketAddr> {
+        match target? {
+            ReceiverTarget::Service(name) => self.controller.peer_for_service(name),
+            ReceiverTarget::Host(_) => None,
+        }
+    }
+
+    fn log_server_event(&mut self, event: &ServerEvent) {
+        match event {
+            ServerEvent::Opened(id, peer) => {
+                let kind = NetworkAddress::kind_of(peer.ip());
+                self.session_kinds.insert(*id, kind);
+                self.log_event("sessionOpened", Some(*id), Some(kind), None);
+            }
+            ServerEvent::Closed(id) => {
+                let kind = self.session_kinds.remove(id);
+                self.log_event("sessionClosed", Some(*id), kind, None);
+            }
+            ServerEvent::Message(id, message) => {
+                let Some((name, value)) = message_event(message) else { return };
+                let mut line = SenderEventLine::new(name, Some(*id), self.session_kinds.get(id).copied());
+                line.value = value;
+                // Called before the controller sees the message.
+                line.before_hello = !matches!(message, ControlMessage::Hello(_)) && !self.controller.has_hello(*id);
+                self.write_event(&line);
+            }
+            ServerEvent::Rejected(id, error) => {
+                let (name, value) = match error {
+                    ControlProtocolError::VersionMismatch(version) => ("versionMismatch", Some((*version).into())),
+                    ControlProtocolError::Malformed => ("malformedFrame", None),
+                    ControlProtocolError::FrameTooLarge(_) | ControlProtocolError::EmptyFrame => ("badFraming", None),
+                };
+                let mut line = SenderEventLine::new(name, Some(*id), self.session_kinds.get(id).copied());
+                line.value = value;
+                self.write_event(&line);
+            }
+        }
+    }
+
+    fn log_event(&self, event: &str, session: Option<u64>, kind: Option<NetworkAddressKind>, endpoint: Option<SocketAddr>) {
+        let mut line = SenderEventLine::new(event, session, kind);
+        line.endpoint = endpoint.map(|a| a.to_string());
+        self.write_event(&line);
+    }
+
+    fn write_event(&self, line: &SenderEventLine<'_>) {
+        let Some(log) = &self.event_log else { return };
+        if let Ok(bytes) = serde_json::to_vec(line) {
+            log.append(bytes);
+        }
+    }
+
+    /// Carries the controller's state to the pipeline and the socket.
+    fn apply_state(&mut self) {
+        let target = self.controller.stream_target().cloned();
+        {
+            let mut settings = lock(&self.pipeline.settings);
+            settings.gain = self.controller.gain();
+            settings.encoding = self.controller.encoding();
+        }
+        if target != self.last_stream {
+            let was_streaming = self.last_stream.is_some();
+            self.last_stream = target.clone();
+            if target.is_some() != was_streaming {
+                // A run starts or stops; a receiver change keeps the run
+                // (Swift replaces only the connection).
+                self.pipeline.running.store(target.is_some(), Ordering::SeqCst);
+                self.pipeline.generation.fetch_add(1, Ordering::SeqCst);
+                if target.is_some() {
+                    self.usage.reset();
+                }
+            }
+        }
+        let peer = self.session_peer(target.as_ref());
+        if let Some(address) = self.endpoint.update(target.as_ref(), peer) {
+            self.log_event("target", None, None, address);
+            self.udp.set_target(address);
+        }
+    }
+
+    fn second_pass(&mut self, now: f64, previous: (u64, u64), status: &Mutex<SenderStatus>) -> (u64, u64) {
+        let (report, body) = {
+            let mut r = lock(&self.report);
+            (std::mem::take(&mut r.max_tick_gap), std::mem::take(&mut r.max_tick_body))
+        };
+        let pipeline = *lock(&self.report);
+        let (datagrams, bytes) = self.udp.take_sent_counts();
+        let streaming = self.controller.stream_target().is_some();
+        if streaming {
+            self.usage.record(datagrams as usize, bytes as usize, StreamPath::Local);
+        }
+        self.controller.set_report(StreamReport {
+            audio_playing: pipeline.audible,
+            session_bytes: self.usage.total_bytes() as u64,
+            megabytes_per_hour: self.usage.megabytes_per_hour(),
+        });
+        let commands = self.controller.tick(now);
+        self.execute(commands);
+        let link = self.udp.snapshot();
+        let quality = self.controller.quality();
+        let line = SenderStatsLine {
+            timestamp: unix_timestamp(),
+            mode: if streaming { "streaming" } else { "waiting" },
+            receiver: self.controller.stream_target().map(|t| t.display_name().to_owned()).unwrap_or_default(),
+            endpoint: link.target.map(|a| a.to_string()).unwrap_or_default(),
+            link: link.link.map_or("", LivenessState::raw_value),
+            keepalive_age_ms: link.keepalive_age.map_or(-1.0, |a| (a * 1000.0).round()),
+            reconnects: link.reconnects,
+            send_errors: self.udp.send_errors(),
+            codec: pipeline.last_codec.map_or("", StreamQuality::stats_name),
+            quality: quality.raw_value(),
+            volume: self.controller.gain(),
+            packets_sent: datagrams,
+            bytes_sent: bytes,
+            frames: pipeline.frames - previous.0,
+            zero_frames: pipeline.zero_frames - previous.1,
+            max_tick_ms: (report * 1e5).round() / 100.0,
+            max_tick_body_ms: (body * 1e5).round() / 100.0,
+            ring_fill_samples: pipeline.ring_fill,
+            ring_dropped_samples: pipeline.ring_dropped,
+            samples_captured: pipeline.captured,
+            audio_playing: pipeline.audible,
+            phones: self.controller.phones().len(),
+            bytes_total: self.usage.total_bytes() as u64,
+            mb_per_hour: (self.usage.megabytes_per_hour() * 10.0).round() / 10.0,
+        };
+        if let Some(stats) = &self.stats {
+            if let Ok(bytes) = serde_json::to_vec(&line) {
+                stats.append(bytes);
+            }
+        }
+        *lock(status) = SenderStatus {
+            name: self.controller.identity().name.clone(),
+            streaming_to: self.controller.stream_target().map(|t| t.display_name().to_owned()),
+            endpoint: link.target,
+            link: link.link,
+            keepalive_age: link.keepalive_age,
+            reconnects: link.reconnects,
+            send_errors: self.udp.send_errors(),
+            quality,
+            volume: self.controller.volume(),
+            muted: self.controller.muted(),
+            phones: self.controller.phones().into_iter().map(|(_, name)| name).collect(),
+            frames: pipeline.frames,
+            zero_frames: pipeline.zero_frames,
+            datagrams: pipeline.datagrams,
+            audio_playing: pipeline.audible,
+            max_tick_ms: report * 1000.0,
+        };
+        (pipeline.frames, pipeline.zero_frames)
+    }
+}

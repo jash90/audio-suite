@@ -390,48 +390,226 @@ impl Drop for CpalSink {
     }
 }
 
-/// Input device through cpal.
-///
-/// TODO(M3): capture is not implemented yet. `config` reports the default
-/// input device; `start` returns [`AudioError::Unsupported`].
+/// Names of all input devices of the default host.
+pub fn input_device_names() -> Result<Vec<String>, AudioError> {
+    let host = cpal::default_host();
+    Ok(host.input_devices().map_err(backend)?.filter_map(|d| device_name(&d)).collect())
+}
+
+/// Name of the default input device.
+pub fn default_input_device_name() -> Option<String> {
+    cpal::default_host().default_input_device().as_ref().and_then(device_name)
+}
+
+/// The capture device a [`CpalSource`] opens and how.
+struct InputChoice {
+    device: cpal::Device,
+    supported: cpal::SupportedStreamConfig,
+    /// An output device captured through cpal's loopback: on macOS 14.6+ a
+    /// Core Audio process tap of everything that plays to that device, on
+    /// Windows WASAPI loopback.
+    loopback: bool,
+}
+
+/// The default input, or the input with this name, or else the output with
+/// this name captured as a loopback.
+fn find_input(name: Option<&str>) -> Result<InputChoice, AudioError> {
+    let host = cpal::default_host();
+    let Some(wanted) = name else {
+        let device = host.default_input_device().ok_or(AudioError::NoDevice)?;
+        let supported = device.default_input_config().map_err(backend)?;
+        return Ok(InputChoice { device, supported, loopback: false });
+    };
+    if let Some(device) = host.input_devices().map_err(backend)?.find(|d| device_name(d).as_deref() == Some(wanted)) {
+        let supported = device.default_input_config().map_err(backend)?;
+        return Ok(InputChoice { device, supported, loopback: false });
+    }
+    let device = host
+        .output_devices()
+        .map_err(backend)?
+        .find(|d| device_name(d).as_deref() == Some(wanted))
+        .ok_or(AudioError::NoDevice)?;
+    let supported = device.default_output_config().map_err(backend)?;
+    Ok(InputChoice { device, supported, loopback: true })
+}
+
+/// Owns the ring producer inside the capture callback and hands it back
+/// when cpal drops the callback (stream teardown).
+struct ProducerSlot {
+    producer: Option<SpscProducer>,
+    give_back: mpsc::Sender<SpscProducer>,
+}
+
+impl Drop for ProducerSlot {
+    fn drop(&mut self) {
+        if let Some(producer) = self.producer.take() {
+            let _ = self.give_back.send(producer);
+        }
+    }
+}
+
+/// Interleaved stereo samples converted per step inside the callback.
+const CAPTURE_SCRATCH_FRAMES: usize = 2_048;
+
+/// Writes `data` (interleaved, `channels` per frame) into the ring as
+/// stereo `f32`: mono is doubled, channels past the second are dropped.
+/// Realtime: no allocation (the scratch is preallocated), no locks.
+fn capture_stereo<T: Copy>(
+    data: &[T],
+    channels: usize,
+    producer: &mut SpscProducer,
+    scratch: &mut [f32],
+    convert: impl Fn(T) -> f32,
+) {
+    if channels == 0 {
+        return;
+    }
+    for block in data.chunks(CAPTURE_SCRATCH_FRAMES * channels) {
+        let frames = block.len() / channels;
+        for (frame, out) in block.chunks_exact(channels).zip(scratch.chunks_exact_mut(2)) {
+            let left = convert(frame[0]);
+            out[0] = left;
+            out[1] = if channels > 1 { convert(frame[1]) } else { left };
+        }
+        producer.write(&scratch[..frames * 2]);
+    }
+}
+
+/// Input device through cpal: the callback writes interleaved stereo `f32`
+/// at the device rate into the sender's ring. An output device name selects
+/// a loopback capture of that output (see [`find_input`]).
 pub struct CpalSource {
     device_name: Option<String>,
+    stream: Option<cpal::Stream>,
+    producer_back: Option<mpsc::Receiver<SpscProducer>>,
+    parked: Option<SpscProducer>,
 }
 
 impl CpalSource {
     pub fn default_input() -> Self {
-        Self { device_name: None }
+        Self { device_name: None, stream: None, producer_back: None, parked: None }
     }
 
     pub fn named(name: impl Into<String>) -> Self {
-        Self { device_name: Some(name.into()) }
+        Self { device_name: Some(name.into()), stream: None, producer_back: None, parked: None }
+    }
+
+    /// Whether the named device is an output captured as a loopback.
+    pub fn is_loopback(&self) -> Result<bool, AudioError> {
+        find_input(self.device_name.as_deref()).map(|c| c.loopback)
+    }
+
+    fn build<T>(
+        device: &cpal::Device,
+        config: cpal::StreamConfig,
+        producer: SpscProducer,
+        counters: Arc<StreamCounters>,
+        give_back: mpsc::Sender<SpscProducer>,
+    ) -> Result<cpal::Stream, cpal::Error>
+    where
+        T: SizedSample,
+        f32: FromSample<T>,
+    {
+        let channels = usize::from(config.channels);
+        let mut slot = ProducerSlot { producer: Some(producer), give_back };
+        let mut scratch = vec![0.0f32; CAPTURE_SCRATCH_FRAMES * 2];
+        let cb_counters = Arc::clone(&counters);
+        device.build_input_stream::<T, _, _>(
+            config,
+            move |data: &[T], _: &cpal::InputCallbackInfo| {
+                let started = Instant::now();
+                let gap = cb_counters.mark_callback_start(started);
+                let frames = data.len() / channels.max(1);
+                if let Some(producer) = slot.producer.as_mut() {
+                    capture_stereo(data, channels, producer, &mut scratch, f32::from_sample_);
+                }
+                cb_counters.frames_played.fetch_add(frames as u64, Ordering::Relaxed);
+                cb_counters.last_callback_frames.store(frames as u64, Ordering::Relaxed);
+                cb_counters.record_timing(started.elapsed(), gap);
+            },
+            make_error_callback(counters),
+            None,
+        )
     }
 }
 
 impl AudioSource for CpalSource {
     fn config(&self) -> Result<DeviceConfig, AudioError> {
-        let host = cpal::default_host();
-        let device = match self.device_name.as_deref() {
-            None => host.default_input_device().ok_or(AudioError::NoDevice)?,
-            Some(wanted) => host
-                .input_devices()
-                .map_err(backend)?
-                .find(|d| device_name(d).as_deref() == Some(wanted))
-                .ok_or(AudioError::NoDevice)?,
-        };
-        let supported = device.default_input_config().map_err(backend)?;
+        let choice = find_input(self.device_name.as_deref())?;
         Ok(DeviceConfig {
-            name: device_name(&device).unwrap_or_default(),
-            sample_rate: supported.sample_rate(),
-            channels: supported.channels(),
+            name: device_name(&choice.device).unwrap_or_default(),
+            sample_rate: choice.supported.sample_rate(),
+            channels: choice.supported.channels(),
         })
     }
 
-    fn start(&mut self, _ring: SpscProducer, _counters: Arc<StreamCounters>) -> Result<DeviceConfig, AudioError> {
-        Err(AudioError::Unsupported("cpal capture lands in M3".into()))
+    fn start(&mut self, ring: SpscProducer, counters: Arc<StreamCounters>) -> Result<DeviceConfig, AudioError> {
+        if self.stream.is_some() {
+            self.parked = Some(ring);
+            return Err(AudioError::Backend("source already started".into()));
+        }
+        let choice = match find_input(self.device_name.as_deref()) {
+            Ok(choice) => choice,
+            Err(e) => {
+                self.parked = Some(ring);
+                return Err(e);
+            }
+        };
+        let config = choice.supported.config();
+        let info = DeviceConfig {
+            name: device_name(&choice.device).unwrap_or_default(),
+            sample_rate: config.sample_rate,
+            channels: config.channels,
+        };
+        let (tx, rx) = mpsc::channel();
+        let device = &choice.device;
+        let built = match choice.supported.sample_format() {
+            SampleFormat::F32 => Self::build::<f32>(device, config, ring, counters, tx),
+            SampleFormat::F64 => Self::build::<f64>(device, config, ring, counters, tx),
+            SampleFormat::I16 => Self::build::<i16>(device, config, ring, counters, tx),
+            SampleFormat::I32 => Self::build::<i32>(device, config, ring, counters, tx),
+            SampleFormat::U16 => Self::build::<u16>(device, config, ring, counters, tx),
+            other => {
+                self.parked = Some(ring);
+                return Err(AudioError::Unsupported(format!("sample format {other:?}")));
+            }
+        };
+        // On a build error cpal drops the callback, which sends the ring back.
+        self.producer_back = Some(rx);
+        let stream = built.map_err(backend)?;
+        stream.play().map_err(backend)?;
+        self.stream = Some(stream);
+        Ok(info)
     }
 
     fn stop(&mut self) -> Option<SpscProducer> {
-        None
+        drop(self.stream.take());
+        if let Some(producer) = self.parked.take() {
+            return Some(producer);
+        }
+        self.producer_back.take()?.recv_timeout(Duration::from_secs(2)).ok()
+    }
+}
+
+impl Drop for CpalSource {
+    fn drop(&mut self) {
+        drop(self.stream.take());
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::capture_stereo;
+    use bridge_core::spsc_ring;
+
+    #[test]
+    fn mono_is_doubled_and_extra_channels_are_dropped() {
+        let (mut producer, mut consumer) = spsc_ring(64);
+        let mut scratch = vec![0.0; 16];
+        capture_stereo(&[0.1f32, 0.2], 1, &mut producer, &mut scratch, |v| v);
+        capture_stereo(&[1i16, 2, 3, 4, 5, 6], 3, &mut producer, &mut scratch, f32::from);
+        let mut out = [0.0f32; 8];
+        assert_eq!(consumer.read(&mut out), 8);
+        assert_eq!(out, [0.1, 0.1, 0.2, 0.2, 1.0, 2.0, 4.0, 5.0]);
     }
 }

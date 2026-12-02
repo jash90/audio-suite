@@ -28,8 +28,8 @@ pub mod render;
 mod cpal_backend;
 #[cfg(feature = "cpal")]
 pub use cpal_backend::{
-    default_output_device_name, fallback_output_device_name, output_device_names, CpalSink, CpalSource,
-    PREFERRED_BUFFER,
+    default_input_device_name, default_output_device_name, fallback_output_device_name, input_device_names,
+    output_device_names, CpalSink, CpalSource, PREFERRED_BUFFER,
 };
 
 use std::sync::atomic::{AtomicU64, Ordering};

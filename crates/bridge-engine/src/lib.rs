@@ -9,13 +9,33 @@
 //!   device callback), the sink supervisor (watchdog, device errors,
 //!   default-output changes) and the playout thread around it.
 //! - [`opus_playout`]: libopus as the playout reader's decoder.
+//!
+//! The desktop sender (M3.1):
+//! - [`sender_service`]: the sender's threads around the pieces below.
+//! - [`sender_core`], [`sender_frames`], [`stream_encoder`]: source →
+//!   resampler → 5 ms frames → encoder → packer, and the clock for a
+//!   starved source.
+//! - [`sender_control`], [`control_server`]: the control state machine and
+//!   the TCP control listener phones connect to.
+//! - [`udp_sender`], [`receiver_endpoint`]: the audio socket with keepalive
+//!   liveness, and which receiver address it sends to.
+//! - [`thread_qos`]: thread priority for the pipeline and control threads.
 
 pub mod control_client;
+pub mod control_server;
 pub mod jsonl;
 pub mod opus_playout;
 pub mod pipeline;
+pub mod receiver_endpoint;
+pub mod sender_control;
+pub mod sender_core;
+pub mod sender_frames;
+pub mod sender_service;
 pub mod stats;
+pub mod stream_encoder;
+pub mod thread_qos;
 pub mod udp_receiver;
+pub mod udp_sender;
 
 pub use control_client::{
     receiver_hello, ControlClient, ControlClientConfig, ControlEvent, ControlTarget, ReconnectPolicy, SendError,

@@ -1,6 +1,7 @@
-//! The receiver's persistent identity: the 4-character service-name suffix
-//! and the receiver id sent in `hello`, kept in a small `key=value` file in
-//! the OS config directory, and the default device name (the host name).
+//! Persistent identities, kept in small `key=value` files in the OS config
+//! directory: the receiver's 4-character service-name suffix and the
+//! receiver id sent in `hello`, and the sender's source id. Also the default
+//! device name (the computer name).
 
 use std::collections::hash_map::RandomState;
 use std::fs;
@@ -111,4 +112,29 @@ pub fn device_name() -> String {
         .or_else(|| command_output("hostname", &[]).map(short))
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "Computer".to_owned())
+}
+
+/// The sender's persisted source id (`sender.conf`), the TXT `id` and the
+/// seed of the datagram source tag. Phones key a Mac by it, so it must not
+/// change between runs.
+pub fn load_or_create_source_id() -> io::Result<(String, Option<PathBuf>)> {
+    let path = config_dir().map(|dir| dir.join("sender.conf"));
+    let text = path.as_ref().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+    let stored = text
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .find(|(k, _)| k.trim() == "source_id")
+        .map(|(_, v)| v.trim().to_owned())
+        .filter(|id| !id.is_empty());
+    if let Some(id) = stored {
+        return Ok((id, path));
+    }
+    let id = make_receiver_id();
+    if let Some(path) = &path {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(path, format!("source_id={id}\n"))?;
+    }
+    Ok((id, path))
 }
