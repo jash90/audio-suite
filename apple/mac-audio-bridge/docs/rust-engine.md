@@ -1,6 +1,6 @@
 # Rust playback engine (debug A/B)
 
-The iOS receiver can play through the Rust engine from audio-suite
+The iOS receiver can play through the Rust engine of this repository
 (`crates/suite-ffi`, wrapped as the SwiftPM package `apple/SuiteCore`) instead of
 the Swift one. This is for A/B listening tests only: it exists in **Debug builds
 of the `ReceiverRust` target**, is off by default, and release builds always
@@ -33,7 +33,7 @@ play through Swift.
 ## Why a separate target, opt-in at generation time
 
 SwiftPM resolves packages for the whole project. If `project.yml` always referenced
-SuiteCore, a checkout without audio-suite (or without the built XCFramework) could
+SuiteCore, a checkout without the built XCFramework (it is gitignored) could
 not resolve packages, and every scheme would break, including Sender and Driver.
 A second scheme or build configuration in the same project would not avoid that.
 
@@ -43,7 +43,7 @@ include line in `project.yml`.
 `project.yml` includes `config/xcodegen-suitecore.yml` only when `MAB_SUITECORE=YES`
 is set at generation time. That file adds:
 
-- the local package `SuiteCore`, path from `SUITECORE_PACKAGE_PATH`;
+- the local package `SuiteCore` at `../SuiteCore` (`apple/SuiteCore`);
 - the target `ReceiverRust`:
   - same sources, bundle id and name as `Receiver`, so the Mac sees the same phone;
   - built with the Swift compilation condition `SUITECORE`;
@@ -52,11 +52,11 @@ is set at generation time. That file adds:
 
 The Rust code compiles only under `SUITECORE && DEBUG`, so a Release build of
 `ReceiverRust` contains no Rust engine. The default `Receiver` scheme is unchanged.
-Nothing from audio-suite is committed here.
+No SuiteCore build output is committed.
 
 ## Building the Rust variant
 
-1. In an audio-suite checkout (needs Xcode, Rust and the targets
+1. From the repository root (needs Xcode, Rust and the targets
    `aarch64-apple-ios` / `aarch64-apple-ios-sim`), build SuiteCore's app variant:
 
    ```bash
@@ -65,12 +65,11 @@ Nothing from audio-suite is committed here.
 
    It installs `apple/SuiteCore/Artifacts/app/SuiteFFI.xcframework` and
    `Sources/SuiteCore/Generated/app/suite_ffi.swift`. Both are gitignored and must
-   come from the same build. Rebuild after pulling audio-suite changes.
-2. Here, generate the project with the Rust target. The default audio-suite location
-   is `../audio-suite`; pass a path or set `AUDIO_SUITE_DIR` otherwise:
+   come from the same build. Rebuild after pulling Rust changes.
+2. In `apple/mac-audio-bridge`, generate the project with the Rust target:
 
    ```bash
-   scripts/generate-rust-receiver.sh [path/to/audio-suite]
+   scripts/generate-rust-receiver.sh
    xcodebuild -project MacAudioBridge.xcodeproj -scheme Receiver-Rust \
      -destination 'generic/platform=iOS' build
    ```

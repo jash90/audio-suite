@@ -9,7 +9,7 @@ import Foundation
 import os
 import SuiteCore
 
-/// Plays through SuiteCore (audio-suite `crates/suite-ffi`): its `Receiver`
+/// Plays through SuiteCore (`crates/suite-ffi`): its `Receiver`
 /// owns the UDP socket, the jitter buffer, the Opus decoder and the playout
 /// reader, and `AudioOutput`'s render block pulls it with
 /// `suite_ffi_render`. Swift keeps the session, the `AVAudioEngine`, the

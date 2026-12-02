@@ -1,10 +1,10 @@
 name: MacAudioBridge
-# Opt-in, for developers with an audio-suite checkout: adds the
-# `ReceiverRust` target and its scheme, which link the Rust engine
-# (SuiteCore). Off unless MAB_SUITECORE=YES at generation time; use
+# Opt-in, for developers who built SuiteCore (apple/SuiteCore): adds the
+# `ReceiverRust` target and its scheme, which link the Rust engine. Off
+# unless MAB_SUITECORE=YES at generation time; use
 # scripts/generate-rust-receiver.sh (see docs/rust-engine.md). Without it the
-# project references no SuiteCore at all, so every scheme builds without
-# audio-suite.
+# project references no SuiteCore at all, so every scheme builds without the
+# Rust XCFramework.
 include:
   - path: config/xcodegen-suitecore.yml
     relativePaths: false

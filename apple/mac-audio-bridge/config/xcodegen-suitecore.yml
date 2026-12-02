@@ -1,10 +1,10 @@
-# Included by project.yml only when MAB_SUITECORE=YES (paths relative to the
-# repository root). Generate with scripts/generate-rust-receiver.sh, which
-# also sets SUITECORE_PACKAGE_PATH to audio-suite's apple/SuiteCore and checks
-# that its XCFramework is built. See docs/rust-engine.md.
+# Included by project.yml only when MAB_SUITECORE=YES (paths relative to
+# apple/mac-audio-bridge). Generate with scripts/generate-rust-receiver.sh,
+# which checks that SuiteCore's XCFramework is built. See docs/rust-engine.md.
 packages:
   SuiteCore:
-    path: ${SUITECORE_PACKAGE_PATH}
+    # apple/SuiteCore in this repository.
+    path: ../SuiteCore
 targets:
   # The receiver plus the Rust engine. Same sources, bundle id and name as
   # `Receiver` (so the Mac sees the same phone); the compilation condition
