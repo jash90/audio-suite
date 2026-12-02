@@ -141,4 +141,26 @@ struct PlaybackWatchdogTests {
         #expect(watchdog.evaluate(now: 0.25, received: 10, played: 0, renderCalls: 0) == .healthy)
         #expect(watchdog.evaluate(now: 0.5, received: 35, played: 0, renderCalls: 0) == .suspect)
     }
+
+    @Test("reset forgets a stall in progress and the backoff (resume after yielding)")
+    func resetClearsStallAndBackoff() {
+        var watchdog = PlaybackWatchdog()
+        var counters = (received: 0, played: 0, renders: 0)
+        // Stalled long enough to restart, restarted (backoff armed), then the
+        // stall clock runs again — as when an interruption stops the engine.
+        let verdicts = drive(&watchdog, from: 0, ticks: 6, counters: &counters, playing: false)
+        #expect(verdicts.contains(.restart(.renderStopped)))
+        watchdog.recordRestart(now: 1.25)
+        _ = drive(&watchdog, from: 1.5, ticks: 2, counters: &counters, playing: false)
+
+        // Yielded for a minute (not fed), then resumed.
+        watchdog.reset()
+        #expect(watchdog.consecutiveRestarts == 0)
+        let after = drive(&watchdog, from: 60, ticks: 4, counters: &counters, playing: false)
+        // A new baseline, then a fresh stall clock: no instant restart.
+        #expect(after == [.healthy, .suspect, .suspect, .suspect])
+        // A real stall after the resume restarts without leftover backoff.
+        let later = drive(&watchdog, from: 61, ticks: 2, counters: &counters, playing: false)
+        #expect(later.last == .restart(.renderStopped))
+    }
 }

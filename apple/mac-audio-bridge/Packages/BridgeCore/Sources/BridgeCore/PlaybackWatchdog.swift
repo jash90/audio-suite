@@ -114,6 +114,18 @@ public struct PlaybackWatchdog: Sendable {
         return .restart(renderCallsDuringStall > 0 ? .nothingPlayable : .renderStopped)
     }
 
+    /// Forgets the baseline, any stall in progress and the backoff: for a
+    /// caller that stopped feeding `evaluate` on purpose (playback yielded to
+    /// another app) and starts playback again — the time spent yielded is
+    /// not a stall.
+    public mutating func reset() {
+        lastReceived = nil
+        stalledSince = nil
+        renderCallsDuringStall = 0
+        nextRestartAllowedAt = -.infinity
+        consecutiveRestarts = 0
+    }
+
     /// Records that the caller restarted (or tried to restart) the playout
     /// path at `now`: the stall clock starts over and the next restart is
     /// allowed only after the current backoff.

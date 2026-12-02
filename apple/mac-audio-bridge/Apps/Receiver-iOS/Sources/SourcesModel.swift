@@ -200,10 +200,17 @@ final class SourcesModel: ObservableObject {
         (macVersions[id] ?? 0) >= ControlProtocol.internetQualityVersion
     }
 
+    /// Local playback's say in a command before it goes to the Mac: resumes
+    /// the phone's output when the user asks for it after an interruption,
+    /// and returns the command to forward (nil: consumed).
+    var localMediaHandler: ((MediaCommand) -> MediaCommand?)?
+
     /// A playback command (in-app buttons, lock screen, Control Center,
     /// AirPods): to the active Mac's player when it takes commands,
     /// otherwise play / pause unmute / mute it.
     func media(_ command: MediaCommand) {
+        let forwarded = localMediaHandler.map { $0(command) } ?? command
+        guard let command = forwarded else { return }
         switch mediaRouter.route(command, active: arbiter.active) {
         case .mac(let id, let command):
             clients[id]?.send(.media(command))

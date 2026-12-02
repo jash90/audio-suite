@@ -87,6 +87,9 @@ final class ReceiverModel: ObservableObject {
         playback = PlaybackController(jitterBuffer: jitterBuffer)
         sources = SourcesModel(receiver: receiver)
         mic = MicrophoneModel(playback: playback, sources: sources, receiver: receiver)
+        sources.localMediaHandler = { [playback] command in
+            playback.handleMediaCommand(command)
+        }
     }
 
     deinit {

@@ -7,7 +7,9 @@ import UIKit
 /// One system audio event, parsed into Sendable values on the posting
 /// thread before it hops to the main actor.
 enum AudioSystemEvent: Sendable {
-    case interruptionBegan(reason: UInt?)
+    /// `appWasSuspended`: the late notice about a suspension, not another
+    /// app taking the audio.
+    case interruptionBegan(reason: UInt?, appWasSuspended: Bool)
     case interruptionEnded(shouldResume: Bool)
     case routeChanged(reason: UInt)
     case mediaServicesLost
@@ -26,11 +28,18 @@ enum AudioSystemEvent: Sendable {
 /// keeps filling the jitter buffer regardless, so a stopped engine shows up
 /// as packets received and nothing played. This controller:
 /// - activates the session at launch and whenever the app becomes active;
-/// - restarts the engine after interruptions (on `.shouldResume`, or when
-///   packets are arriving), after route and configuration changes, and
+/// - restarts the engine after route and configuration changes, and
 ///   rebuilds it after a media-services reset;
 /// - runs a watchdog (`PlaybackWatchdog`, 4 Hz) that restarts the engine when
 ///   packets arrived but nothing was played for 1 s, whatever the cause.
+///
+/// Interruptions: the session is non-mixable, so starting the engine
+/// (`setActive(true)`) pauses whichever app holds the audio. Once an
+/// interruption begins (a video, another player, a call, Siri) the
+/// controller yields (`AudioFocusPolicy`): none of the automatic paths above
+/// starts the engine, and the network session keeps running. Playback comes
+/// back on `.shouldResume`, on the user's play / toggle (`handleMediaCommand`),
+/// or when the app becomes active while no other app is playing.
 ///
 /// Capture ("Talk through iPhone"): `setCaptureEnabled` fades the output
 /// out, rebuilds the engine with or without the input (the category switch
@@ -66,11 +75,11 @@ final class PlaybackController {
     private let observerTokens = ObserverTokens()
     private let clockStart = ContinuousClock.now
     private var watchdog = PlaybackWatchdog()
+    private var focus = AudioFocusPolicy()
     private var superviseLoop: Task<Void, Never>?
     private var pendingRecovery: Task<Void, Never>?
     private var started = false
     private var hasStartedOnce = false
-    private var isInterrupted = false
 
     private var engineRestarts = 0
     private var routeChanges = 0
@@ -78,8 +87,6 @@ final class PlaybackController {
     private var renderCallsPerSecond = 0
     private var rateWindowStart: TimeInterval = 0
     private var rateWindowRenderCalls = 0
-    private var lastReceived = 0
-    private var lastArrivalAt: TimeInterval?
     /// Capture was on but had to be dropped (background restart failed).
     private(set) var captureSuspended = false
     /// Called when capture is dropped for that reason.
@@ -97,9 +104,6 @@ final class PlaybackController {
     /// Delay before a recovery restart, coalescing bursts of notifications
     /// (a route change is usually followed by a configuration change): 50 ms.
     private static let recoveryDelay: Duration = .milliseconds(50)
-    /// "Packets are arriving" for the interruption-ended decision: an arrival
-    /// within the last 2 s.
-    private static let recentArrivalWindow: TimeInterval = 2.0
 
     init(jitterBuffer: JitterBuffer) {
         self.jitterBuffer = jitterBuffer
@@ -112,6 +116,21 @@ final class PlaybackController {
     }
 
     var isEngineRunning: Bool { output.isRunning }
+
+    /// Another app has the audio; the receiver waits for a resume trigger.
+    var isYielded: Bool { !focus.allowsAutomaticStart }
+
+    /// A playback command (app, lock screen, Control Center, AirPods):
+    /// resumes local playback when the command asks for it while yielded,
+    /// and returns what is left to send to the Mac (nil: consumed).
+    func handleMediaCommand(_ command: MediaCommand) -> MediaCommand? {
+        let decision = focus.media(command)
+        if decision.resumeLocally {
+            logger.notice("resuming after interruption: user command \(command.rawValue, privacy: .public)")
+            resume(reason: "user \(command.rawValue)")
+        }
+        return decision.forward
+    }
 
     var partiallyPlayedFrames: Double { output.partiallyPlayedFrames }
 
@@ -153,12 +172,27 @@ final class PlaybackController {
             return enabled
         }
         captureSuspended = false
+        if isYielded, enabled, UIApplication.shared.applicationState == .active,
+            !AVAudioSession.sharedInstance().isOtherAudioPlaying
+        {
+            // Armed by the user in the foreground with nothing else playing.
+            focus.userRequestedPlayback()
+            watchdog.reset()
+        }
+        if enabled, isYielded {
+            // Another app plays: refuse without arming, so a later resume
+            // does not start the mic the UI reported as failed.
+            logger.notice("capture refused (\(reason, privacy: .public)): yielded to another app's audio")
+            return false
+        }
         if output.isRunning {
             output.beginFadeOut()
             try? await Task.sleep(for: Self.fadeOutDelay)
         }
         output.setCaptureEnabled(enabled)
         output.rebuildEngine()
+        // While yielded (disarming only) this just records the setting:
+        // starting would take the audio from the app that has it.
         startEngine(reason: reason)
         return output.captureEnabled && output.isRunning
     }
@@ -185,21 +219,20 @@ final class PlaybackController {
 
     private func handle(_ event: AudioSystemEvent) {
         switch event {
-        case .interruptionBegan(let reason):
+        case .interruptionBegan(let reason, let appWasSuspended):
             interruptions += 1
-            isInterrupted = true
+            focus.interruptionBegan(appWasSuspended: appWasSuspended)
             logger.notice(
-                "interruption began (reason \(reason.map(String.init) ?? "-", privacy: .public)); engine running: \(self.output.isRunning)"
+                "interruption began (reason \(reason.map(String.init) ?? "-", privacy: .public)); engine running: \(self.output.isRunning), yielded: \(self.isYielded)"
             )
         case .interruptionEnded(let shouldResume):
-            isInterrupted = false
-            let arriving = packetsArrivingRecently
-            logger.notice(
-                "interruption ended (shouldResume \(shouldResume), packets arriving \(arriving))")
-            // Without either, the watchdog restarts the engine as soon as
-            // packets arrive again.
-            if shouldResume || arriving {
-                scheduleRecovery(reason: "interruption ended")
+            // Without `.shouldResume` the other app keeps the audio: wait for
+            // the user (play / toggle, opening the app). Packets still
+            // arriving from the Mac are no reason to take it back.
+            let restart = focus.interruptionEnded(shouldResume: shouldResume)
+            logger.notice("interruption ended (shouldResume \(shouldResume)); yielded: \(self.isYielded)")
+            if restart {
+                resume(reason: "interruption ended")
             }
         case .routeChanged(let reason):
             routeChanges += 1
@@ -227,6 +260,17 @@ final class PlaybackController {
             logger.notice("engine configuration change → \(Self.describeCurrentRoute(), privacy: .public)")
             scheduleRecovery(reason: "engine configuration change")
         case .appBecameActive:
+            let wasYielded = isYielded
+            let otherAudioPlaying = AVAudioSession.sharedInstance().isOtherAudioPlaying
+            guard focus.appBecameActive(otherAudioPlaying: otherAudioPlaying) else {
+                logger.notice("app became active: another app is playing, staying yielded")
+                return
+            }
+            if wasYielded {
+                logger.notice("app became active, nothing else playing: resuming after interruption")
+                resume(reason: "app became active")
+                return
+            }
             if output.isRunning {
                 do {
                     try output.activateSession()
@@ -237,6 +281,13 @@ final class PlaybackController {
                 scheduleRecovery(reason: "app became active")
             }
         }
+    }
+
+    /// Takes the audio back after an interruption (the policy already moved
+    /// to owned): a fresh stall clock, then the usual coalesced restart.
+    private func resume(reason: String) {
+        watchdog.reset()
+        scheduleRecovery(reason: reason)
     }
 
     /// Restarts the engine shortly if it is not running by then, coalescing
@@ -262,6 +313,10 @@ final class PlaybackController {
     /// on (recording cannot start in the background) retries without it, so
     /// playback never dies for the mic.
     private func startEngine(reason: String) {
+        guard focus.allowsAutomaticStart else {
+            logger.notice("engine start skipped (\(reason, privacy: .public)): yielded to another app's audio")
+            return
+        }
         if output.captureEnabled {
             do {
                 try output.start()
@@ -277,7 +332,6 @@ final class PlaybackController {
             }
             if hasStartedOnce { engineRestarts += 1 }
             hasStartedOnce = true
-            isInterrupted = false
             logger.notice(
                 "engine started with capture (\(reason, privacy: .public)); voice processing \(self.output.voiceProcessingActive), route \(Self.describeCurrentRoute(), privacy: .public)")
             return
@@ -288,7 +342,6 @@ final class PlaybackController {
                 engineRestarts += 1
             }
             hasStartedOnce = true
-            isInterrupted = false
             logger.notice(
                 """
                 engine started (\(reason, privacy: .public)): session \(report.sessionSampleRate) Hz, \
@@ -332,15 +385,14 @@ final class PlaybackController {
             rateWindowStart = now
             rateWindowRenderCalls = renderCalls
         }
-        if stats.received != lastReceived {
-            lastReceived = stats.received
-            lastArrivalAt = now
-        }
         // A route change whose rebuild was coalesced away: flip echo
         // cancellation now.
         if output.needsVoiceProcessingChange, output.isRunning, pendingRecovery == nil {
             rebuildForRoute()
         }
+        // Yielded: silence is expected, not a stall. The watchdog is not fed
+        // (a stall clock kept running would restart at once on resume).
+        guard focus.allowsAutomaticStart else { return }
 
         let verdict = watchdog.evaluate(
             now: now, received: stats.received, played: stats.played, renderCalls: renderCalls)
@@ -348,15 +400,10 @@ final class PlaybackController {
         let causeText = cause == .renderStopped
             ? "render callback stopped" : "rendering but nothing playable"
         logger.warning(
-            "watchdog: packets arriving, nothing played for 1 s (\(causeText, privacy: .public)); engine running: \(self.output.isRunning), interrupted: \(self.isInterrupted)"
+            "watchdog: packets arriving, nothing played for 1 s (\(causeText, privacy: .public)); engine running: \(self.output.isRunning)"
         )
         watchdog.recordRestart(now: now)
         startEngine(reason: "watchdog: \(causeText)")
-    }
-
-    private var packetsArrivingRecently: Bool {
-        guard let lastArrivalAt else { return false }
-        return elapsedSeconds() - lastArrivalAt <= Self.recentArrivalWindow
     }
 
     private func elapsedSeconds() -> TimeInterval {
@@ -418,7 +465,10 @@ final class PlaybackController {
             else { return nil }
             switch type {
             case .began:
-                return .interruptionBegan(reason: info?[AVAudioSessionInterruptionReasonKey] as? UInt)
+                let reason = info?[AVAudioSessionInterruptionReasonKey] as? UInt
+                // `AVAudioSession.InterruptionReason.appWasSuspended` (raw 1,
+                // deprecated): spelled as the raw value to stay warning-free.
+                return .interruptionBegan(reason: reason, appWasSuspended: reason == 1)
             case .ended:
                 let rawOptions = info?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                 let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
