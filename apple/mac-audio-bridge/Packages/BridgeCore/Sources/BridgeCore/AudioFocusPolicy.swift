@@ -85,9 +85,11 @@ public struct AudioFocusPolicy: Sendable, Equatable {
     /// The app became active; returns whether playback may be (re)started.
     /// While yielded it resumes only when no other app is playing — the user
     /// opened the receiver, and nothing would be paused by it.
-    public mutating func appBecameActive(otherAudioPlaying: Bool) -> Bool {
+    /// `callInProgress`: a phone / FaceTime / CallKit call is up (it owns the
+    /// audio even when `isOtherAudioPlaying` does not say so) — stay yielded.
+    public mutating func appBecameActive(otherAudioPlaying: Bool, callInProgress: Bool = false) -> Bool {
         guard state == .yielded else { return true }
-        guard !otherAudioPlaying else { return false }
+        guard !otherAudioPlaying, !callInProgress else { return false }
         state = .owned
         return true
     }
@@ -97,8 +99,11 @@ public struct AudioFocusPolicy: Sendable, Equatable {
     /// session, so it may never arrive while yielded; when it does and the
     /// app is active with nothing else playing, take the audio back now.
     /// Returns whether to restart playback.
-    public mutating func otherAudioHintEnded(appActive: Bool, otherAudioPlaying: Bool) -> Bool {
-        guard state == .yielded, appActive, !otherAudioPlaying else { return false }
+    /// Never during a call (`callInProgress`).
+    public mutating func otherAudioHintEnded(
+        appActive: Bool, otherAudioPlaying: Bool, callInProgress: Bool = false
+    ) -> Bool {
+        guard state == .yielded, appActive, !otherAudioPlaying, !callInProgress else { return false }
         state = .owned
         return true
     }
@@ -108,9 +113,13 @@ public struct AudioFocusPolicy: Sendable, Equatable {
     /// once no other app has played for `foregroundQuietPeriod` — a PiP
     /// video or another player that stopped after the app became active.
     /// Returns whether to restart playback. In the background nothing
-    /// changes here: the lock screen's Play resumes.
-    public mutating func foregroundCheck(now: TimeInterval, appActive: Bool, otherAudioPlaying: Bool) -> Bool {
-        guard state == .yielded, appActive, !otherAudioPlaying else {
+    /// changes here: the lock screen's Play resumes. A call in progress
+    /// (`callInProgress`) counts as other audio: the quiet period restarts
+    /// only once it has ended, so a ringing or held call is never overridden.
+    public mutating func foregroundCheck(
+        now: TimeInterval, appActive: Bool, otherAudioPlaying: Bool, callInProgress: Bool = false
+    ) -> Bool {
+        guard state == .yielded, appActive, !otherAudioPlaying, !callInProgress else {
             otherAudioQuietSince = nil
             return false
         }

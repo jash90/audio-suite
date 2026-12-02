@@ -1,5 +1,6 @@
 import AVFoundation
 import BridgeCore
+import CallKit
 import Foundation
 import os
 import UIKit
@@ -90,6 +91,11 @@ final class PlaybackController {
     var onYieldedChanged: ((Bool) -> Void)?
     /// When the foreground re-check of other apps' audio last ran.
     private var lastOtherAudioCheck: TimeInterval = -.infinity
+    /// Calls in progress (phone, FaceTime, CallKit VoIP): they own the audio
+    /// whatever `isOtherAudioPlaying` says, so no automatic resume runs
+    /// while one is up. One instance for the controller's lifetime.
+    private let callObserver = CXCallObserver()
+    private var callInProgress: Bool { callObserver.calls.contains { !$0.hasEnded } }
     private var superviseLoop: Task<Void, Never>?
     private var pendingRecovery: Task<Void, Never>?
     private var started = false
@@ -268,7 +274,9 @@ final class PlaybackController {
             // covers the rest.
             let appActive = UIApplication.shared.applicationState == .active
             let otherAudioPlaying = AVAudioSession.sharedInstance().isOtherAudioPlaying
-            if focus.otherAudioHintEnded(appActive: appActive, otherAudioPlaying: otherAudioPlaying) {
+            if focus.otherAudioHintEnded(
+                appActive: appActive, otherAudioPlaying: otherAudioPlaying, callInProgress: callInProgress)
+            {
                 logger.notice("other app's audio stopped (secondary-audio hint): resuming after interruption")
                 resume(reason: "other audio stopped")
             }
@@ -300,8 +308,8 @@ final class PlaybackController {
         case .appBecameActive:
             let wasYielded = isYielded
             let otherAudioPlaying = AVAudioSession.sharedInstance().isOtherAudioPlaying
-            guard focus.appBecameActive(otherAudioPlaying: otherAudioPlaying) else {
-                logger.notice("app became active: another app is playing, staying yielded")
+            guard focus.appBecameActive(otherAudioPlaying: otherAudioPlaying, callInProgress: callInProgress) else {
+                logger.notice("app became active: another app is playing or a call is up, staying yielded")
                 return
             }
             if wasYielded {
@@ -456,7 +464,10 @@ final class PlaybackController {
         let appActive = UIApplication.shared.applicationState == .active
         // Queried only in the foreground: the background answer is unused.
         let otherAudioPlaying = appActive && AVAudioSession.sharedInstance().isOtherAudioPlaying
-        if focus.foregroundCheck(now: now, appActive: appActive, otherAudioPlaying: otherAudioPlaying) {
+        let callUp = appActive && callInProgress
+        if focus.foregroundCheck(
+            now: now, appActive: appActive, otherAudioPlaying: otherAudioPlaying, callInProgress: callUp)
+        {
             logger.notice("no other app playing for a while in the foreground: resuming after interruption")
             resume(reason: "other audio stopped")
         }

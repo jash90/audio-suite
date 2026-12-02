@@ -191,6 +191,44 @@ struct AudioFocusPolicyTests {
         #expect(!policy.allowsAutomaticStart)
     }
 
+    @Test("A call in progress is never overridden by the foreground re-check")
+    func foregroundCheckWaitsOutCall() {
+        var policy = yielded()
+        let c1 = policy.foregroundCheck(now: 0, appActive: true, otherAudioPlaying: false)
+        #expect(!c1)
+        // A call rings 1 s into the quiet period and lasts well past it,
+        // while `isOtherAudioPlaying` reports nothing.
+        for now in stride(from: 1.0, through: 30.0, by: 1.0) {
+            let during = policy.foregroundCheck(
+                now: now, appActive: true, otherAudioPlaying: false, callInProgress: true)
+            #expect(!during)
+        }
+        #expect(!policy.allowsAutomaticStart)
+        // The call ended: a full fresh quiet period, not the pre-call clock.
+        let c2 = policy.foregroundCheck(now: 31, appActive: true, otherAudioPlaying: false)
+        #expect(!c2)
+        let c3 = policy.foregroundCheck(now: 32, appActive: true, otherAudioPlaying: false)
+        #expect(!c3)
+        let c4 = policy.foregroundCheck(now: 33, appActive: true, otherAudioPlaying: false)
+        #expect(c4)
+        #expect(policy.allowsAutomaticStart)
+    }
+
+    @Test("Neither the secondary-audio hint nor activation resumes during a call")
+    func hintAndActivationWaitOutCall() {
+        var policy = yielded()
+        let h = policy.otherAudioHintEnded(appActive: true, otherAudioPlaying: false, callInProgress: true)
+        #expect(!h)
+        let a = policy.appBecameActive(otherAudioPlaying: false, callInProgress: true)
+        #expect(!a)
+        #expect(!policy.allowsAutomaticStart)
+        // The user's explicit Resume still wins.
+        let first = policy.userRequestedPlayback()
+        let second = policy.userRequestedPlayback()
+        #expect(first)
+        #expect(!second)
+    }
+
     @Test("Lock screen shows paused while yielded, mirrors the Mac while owned")
     func nowPlayingState() {
         #expect(AudioFocusPolicy.isPlayingForNowPlaying(macIsPlaying: true, yielded: false))
