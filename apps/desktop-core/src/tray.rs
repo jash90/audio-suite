@@ -28,6 +28,15 @@ impl TrayState {
         }
     }
 
+    pub fn from_activity((sending, receiving): (bool, bool)) -> Self {
+        match (sending, receiving) {
+            (false, false) => Self::Idle,
+            (true, false) => Self::Sending,
+            (false, true) => Self::Receiving,
+            (true, true) => Self::Both,
+        }
+    }
+
     pub fn from_state(state: &UiState) -> Self {
         Self::from_views(&state.sender, &state.receiver)
     }

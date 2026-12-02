@@ -46,7 +46,7 @@ if cargo tauri --version >/dev/null 2>&1; then
     TAURI=(cargo tauri)
 else
     log "Installing the Tauri CLI under $CARGO_TARGET_DIR/tauri-cli ..."
-    cargo install tauri-cli --locked --root "$CARGO_TARGET_DIR/tauri-cli"
+    cargo install tauri-cli --locked --version '^2' --root "$CARGO_TARGET_DIR/tauri-cli"
     TAURI=("$CARGO_TARGET_DIR/tauri-cli/bin/cargo-tauri" tauri)
 fi
 
@@ -134,7 +134,12 @@ fail=0
 codesign --verify --deep --strict -vv "$APP" 2>&1 | tail -2
 if [ "$NOTARIZED" = yes ]; then
     spctl -a -vv "$APP" 2>&1 | head -3
-    xcrun stapler validate -q "$APP" && echo "    app ticket stapled"
+    if xcrun stapler validate -q "$APP"; then
+        echo "    app ticket stapled"
+    else
+        echo "    app has no stapled ticket" >&2
+        fail=1
+    fi
 else
     spctl -a -vv "$APP" 2>&1 | head -3 || true
 fi

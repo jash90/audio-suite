@@ -16,6 +16,7 @@ struct FakeEngine {
     receiver: Option<ReceiverSnapshot>,
     fail_start: Option<String>,
     device_scans: std::cell::Cell<usize>,
+    mac_scans: usize,
     missing_device: bool,
 }
 
@@ -31,6 +32,7 @@ impl Engine for FakeEngine {
         ]
     }
     fn macs(&mut self) -> Vec<MacEntry> {
+        self.mac_scans += 1;
         vec![MacEntry { name: "Studio".into(), this_computer: false }]
     }
     fn start_sender(&mut self, request: SenderRequest) -> Result<(), String> {
@@ -395,4 +397,36 @@ fn polling_does_not_enumerate_devices_again() {
     assert_eq!(core.engine().device_scans.get(), 1);
     core.refresh_devices().unwrap();
     assert_eq!(core.engine().device_scans.get(), 2);
+}
+
+#[test]
+fn activity_is_a_cheap_read_of_the_running_flags() {
+    let (mut core, _, _) = core();
+    assert_eq!(core.activity(), (false, false));
+    core.start_receiving(None).unwrap();
+    assert_eq!(core.activity(), (false, true));
+    let mut snapshot = SenderSnapshot::default();
+    snapshot.status.datagrams = 1_000;
+    snapshot.status.streaming_to = Some("Phone ABCD".into());
+    snapshot.at = 10.0;
+    core.engine.sender = Some(snapshot.clone());
+    let device_scans = core.engine().device_scans.get();
+    let mac_scans = core.engine().mac_scans;
+    for _ in 0..5 {
+        assert_eq!(core.activity(), (true, true));
+    }
+    assert_eq!(core.engine().mac_scans, mac_scans, "no Bonjour discovery");
+    assert_eq!(core.engine().device_scans.get(), device_scans, "no device scan");
+    assert_eq!(core.activity(), (true, true));
+    // The rate bookkeeping is untouched: the first `state()` after polling
+    // still computes the rate from the start.
+    assert_eq!(core.state().sender.packets_per_second, 100.0);
+}
+
+#[test]
+fn activity_alone_never_scans_or_discovers() {
+    let (mut core, _, _) = core();
+    core.activity();
+    assert_eq!(core.engine().mac_scans, 0);
+    assert_eq!(core.engine().device_scans.get(), 0);
 }

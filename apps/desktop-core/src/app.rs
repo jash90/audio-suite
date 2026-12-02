@@ -84,6 +84,13 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
 
     // MARK: - State
 
+    /// Whether the sender and the receiver are running, as `(sending,
+    /// receiving)`. Cheap: no discovery, no device scan, no rate bookkeeping
+    /// (the tray polls this while the window may never open).
+    pub fn activity(&mut self) -> (bool, bool) {
+        (self.engine.sender_snapshot().is_some(), self.engine.receiver_snapshot().is_some())
+    }
+
     pub fn state(&mut self) -> UiState {
         let sender = self.sender_view();
         let receiver = self.receiver_view();

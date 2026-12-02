@@ -199,7 +199,7 @@ fn watch_tray(app: AppHandle) {
         loop {
             std::thread::sleep(Duration::from_millis(750));
             let Some(state) = app.try_state::<AppState>() else { continue };
-            let now = TrayState::from_state(&lock(&state.core).state());
+            let now = TrayState::from_activity(lock(&state.core).activity());
             if now != shown {
                 apply_tray_state(&app, now);
                 shown = now;
