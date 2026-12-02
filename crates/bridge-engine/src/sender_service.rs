@@ -16,9 +16,12 @@
 //!   user-interactive (Swift: the main actor and the user-interactive
 //!   `UDPSender` queue).
 //!
-//! The receiver's address: see [`ReceiverEndpoint`] (the browsed LAN
-//! address first, chosen once per target and kept until the liveness check
-//! says Reconnect, like Swift's `UDPSender`).
+//! The receiver's address: see [`ReceiverPath`] (the local path first,
+//! chosen once per target and kept until the liveness check says
+//! Reconnect, like Swift's `UDPSender`; the phone's tailnet address after
+//! a timeout, back to the local path on fresh evidence). The stream link
+//! (profile, path) follows the address streamed to; the liveness timeout
+//! follows the profile.
 
 use std::collections::HashMap;
 use std::io;
@@ -33,7 +36,8 @@ use std::time::{Duration, Instant};
 use audio_io::Clock;
 use bridge_core::AudioCodec;
 use bridge_proto::control::{ControlMessage, ControlProtocol, ControlProtocolError};
-use bridge_proto::quality::{DataUsageMeter, StreamPath, StreamProfileExt, StreamQuality};
+use bridge_proto::keepalive::KeepaliveFlags;
+use bridge_proto::quality::{DataUsageMeter, InternetQuality, StreamPath, StreamProfileExt, StreamQuality};
 use bridge_proto::selection::{LivenessDecision, LivenessState, ReceiverTarget};
 use bridge_proto::trust::{NetworkAddress, NetworkAddressKind};
 use discovery::BrowseEvent;
@@ -41,11 +45,12 @@ use serde::Serialize;
 
 use crate::control_server::{ControlServer, ServerEvent};
 use crate::jsonl::RollingJsonlWriter;
-use crate::receiver_endpoint::ReceiverEndpoint;
+use crate::receiver_path::{PathInputs, ReceiverPath};
 use crate::sender_control::{SenderCommand, SenderController, SenderIdentity, StreamReport};
 use crate::sender_core::{SenderCore, SenderSettings, SenderSource};
 use crate::sender_frames::SenderFramer;
 use crate::stats::unix_timestamp;
+use crate::tailscale_monitor::{TailscaleMonitor, TailscaleProbe};
 use crate::thread_qos;
 use crate::udp_sender::{TargetCache, UdpSender};
 
@@ -69,6 +74,9 @@ pub struct SenderServiceConfig {
     /// Where to append control events: sessions, commands, endpoint
     /// changes (`None`: no log).
     pub events_path: Option<PathBuf>,
+    /// Reads `tailscale status` (`None`: Internet mode without Tailscale
+    /// status: no own tailnet addresses, no direct/relay distinction).
+    pub tailscale_probe: Option<Arc<dyn TailscaleProbe>>,
 }
 
 impl SenderServiceConfig {
@@ -81,6 +89,7 @@ impl SenderServiceConfig {
             control_port: ControlProtocol::PREFERRED_PORT,
             stats_path: None,
             events_path: None,
+            tailscale_probe: None,
         }
     }
 }
@@ -106,6 +115,13 @@ pub struct SenderStatus {
     pub audio_playing: bool,
     /// Largest gap between drain ticks in the last second, ms.
     pub max_tick_ms: f64,
+    /// Path of the stream (`None`: not streaming).
+    pub path: Option<StreamPath>,
+    pub profile: bridge_core::StreamProfile,
+    pub internet_quality: InternetQuality,
+    /// Paused by a phone's release (`used_by`: the computer that took over).
+    pub released: bool,
+    pub used_by: Option<String>,
 }
 
 /// The 1 Hz stats line (`sender-stats.jsonl`), close to the Swift sender's.
@@ -134,6 +150,10 @@ struct SenderStatsLine {
     samples_captured: usize,
     audio_playing: bool,
     phones: usize,
+    /// Swift: the path's display name while streaming, else "".
+    path: &'static str,
+    /// "lan" / "wan".
+    profile: &'static str,
     bytes_total: u64,
     mb_per_hour: f64,
 }
@@ -192,12 +212,15 @@ fn message_event(message: &ControlMessage) -> Option<(&'static str, Option<serde
     Some((message.type_name(), value))
 }
 
-/// What the owner asks of the control thread.
+/// What the owner (a tray or the CLI) asks of the control thread.
+#[derive(Clone, Debug, PartialEq)]
 enum ServiceRequest {
     /// The name Bonjour registered.
     SetName(String),
     /// A problem to show on the phone (`None`: cleared).
     SetProblem(Option<String>),
+    /// "Resume streaming" after another computer took the phone over.
+    ResumeAfterRelease,
 }
 
 /// What the control thread tells the pipeline thread.
@@ -276,6 +299,7 @@ impl SenderService {
         };
         let stats = writer(&config.stats_path)?;
         let event_log = writer(&config.events_path)?;
+        let tailscale = config.tailscale_probe.clone().map(TailscaleMonitor::start).transpose()?;
 
         let pipeline_thread = {
             let (pipeline, report, udp, clock) =
@@ -299,9 +323,10 @@ impl SenderService {
                 stats,
                 event_log,
                 session_kinds: HashMap::new(),
-                endpoint: ReceiverEndpoint::new(),
+                path: ReceiverPath::new(),
                 usage: DataUsageMeter::default(),
                 last_stream: None,
+                tailscale,
             };
             let spawned = std::thread::Builder::new()
                 .name("sender-control".into())
@@ -332,6 +357,12 @@ impl SenderService {
     /// `None` clears it. Streaming goes on, as in Swift.
     pub fn set_problem(&self, problem: Option<String>) {
         let _ = self.requests.send(ServiceRequest::SetProblem(problem));
+    }
+
+    /// "Resume streaming" after another computer took the phone over:
+    /// streams again and claims the phone (Swift `resumeAfterRelease`).
+    pub fn resume_after_release(&self) {
+        let _ = self.requests.send(ServiceRequest::ResumeAfterRelease);
     }
 
     pub fn status(&self) -> SenderStatus {
@@ -436,11 +467,13 @@ struct ControlRunner {
     event_log: Option<RollingJsonlWriter>,
     /// Address kind of each open session (for the event log).
     session_kinds: HashMap<u64, NetworkAddressKind>,
-    /// The receivers seen and the address the UDP sender is pointed at.
-    endpoint: ReceiverEndpoint,
+    /// The receivers seen, the local / tailnet path and the address the
+    /// UDP sender is pointed at.
+    path: ReceiverPath,
     usage: DataUsageMeter,
     /// The stream target the pipeline last saw.
     last_stream: Option<ReceiverTarget>,
+    tailscale: Option<TailscaleMonitor>,
 }
 
 impl ControlRunner {
@@ -462,15 +495,23 @@ impl ControlRunner {
                 let commands = match request {
                     ServiceRequest::SetName(name) => self.controller.set_name(name, now),
                     ServiceRequest::SetProblem(problem) => self.controller.set_problem(problem, now),
+                    ServiceRequest::ResumeAfterRelease => {
+                        self.log_event("resume", None, None, None);
+                        self.controller.resume_after_release(now)
+                    }
                 };
+                self.execute(commands);
+            }
+            if let Some((state, status)) = self.tailscale.as_ref().and_then(TailscaleMonitor::latest) {
+                let commands = self.controller.set_tailscale(state, status, now);
                 self.execute(commands);
             }
             let mut receivers_changed = false;
             while let Ok(event) = browse.try_recv() {
-                receivers_changed |= self.endpoint.browse_event(event);
+                receivers_changed |= self.path.browse_event(event);
             }
             if receivers_changed {
-                let names = self.endpoint.names();
+                let names = self.path.names();
                 let commands = self.controller.receivers_changed(&names, now);
                 self.execute(commands);
             }
@@ -487,16 +528,21 @@ impl ControlRunner {
                 };
                 self.execute(commands);
             }
-            self.apply_state();
+            self.apply_state(now);
             if now >= next_liveness {
                 next_liveness = now + LIVENESS_INTERVAL;
-                let timeout = bridge_core::StreamProfile::Lan.liveness_timeout();
+                let timeout = self.controller.profile().liveness_timeout();
                 if self.udp.check_liveness(timeout) == LivenessDecision::Reconnect {
-                    // Resolve again (the phone may have a new address).
+                    // The current path failed: the next path, or resolve
+                    // again (the phone may have a new address).
                     let target = self.controller.stream_target().cloned();
-                    let address = self.endpoint.reconnect(target.as_ref(), self.session_peer(target.as_ref()));
+                    let peer = self.session_peer(target.as_ref());
+                    let tailnet = self.tailnet_addresses(target.as_ref());
+                    let inputs = PathInputs { session_peer: peer, tailnet_addresses: &tailnet };
+                    let address = self.path.reconnect(target.as_ref(), &inputs, now);
                     self.log_event("reconnect", None, None, address);
                     self.udp.set_target(address);
+                    self.update_link(now);
                 }
             }
             if now >= next_stats {
@@ -516,6 +562,24 @@ impl ControlRunner {
                 SenderCommand::Close(id) => self.server.close(id),
             }
         }
+    }
+
+    /// The tailnet addresses of the phone receiving on `target`.
+    fn tailnet_addresses(&self, target: Option<&ReceiverTarget>) -> Vec<String> {
+        match target {
+            Some(ReceiverTarget::Service(name)) => self.controller.tailnet_addresses_for(name).to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Decides profile and path from the address streamed to (Swift
+    /// `updateProfile`).
+    fn update_link(&mut self, now: f64) {
+        let target = self.controller.stream_target().cloned();
+        let expensive = self.udp.snapshot().peer_flags.contains(KeepaliveFlags::EXPENSIVE_PATH);
+        let link = self.controller.internet().decide_link(target.is_some(), self.path.current(), target.as_ref(), expensive);
+        let commands = self.controller.set_link(link, now);
+        self.execute(commands);
     }
 
     /// The peer of the control session of the phone receiving on `target`.
@@ -572,13 +636,8 @@ impl ControlRunner {
     }
 
     /// Carries the controller's state to the pipeline and the socket.
-    fn apply_state(&mut self) {
+    fn apply_state(&mut self, now: f64) {
         let target = self.controller.stream_target().cloned();
-        {
-            let mut settings = lock(&self.pipeline.settings);
-            settings.gain = self.controller.gain();
-            settings.encoding = self.controller.encoding();
-        }
         if target != self.last_stream {
             let was_streaming = self.last_stream.is_some();
             self.last_stream = target.clone();
@@ -593,10 +652,20 @@ impl ControlRunner {
             }
         }
         let peer = self.session_peer(target.as_ref());
-        if let Some(address) = self.endpoint.update(target.as_ref(), peer) {
+        let tailnet = self.tailnet_addresses(target.as_ref());
+        let inputs = PathInputs { session_peer: peer, tailnet_addresses: &tailnet };
+        if let Some(address) = self.path.update(target.as_ref(), &inputs, now) {
             self.log_event("target", None, None, address);
             self.udp.set_target(address);
         }
+        self.update_link(now);
+        if let Some(monitor) = &self.tailscale {
+            monitor.set_active(target.is_some());
+        }
+        let mut settings = lock(&self.pipeline.settings);
+        settings.gain = self.controller.gain();
+        settings.encoding = self.controller.encoding();
+        settings.profile = self.controller.profile();
     }
 
     fn second_pass(&mut self, now: f64, previous: (u64, u64), status: &Mutex<SenderStatus>) -> (u64, u64) {
@@ -607,8 +676,12 @@ impl ControlRunner {
         let pipeline = *lock(&self.report);
         let (datagrams, bytes) = self.udp.take_sent_counts();
         let streaming = self.controller.stream_target().is_some();
+        let link_state = self.controller.internet().link();
         if streaming {
-            self.usage.record(datagrams as usize, bytes as usize, StreamPath::Local);
+            self.usage.record(datagrams as usize, bytes as usize, link_state.path);
+        }
+        if self.udp.snapshot().link == Some(LivenessState::Alive) {
+            self.path.alive(now);
         }
         self.controller.set_report(StreamReport {
             audio_playing: pipeline.audible,
@@ -642,6 +715,8 @@ impl ControlRunner {
             samples_captured: pipeline.captured,
             audio_playing: pipeline.audible,
             phones: self.controller.phones().len(),
+            path: if streaming { link_state.path.display_name() } else { "" },
+            profile: link_state.profile.stats_name(),
             bytes_total: self.usage.total_bytes() as u64,
             mb_per_hour: (self.usage.megabytes_per_hour() * 10.0).round() / 10.0,
         };
@@ -667,6 +742,11 @@ impl ControlRunner {
             datagrams: pipeline.datagrams,
             audio_playing: pipeline.audible,
             max_tick_ms: report * 1000.0,
+            path: streaming.then_some(link_state.path),
+            profile: link_state.profile,
+            internet_quality: self.controller.internet_quality(),
+            released: self.controller.is_released(),
+            used_by: self.controller.used_by().map(str::to_owned),
         };
         (pipeline.frames, pipeline.zero_frames)
     }

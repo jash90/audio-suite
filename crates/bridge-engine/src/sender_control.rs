@@ -18,12 +18,15 @@
 //!   always pause (Swift `releasedHold`) until the next `connect`.
 //! - Volume and mute are a software gain (the Mac applies the virtual
 //!   device's volume scalar the same way, `VolumeGate`).
-//! - Never sends `claim` (no Mac-side output selection to report), never
+//! - Sends `claim` only after [`SenderController::resume_after_release`]
+//!   (no Mac-side output selection to report, see `sender_takeover`); never
 //!   sends `micStart` (no phone microphone path yet), never sends
 //!   `nowPlaying` and ignores `media`: TODO(M3 3.7) media keys and Now
 //!   Playing (macOS MediaRemote, Windows GSMTC, Linux MPRIS).
-//! - LAN profile only: TODO(M3 3.6) Internet mode. `setInternetQuality` is
-//!   stored and reported, as the Mac does while on the LAN profile.
+//! - Internet mode (see `sender_internet`): the runner decides the stream
+//!   link (profile and path) from the address it streams to and hands it in
+//!   with [`SenderController::set_link`]; the encoding and the status follow
+//!   it, `setInternetQuality` picks the WAN rung.
 //! - `audioPlaying` is reported only while streaming: between runs the
 //!   capture is drained, not measured (the Mac asks Core Audio whether its
 //!   virtual device is running).
@@ -34,9 +37,14 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
 use bridge_proto::control::{ControlMessage, PhoneHello, SourceStatus};
-use bridge_proto::quality::{InternetQuality, StreamEncoding, StreamPath, StreamQuality};
+use bridge_proto::quality::{InternetQuality, StreamEncoding, StreamQuality};
+use bridge_proto::quality::StreamProfileExt;
 use bridge_proto::selection::{ReceiverSelection, ReceiverSelectionStatus, ReceiverTarget};
+use bridge_proto::tailscale::TailscaleStatus;
 use bridge_core::StreamProfile;
+
+use crate::sender_internet::{InternetMode, StreamLink, TailscaleState};
+use crate::sender_takeover::{streams_to, PendingClaim};
 
 /// A control session (one TCP connection from a phone).
 pub type SessionId = u64;
@@ -93,6 +101,10 @@ pub struct SenderController {
     /// `failureMessage` it does not stop streaming.
     problem: Option<String>,
     report: StreamReport,
+    /// Tailnet book, Tailscale status and the stream link (3.6).
+    internet: InternetMode,
+    /// A `claim` waiting for the stream to start (3.5).
+    claim: PendingClaim,
 }
 
 impl SenderController {
@@ -118,6 +130,8 @@ impl SenderController {
             active_target: None,
             problem: None,
             report: StreamReport::default(),
+            internet: InternetMode::new(),
+            claim: PendingClaim::default(),
         }
     }
 
@@ -165,9 +179,84 @@ impl SenderController {
         self.muted
     }
 
-    /// What the audio path encodes (LAN profile only, see the module note).
+    /// What the audio path encodes: the LAN pick, or on the WAN profile the
+    /// Internet quality's rung (Swift `applyEffectiveQuality`).
     pub fn encoding(&self) -> StreamEncoding {
-        StreamEncoding::lan(self.quality)
+        self.profile().encoding(self.quality, self.internet_quality)
+    }
+
+    /// The profile the audio path marks and paces for.
+    pub fn profile(&self) -> StreamProfile {
+        self.internet.link().profile
+    }
+
+    pub fn internet_quality(&self) -> InternetQuality {
+        self.internet_quality
+    }
+
+    pub fn internet(&self) -> &InternetMode {
+        &self.internet
+    }
+
+    /// The tailnet addresses of the phone receiving on `service`.
+    pub fn tailnet_addresses_for(&self, service: &str) -> &[String] {
+        self.internet.tailnet_addresses(service)
+    }
+
+    /// The runner decided the stream's profile and path (Swift
+    /// `updateProfile`).
+    pub fn set_link(&mut self, link: StreamLink, now: f64) -> Vec<SenderCommand> {
+        if !self.internet.set_link(link) {
+            return Vec::new();
+        }
+        self.remote_state_changed(false, now)
+    }
+
+    /// A Tailscale poll (Swift `tailscaleUpdated`, own addresses as in
+    /// `refreshInternetHousekeeping`).
+    pub fn set_tailscale(
+        &mut self,
+        state: TailscaleState,
+        status: Option<TailscaleStatus>,
+        now: f64,
+    ) -> Vec<SenderCommand> {
+        let own_changed = self.internet.set_tailscale(state, status);
+        self.remote_state_changed(own_changed, now)
+    }
+
+    /// Swift `resumeAfterRelease` ("Resume streaming" after another
+    /// computer took the phone over): streams again and claims the phone.
+    pub fn resume_after_release(&mut self, now: f64) -> Vec<SenderCommand> {
+        self.released_hold = false;
+        self.used_by = None;
+        self.claim.arm(now);
+        self.evaluate(now)
+    }
+
+    /// Swift `chooseHost`: stream to an address (a phone's tailnet IP) even
+    /// while receivers are visible; `None` goes back to the receiver list.
+    pub fn choose_host(&mut self, host: Option<&str>, now: f64) -> Vec<SenderCommand> {
+        let host = host.map(str::trim).filter(|h| !h.is_empty());
+        self.selection.select_host(host, now);
+        self.evaluate(now)
+    }
+
+    /// Swift `forgetRemoteReceiver`.
+    pub fn forget_remote_receiver(&mut self, service: &str, now: f64) -> Vec<SenderCommand> {
+        if self.internet.forget(service) {
+            self.selection.update_remote_reachable(self.internet.remote_receivers(), now);
+        }
+        self.evaluate(now)
+    }
+
+    /// Whether `released_hold` keeps the stream paused (a release by a
+    /// phone, until its next `connect` or [`Self::resume_after_release`]).
+    pub fn is_released(&self) -> bool {
+        self.released_hold
+    }
+
+    pub fn used_by(&self) -> Option<&str> {
+        self.used_by.as_deref()
     }
 
     /// The peer address of a session whose phone receives on `service`
@@ -253,6 +342,9 @@ impl SenderController {
                 commands.push(SenderCommand::Close(other));
             }
             let Some(session) = self.sessions.get_mut(&id) else { return commands };
+            if self.internet.record_hello(&hello) {
+                self.selection.update_remote_reachable(self.internet.remote_receivers(), now);
+            }
             session.hello = Some(hello);
             session.last_sent = None;
             commands.extend(self.remote_state_changed(true, now));
@@ -303,6 +395,7 @@ impl SenderController {
     fn phone_connect(&mut self, hello: &PhoneHello, now: f64) -> Vec<SenderCommand> {
         self.used_by = None;
         self.released_hold = false;
+        self.claim.clear();
         self.selection.select(Some(&hello.receiver_service), now);
         self.evaluate(now)
     }
@@ -310,10 +403,14 @@ impl SenderController {
     fn phone_release(&mut self, hello: &PhoneHello, by_name: Option<String>, now: f64) -> Vec<SenderCommand> {
         let phone_target = ReceiverTarget::Service(hello.receiver_service.clone());
         // A phone we are not streaming to cannot stop our stream elsewhere.
-        if self.active_target.as_ref() != Some(&phone_target) && self.selection.target() != Some(&phone_target) {
+        if self.active_target.as_ref() != Some(&phone_target)
+            && self.selection.target() != Some(&phone_target)
+            && !self.is_streaming_to(hello)
+        {
             return self.remote_state_changed(true, now);
         }
         self.used_by = by_name;
+        self.claim.clear();
         // No previous output to restore: pause until the next connect.
         self.released_hold = true;
         self.evaluate(now)
@@ -335,13 +432,27 @@ impl SenderController {
     }
 
     fn is_streaming_to(&self, hello: &PhoneHello) -> bool {
-        matches!(&self.active_target, Some(ReceiverTarget::Service(name)) if *name == hello.receiver_service)
+        streams_to(self.active_target.as_ref(), hello, |host| self.internet.addresses_for_host(host))
     }
 
-    /// Swift `remoteStateChanged(force:)`: each phone's status when it
-    /// changed, or every [`Self::STATUS_HEARTBEAT`] seconds.
+    /// Swift `remoteStateChanged(force:)`: the pending claim first, then
+    /// each phone's status when it changed, or every
+    /// [`Self::STATUS_HEARTBEAT`] seconds.
     fn remote_state_changed(&mut self, force: bool, now: f64) -> Vec<SenderCommand> {
-        let mut commands = Vec::new();
+        let streaming_service = match &self.active_target {
+            Some(ReceiverTarget::Service(name)) => Some(name.as_str()),
+            _ => None,
+        };
+        let sessions = self
+            .sessions
+            .iter()
+            .filter_map(|(id, s)| s.hello.as_ref().map(|h| (*id, h.receiver_service.as_str())));
+        let mut commands: Vec<SenderCommand> = self
+            .claim
+            .take_due(now, streaming_service, sessions)
+            .into_iter()
+            .map(|id| SenderCommand::Send(id, ControlMessage::Claim))
+            .collect();
         let ids: Vec<SessionId> = self.sessions.keys().copied().collect();
         for id in ids {
             let Some(hello) = self.sessions[&id].hello.clone() else { continue };
@@ -379,8 +490,14 @@ impl SenderController {
             quality: self.quality,
             used_by: self.used_by.clone(),
             problem: self.problem_for(hello),
-            path: streaming_to_phone.then_some(StreamPath::Local),
-            profile: streaming_to_phone.then_some(StreamProfile::Lan),
+            tailnet_addresses: Some(self.internet.own_tailnet_addresses().to_vec()).filter(|a| !a.is_empty()),
+            path: streaming_to_phone.then_some(self.internet.link().path),
+            profile: streaming_to_phone.then_some(self.profile()),
+            quality_note: if streaming_to_phone {
+                self.profile().quality_note(self.quality, self.internet_quality)
+            } else {
+                None
+            },
             session_bytes: streaming_to_phone.then_some(self.report.session_bytes as i64),
             megabytes_per_hour: streaming_to_phone.then_some((self.report.megabytes_per_hour * 10.0).round() / 10.0),
             internet_quality: Some(self.internet_quality),
@@ -407,6 +524,7 @@ impl SenderController {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bridge_proto::quality::StreamPath;
     use std::net::{Ipv4Addr, SocketAddrV4};
 
     fn controller() -> SenderController {
