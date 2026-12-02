@@ -45,6 +45,15 @@ pub enum TailscaleState {
     Running,
 }
 
+impl TailscaleState {
+    /// Whether this computer may reach tailnet addresses: not when the CLI
+    /// is missing or says Tailscale is not connected. `Unknown` (no probe,
+    /// or before its first poll) does not rule the tailnet out.
+    pub fn tailnet_usable(&self) -> bool {
+        !matches!(self, Self::NotInstalled | Self::NotRunning(_))
+    }
+}
+
 /// Profile and path of the current stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamLink {
@@ -228,6 +237,14 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr};
 
     const PHONE_TAILNET: &str = "100.64.0.20";
+
+    #[test]
+    fn only_a_missing_or_stopped_tailscale_rules_the_tailnet_out() {
+        assert!(TailscaleState::Unknown.tailnet_usable());
+        assert!(TailscaleState::Running.tailnet_usable());
+        assert!(!TailscaleState::NotInstalled.tailnet_usable());
+        assert!(!TailscaleState::NotRunning("Stopped".into()).tailnet_usable());
+    }
     const PHONE_TAILNET_V6: &str = "fd7a:115c:a1e0::20";
 
     fn hello(service: &str, tailnet: &[&str], expensive: Option<bool>) -> PhoneHello {

@@ -5,7 +5,7 @@
 //! addresses must reach the phones before any stream so a phone can come
 //! back over the tailnet), once at start and at once on activation.
 //! Tolerates the CLI missing, Tailscale stopped or logged out, and a hung
-//! CLI (killed after [`CliTailscaleProbe::TIMEOUT`]). Read-only: never logs
+//! CLI (killed and given up on after [`CliTailscaleProbe::TIMEOUT`]). Read-only: never logs
 //! in or changes anything.
 //!
 //! The system call sits behind [`TailscaleProbe`], so tests never run the
@@ -14,7 +14,7 @@
 use std::fmt;
 use std::io::{self, Read};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
@@ -49,6 +49,8 @@ impl Default for CliTailscaleProbe {
 impl CliTailscaleProbe {
     /// Swift `processTimeout`.
     pub const TIMEOUT: Duration = Duration::from_secs(5);
+    /// How long the output may take to arrive after the CLI exited.
+    const OUTPUT_GRACE: Duration = Duration::from_millis(500);
 
     /// The usual CLI locations of this platform.
     pub fn new() -> Self {
@@ -72,7 +74,12 @@ impl CliTailscaleProbe {
         self.candidates.iter().find(|path| is_executable(path))
     }
 
-    /// The CLI's stdout, `None` when it failed to start or timed out.
+    /// The CLI's stdout, `None` when it failed to start, did not exit
+    /// within the timeout, or left its stdout open past it. Never blocks
+    /// longer than the timeout (plus [`Self::OUTPUT_GRACE`] after an exit):
+    /// a CLI that survives the kill (a sandbox can deny signals, as the
+    /// AppArmor profile of an Incus container does) or a process it started
+    /// that still holds stdout is left behind; a detached thread reaps it.
     fn run(&self, path: &PathBuf) -> Option<Vec<u8>> {
         let mut child = Command::new(path)
             .args(["status", "--json"])
@@ -82,26 +89,37 @@ impl CliTailscaleProbe {
             .spawn()
             .ok()?;
         let mut stdout = child.stdout.take()?;
-        let reader = std::thread::spawn(move || {
+        let (output_tx, output) = mpsc::channel();
+        std::thread::spawn(move || {
             let mut data = Vec::new();
             let _ = stdout.read_to_end(&mut data);
-            data
+            let _ = output_tx.send(data);
         });
         let deadline = Instant::now() + self.timeout;
-        let finished = loop {
+        let exited = loop {
             match child.try_wait() {
                 Ok(Some(_)) => break true,
                 Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
                 _ => break false,
             }
         };
-        if !finished {
-            let _ = child.kill();
-            let _ = child.wait();
+        if !exited {
+            abandon(child);
+            return None;
         }
-        let data = reader.join().ok()?;
-        finished.then_some(data)
+        // The output is complete when stdout closes, which a process the
+        // CLI left running can delay forever.
+        output.recv_timeout(deadline.saturating_duration_since(Instant::now()).max(Self::OUTPUT_GRACE)).ok()
     }
+}
+
+/// Kills a CLI that overran its timeout, without waiting for it to die.
+fn abandon(mut child: Child) {
+    let _ = child.kill();
+    // If the thread cannot start, the child stays a zombie until we exit.
+    let _ = std::thread::Builder::new().name("tailscale-reaper".into()).spawn(move || {
+        let _ = child.wait();
+    });
 }
 
 impl TailscaleProbe for CliTailscaleProbe {
@@ -276,6 +294,27 @@ mod tests {
         assert_eq!(probe.poll(), (TailscaleState::NotRunning("CLI failed".into()), None));
         assert!(start.elapsed() < Duration::from_secs(10), "the hung CLI was killed");
         for path in [ok, stopped, hung] {
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    /// The poll gives up at the timeout even when the process holding the
+    /// CLI's stdout is not the one it can kill or wait for: a hung child of
+    /// the CLI (as when the kill is denied on a CI runner), or a background
+    /// process of a CLI that already exited.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_whose_stdout_stays_open_is_given_up_on_at_the_timeout() {
+        let json = r#"{"BackendState":"Running","Self":{"TailscaleIPs":["100.64.0.1"]},"Peer":{}}"#;
+        let hung_child = fake_cli("hung-child", "sleep 30\n:");
+        let lingering = fake_cli("lingering", &format!("sleep 30 &\necho '{json}'"));
+        for cli in [&hung_child, &lingering] {
+            let probe = CliTailscaleProbe::with_candidates(vec![cli.clone()], Duration::from_millis(300));
+            let start = Instant::now();
+            assert_eq!(probe.poll(), (TailscaleState::NotRunning("CLI failed".into()), None), "{cli:?}");
+            assert!(start.elapsed() < Duration::from_secs(10), "{cli:?} took {:?}", start.elapsed());
+        }
+        for path in [hung_child, lingering] {
             let _ = std::fs::remove_dir_all(path.parent().unwrap());
         }
     }

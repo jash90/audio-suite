@@ -421,3 +421,29 @@ fn own_tailnet_addresses_reach_every_phone_and_a_tailnet_host_target_counts_as_t
     assert_eq!(c.stream_target(), None);
     assert_eq!(c.used_by(), Some("Laptop"));
 }
+
+/// "Resume streaming" after a release while a host (a phone's tailnet
+/// address) is chosen: that phone is claimed, before the status that
+/// reports the stream, as for a receiver-service target.
+#[test]
+fn resuming_a_chosen_host_claims_the_phone_owning_it() {
+    let identity = SenderIdentity { source_id: "SRC-HOST".into(), name: "Desk".into(), output_device_name: None };
+    let mut c = SenderController::new(identity, None, StreamQuality::Opus192, 0.0);
+    let mut hello = PhoneHello::new("P1", "Phone", RECEIVER_A);
+    hello.tailnet_addresses = Some(vec!["100.64.0.20".into()]);
+    c.session_opened(1, SocketAddr::from((Ipv4Addr::new(100, 64, 0, 20), 50_000)));
+    c.handle(1, ControlMessage::Hello(hello), 0.0);
+    c.choose_host(Some("100.64.0.20"), 0.1);
+    c.handle(1, ControlMessage::Release { by_name: "Laptop".into() }, 0.2);
+    assert_eq!(c.stream_target(), None);
+
+    let commands = c.resume_after_release(0.3);
+    assert_eq!(c.stream_target(), Some(&ReceiverTarget::Host("100.64.0.20".into())));
+    let claim_at = commands.iter().position(|m| matches!(m, SenderCommand::Send(1, ControlMessage::Claim)));
+    let streaming_at = commands
+        .iter()
+        .position(|m| matches!(m, SenderCommand::Send(1, ControlMessage::Status(s)) if s.streaming_to_you));
+    assert!(claim_at.is_some() && claim_at < streaming_at, "the claim precedes the streaming status: {commands:?}");
+    let later = c.tick(1.0);
+    assert!(!later.iter().any(|m| matches!(m, SenderCommand::Send(_, ControlMessage::Claim))), "claimed once");
+}

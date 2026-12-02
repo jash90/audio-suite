@@ -46,23 +46,28 @@ impl PendingClaim {
     }
 
     /// Swift `sendPendingClaim`: the sessions to send `claim` to now, given
-    /// the receiver service being streamed to and each session's receiver
-    /// service. An expired claim is dropped; one that finds no session of
-    /// the streamed receiver stays pending.
+    /// the stream (`active`, `None` when not streaming) and each session's
+    /// hello: those the stream goes to by [`streams_to`] (the phone's
+    /// receiver service, or a chosen host that is one of its tailnet
+    /// addresses). An expired claim is dropped; one that finds no such
+    /// session stays pending.
     pub fn take_due<'a>(
         &mut self,
         now: f64,
-        streaming_service: Option<&str>,
-        sessions: impl IntoIterator<Item = (SessionId, &'a str)>,
+        active: Option<&ReceiverTarget>,
+        sessions: impl IntoIterator<Item = (SessionId, &'a PhoneHello)>,
+        host_addresses: impl Fn(&str) -> Vec<String>,
     ) -> Vec<SessionId> {
         let Some(since) = self.since else { return Vec::new() };
         if now - since > Self::LIFETIME {
             self.since = None;
             return Vec::new();
         }
-        let Some(service) = streaming_service else { return Vec::new() };
-        let targets: Vec<SessionId> =
-            sessions.into_iter().filter(|(_, receiver)| *receiver == service).map(|(id, _)| id).collect();
+        let targets: Vec<SessionId> = sessions
+            .into_iter()
+            .filter(|(_, hello)| streams_to(active, hello, &host_addresses))
+            .map(|(id, _)| id)
+            .collect();
         if !targets.is_empty() {
             self.since = None;
         }
@@ -100,27 +105,57 @@ pub fn literal_addresses(host: &str) -> Option<Vec<String>> {
 mod tests {
     use super::*;
 
+    fn service(name: &str) -> ReceiverTarget {
+        ReceiverTarget::Service(name.into())
+    }
+
+    fn no_hosts(_: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     #[test]
     fn a_claim_goes_to_the_sessions_of_the_streamed_receiver_once() {
+        let a = PhoneHello::new("P1", "Phone 1", "A");
+        let b = PhoneHello::new("P2", "Phone 2", "B");
+        let a2 = PhoneHello::new("P3", "Phone 3", "A");
         let mut claim = PendingClaim::default();
-        assert!(claim.take_due(0.0, Some("A"), [(1, "A")]).is_empty(), "nothing armed");
+        assert!(claim.take_due(0.0, Some(&service("A")), [(1, &a)], no_hosts).is_empty(), "nothing armed");
         claim.arm(1.0);
         // Not streaming yet: stays pending.
-        assert!(claim.take_due(2.0, None, [(1, "A")]).is_empty());
+        assert!(claim.take_due(2.0, None, [(1, &a)], no_hosts).is_empty());
         assert!(claim.is_pending());
         // Streaming to a receiver without a session: still pending.
-        assert!(claim.take_due(3.0, Some("B"), [(1, "A")]).is_empty());
+        assert!(claim.take_due(3.0, Some(&service("B")), [(1, &a)], no_hosts).is_empty());
         assert!(claim.is_pending());
-        assert_eq!(claim.take_due(4.0, Some("A"), [(1, "A"), (2, "B"), (3, "A")]), vec![1, 3]);
+        assert_eq!(claim.take_due(4.0, Some(&service("A")), [(1, &a), (2, &b), (3, &a2)], no_hosts), vec![1, 3]);
         assert!(!claim.is_pending());
-        assert!(claim.take_due(5.0, Some("A"), [(1, "A")]).is_empty(), "sent once");
+        assert!(claim.take_due(5.0, Some(&service("A")), [(1, &a)], no_hosts).is_empty(), "sent once");
     }
 
     #[test]
     fn a_claim_expires_after_its_lifetime() {
+        let a = PhoneHello::new("P1", "Phone 1", "A");
         let mut claim = PendingClaim::default();
         claim.arm(0.0);
-        assert!(claim.take_due(PendingClaim::LIFETIME + 0.1, Some("A"), [(1, "A")]).is_empty());
+        assert!(claim.take_due(PendingClaim::LIFETIME + 0.1, Some(&service("A")), [(1, &a)], no_hosts).is_empty());
+        assert!(!claim.is_pending());
+    }
+
+    /// Streaming to a chosen host (a phone's tailnet address) claims the
+    /// phone owning it, like `streams_to`.
+    #[test]
+    fn a_claim_goes_to_the_phone_owning_a_host_target() {
+        let mut owner = PhoneHello::new("P1", "Phone 1", "A");
+        owner.tailnet_addresses = Some(vec!["100.64.0.7".into()]);
+        let mut other = PhoneHello::new("P2", "Phone 2", "B");
+        other.tailnet_addresses = Some(vec!["100.64.0.8".into()]);
+        let expand = |h: &str| literal_addresses(h).unwrap_or_default();
+        let host = ReceiverTarget::Host("100.64.0.7".into());
+        let mut claim = PendingClaim::default();
+        claim.arm(0.0);
+        assert!(claim.take_due(1.0, Some(&ReceiverTarget::Host("100.64.0.9".into())), [(1, &owner), (2, &other)], expand).is_empty());
+        assert!(claim.is_pending(), "no phone owns that host");
+        assert_eq!(claim.take_due(2.0, Some(&host), [(1, &owner), (2, &other)], expand), vec![1]);
         assert!(!claim.is_pending());
     }
 

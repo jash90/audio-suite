@@ -439,17 +439,11 @@ impl SenderController {
     /// each phone's status when it changed, or every
     /// [`Self::STATUS_HEARTBEAT`] seconds.
     fn remote_state_changed(&mut self, force: bool, now: f64) -> Vec<SenderCommand> {
-        let streaming_service = match &self.active_target {
-            Some(ReceiverTarget::Service(name)) => Some(name.as_str()),
-            _ => None,
-        };
-        let sessions = self
-            .sessions
-            .iter()
-            .filter_map(|(id, s)| s.hello.as_ref().map(|h| (*id, h.receiver_service.as_str())));
+        let sessions = self.sessions.iter().filter_map(|(id, s)| s.hello.as_ref().map(|h| (*id, h)));
+        let internet = &self.internet;
         let mut commands: Vec<SenderCommand> = self
             .claim
-            .take_due(now, streaming_service, sessions)
+            .take_due(now, self.active_target.as_ref(), sessions, |host| internet.addresses_for_host(host))
             .into_iter()
             .map(|id| SenderCommand::Send(id, ControlMessage::Claim))
             .collect();

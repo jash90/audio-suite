@@ -44,6 +44,12 @@ pub struct PathInputs<'a> {
     pub session_peer: Option<SocketAddr>,
     /// The phone's tailnet addresses (its hello, via the tailnet book).
     pub tailnet_addresses: &'a [String],
+    /// This computer can reach the tailnet ([`TailscaleState::tailnet_usable`]).
+    /// Without it there is no remote path: a phone's tailnet address would
+    /// only cost a WAN timeout on every LAN failure.
+    ///
+    /// [`TailscaleState::tailnet_usable`]: crate::sender_internet::TailscaleState::tailnet_usable
+    pub tailnet_usable: bool,
 }
 
 impl PathInputs<'_> {
@@ -198,8 +204,12 @@ impl ReceiverPath {
     }
 
     /// Remote candidates: the hello's tailnet addresses, then the tailnet
-    /// session addresses seen for this target that the hello did not list.
+    /// session addresses seen for this target that the hello did not list;
+    /// none while this computer has no tailnet.
     fn remote_addresses(&mut self, inputs: &PathInputs<'_>) -> Vec<String> {
+        if !inputs.tailnet_usable {
+            return Vec::new();
+        }
         if let Some(address) = inputs.tailnet_session() {
             if !self.session_tailnet.contains(&address) {
                 self.session_tailnet.push(address);
@@ -311,27 +321,30 @@ mod tests {
         path: ReceiverPath,
         book: Vec<String>,
         session: Option<SocketAddr>,
+        tailnet_usable: bool,
         set_targets: Vec<(f64, Option<SocketAddr>)>,
     }
 
     impl Rig {
         fn new() -> Self {
-            Self { path: ReceiverPath::new(), book: book(), session: None, set_targets: Vec::new() }
+            Self { path: ReceiverPath::new(), book: book(), session: None, tailnet_usable: true, set_targets: Vec::new() }
         }
 
         fn inputs(&self) -> PathInputs<'_> {
-            PathInputs { session_peer: self.session, tailnet_addresses: &self.book }
+            PathInputs { session_peer: self.session, tailnet_addresses: &self.book, tailnet_usable: self.tailnet_usable }
         }
 
         fn poll(&mut self, now: f64) {
-            let inputs = PathInputs { session_peer: self.session, tailnet_addresses: &self.book };
+            let inputs =
+                PathInputs { session_peer: self.session, tailnet_addresses: &self.book, tailnet_usable: self.tailnet_usable };
             if let Some(address) = self.path.update(Some(&service()), &inputs, now) {
                 self.set_targets.push((now, address));
             }
         }
 
         fn timeout(&mut self, now: f64) {
-            let inputs = PathInputs { session_peer: self.session, tailnet_addresses: &self.book };
+            let inputs =
+                PathInputs { session_peer: self.session, tailnet_addresses: &self.book, tailnet_usable: self.tailnet_usable };
             let address = self.path.reconnect(Some(&service()), &inputs, now);
             self.set_targets.push((now, address));
         }
@@ -360,6 +373,43 @@ mod tests {
         }
         rig.path.alive(13.0);
         assert_eq!(rig.set_targets.len(), 2, "stays on the tailnet while the LAN gives no evidence");
+    }
+
+    /// The phone runs Tailscale, this computer does not: its tailnet
+    /// addresses (hello or session) are no path, so a LAN timeout retries
+    /// the LAN instead of a WAN detour to an unroutable address.
+    #[test]
+    fn without_a_tailnet_here_the_phones_tailnet_addresses_are_no_path() {
+        let mut rig = Rig::new();
+        rig.tailnet_usable = false;
+        rig.path.browse_event(resolved(vec![PHONE_LAN.into()]));
+        rig.session = Some(lan(50_001));
+        rig.poll(0.0);
+        rig.timeout(3.0);
+        rig.session = Some(tailnet(50_100));
+        for step in 0..100 {
+            rig.poll(3.0 + f64::from(step) * 0.1);
+        }
+        rig.timeout(14.0);
+        assert_eq!(rig.targets(), vec![Some(lan(RECEIVER_PORT)); 3]);
+        assert_eq!(rig.path.path(), Some(&Path::Local));
+        assert!(rig.path.failover().is_some_and(|f| f.current() == Some(&Path::Local)));
+    }
+
+    /// Tailscale stops on this computer while the audio is on the tailnet:
+    /// the remote path goes away and the LAN takes over.
+    #[test]
+    fn tailscale_stopping_here_ends_the_tailnet_path() {
+        let mut rig = Rig::new();
+        rig.path.browse_event(resolved(vec![PHONE_LAN.into()]));
+        rig.session = Some(lan(50_001));
+        rig.poll(0.0);
+        rig.timeout(3.0);
+        assert_eq!(rig.path.path(), Some(&Path::Remote(PHONE_TAILNET.to_string())));
+        rig.tailnet_usable = false;
+        rig.poll(4.0);
+        assert_eq!(rig.targets(), vec![Some(lan(RECEIVER_PORT)), Some(tailnet(RECEIVER_PORT)), Some(lan(RECEIVER_PORT))]);
+        assert_eq!(rig.path.path(), Some(&Path::Local));
     }
 
     #[test]

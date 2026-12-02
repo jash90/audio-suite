@@ -538,7 +538,8 @@ impl ControlRunner {
                     let target = self.controller.stream_target().cloned();
                     let peer = self.session_peer(target.as_ref());
                     let tailnet = self.tailnet_addresses(target.as_ref());
-                    let inputs = PathInputs { session_peer: peer, tailnet_addresses: &tailnet };
+                    let tailnet_usable = self.controller.internet().tailscale_state().tailnet_usable();
+                    let inputs = PathInputs { session_peer: peer, tailnet_addresses: &tailnet, tailnet_usable };
                     let address = self.path.reconnect(target.as_ref(), &inputs, now);
                     self.log_event("reconnect", None, None, address);
                     self.udp.set_target(address);
@@ -653,7 +654,8 @@ impl ControlRunner {
         }
         let peer = self.session_peer(target.as_ref());
         let tailnet = self.tailnet_addresses(target.as_ref());
-        let inputs = PathInputs { session_peer: peer, tailnet_addresses: &tailnet };
+        let tailnet_usable = self.controller.internet().tailscale_state().tailnet_usable();
+        let inputs = PathInputs { session_peer: peer, tailnet_addresses: &tailnet, tailnet_usable };
         if let Some(address) = self.path.update(target.as_ref(), &inputs, now) {
             self.log_event("target", None, None, address);
             self.udp.set_target(address);
