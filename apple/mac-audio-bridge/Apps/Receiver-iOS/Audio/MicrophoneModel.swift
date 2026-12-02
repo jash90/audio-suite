@@ -54,6 +54,8 @@ final class MicrophoneModel: ObservableObject {
     /// own (foreground return, or the audio is this app's again) while the
     /// user leaves the microphone on.
     private var problemRearms = false
+    /// A disarm invalidates arm attempts still in flight.
+    private var armIntent = MicArmIntent()
 
     init(playback: PlaybackController, sources: SourcesModel, receiver: UDPReceiver) {
         self.playback = playback
@@ -79,6 +81,18 @@ final class MicrophoneModel: ObservableObject {
         case .armed, .live: true
         default: false
         }
+    }
+
+    /// A re-arm is pending: the mic is armed in intent and waits for the
+    /// audio to come back.
+    var rearmPending: Bool {
+        if case .unavailable = phase { return problemRearms }
+        return false
+    }
+
+    /// What the toggles show (on while a re-arm is pending, so a tap disarms).
+    var toggleIsOn: Bool {
+        MicArmIntent.toggleIsOn(armed: isArmed, arming: phase == .arming, rearmPending: rearmPending)
     }
 
     /// Re-arms at launch when the user left it on (the app is in the
@@ -112,6 +126,7 @@ final class MicrophoneModel: ObservableObject {
     func setArmed(_ on: Bool, byUser: Bool) async {
         UserDefaults.standard.set(on, forKey: Self.armedKey)
         if !on {
+            armIntent.disarm()
             stopSending()
             sender.stop()
             meterLoop?.cancel()
@@ -125,18 +140,29 @@ final class MicrophoneModel: ObservableObject {
             return
         }
         guard !isArmed, phase != .arming else { return }
+        let attempt = armIntent.beginArm()
         phase = .arming
         guard await Self.requestPermission() else {
+            guard armIntent.isCurrent(attempt) else { return }
             fail("Microphone access is off — allow it in Settings › Mac Audio Bridge")
             return
         }
+        guard armIntent.isCurrent(attempt) else { return }
         guard UIApplication.shared.applicationState != .background else {
             fail(Self.foregroundProblem, rearms: true)
             return
         }
-        switch await playback.setCaptureEnabled(
+        let result = await playback.setCaptureEnabled(
             true, reason: byUser ? "mic armed" : "mic re-armed", byUser: byUser)
-        {
+        guard armIntent.isCurrent(attempt) else {
+            // The user turned the mic off while this arm was in flight: it
+            // must not stay on (or re-arm itself later).
+            if result == .running {
+                await playback.setCaptureEnabled(false, reason: "mic off during arm", byUser: true)
+            }
+            return
+        }
+        switch result {
         case .running:
             break
         case .refusedOtherAppAudio:

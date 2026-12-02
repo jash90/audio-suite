@@ -401,7 +401,7 @@ private struct MicCard: View {
 
     private var armedBinding: Binding<Bool> {
         Binding(
-            get: { mic.isArmed || mic.phase == .arming },
+            get: { mic.toggleIsOn },
             set: { on in Task { await mic.setArmed(on, byUser: true) } })
     }
 }
