@@ -1,5 +1,7 @@
 # M4.2 report: SuiteCore Swift package
 
+> The Swift mac-audio-bridge code now lives in this repository under `apple/mac-audio-bridge`. mac-audio-bridge SHAs below refer to the standalone repository (mapping in [protocol.md](../protocol.md)).
+
 Branch `m4-2-spm` from main e8706a7 (local, not pushed).
 
 ## Gates (run on the code of this commit; only this report changed afterwards)

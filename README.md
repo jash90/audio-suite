@@ -13,6 +13,21 @@ handoff (both clean-room), for macOS, Windows, Linux, iOS and Android.
 - `crates/bridge-core`: wire format v6, redundancy packer, jitter buffer, SPSC ring (pure Rust)
 - `crates/bridge-opus`: vendored libopus 1.5.2 (`third_party/opus`, BSD licence in its COPYING)
 
+## Apple apps (`apple/`)
+
+- [`apple/mac-audio-bridge`](apple/mac-audio-bridge/README.md): the Swift
+  Mac Audio Bridge, imported with its full history. The iOS receiver
+  (`Apps/Receiver-iOS`), the Swift Mac sender (`Apps/Sender-macOS`), the
+  macOS virtual output driver (`Driver`, C++ on libASPL) and the
+  `BridgeCore` Swift package. The Rust crates are a wire-compatible port of
+  `BridgeCore` (checked by `scripts/compat-check.sh`), and the Rust sender
+  (`apps/desktop`) speaks the same wire protocol to the iOS receiver (live
+  test status in `docs/reports`). Third-party code it vendors keeps its own licence files in
+  `apple/mac-audio-bridge/ThirdParty` (libASPL: MIT, mediaremote-adapter:
+  BSD-3-Clause, libopus: BSD).
+- [`apple/SuiteCore`](apple/SuiteCore): the Swift package around the
+  `suite-ffi` XCFramework, for the iOS receiver's Rust playback engine.
+
 ## Checks
 
 ```bash
@@ -27,8 +42,11 @@ scripts/compat-check.sh
 scripts/check-targets.sh
 ```
 
-`compat-check.sh` needs `../mac-audio-bridge` (read-only) and Swift 6. iOS
-builds of `bridge-opus` need full Xcode.
+`compat-check.sh` needs Swift 6; it builds the Swift side from
+`apple/mac-audio-bridge` (read-only). iOS builds of `bridge-opus` need full
+Xcode. The Swift apps: `swift test` in
+`apple/mac-audio-bridge/Packages/BridgeCore`, and `xcodegen generate` plus
+`xcodebuild` in `apple/mac-audio-bridge` (see its README).
 
 ## License
 

@@ -1,5 +1,7 @@
 # M2 report: desktop receiver
 
+> The Swift mac-audio-bridge code now lives in this repository under `apple/mac-audio-bridge`. mac-audio-bridge SHAs below refer to the standalone repository (mapping in [protocol.md](../protocol.md)).
+
 Branch `m2-desktop-receiver`. Status: **M2 DONE on macOS** (decision 2026-12-01): the clean 30-min macOS run over loopback is accepted as the M2 gate, with the gaps below recorded.
 - The macOS receiver ran 30 min clean, but over loopback.
 - The only 30-min Wi-Fi run used a Linux receiver and had two ~1.3 s stalls.

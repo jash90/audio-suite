@@ -1,5 +1,7 @@
 # M3 step 3.7: media control and Now Playing (macOS sender)
 
+> The Swift mac-audio-bridge code now lives in this repository under `apple/mac-audio-bridge`. mac-audio-bridge SHAs below refer to the standalone repository (mapping in [protocol.md](../protocol.md)).
+
 Branch `m3-media-control`, stacked on `m3-macos-sender` (PR #6).
 
 ## Why

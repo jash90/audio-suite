@@ -1,8 +1,9 @@
-//! Port of `MicStreamTests.swift` (mac-audio-bridge `Packages/BridgeCore` @
-//! 6a854b2), without the control-message tests (they live with the control
-//! protocol) and without the Opus codec: the two network simulations run the
-//! real packer, jitter buffer and reader with fixed-size payloads (Opus CBR
-//! makes every frame 50 B / 40 B) and a stub decoder. Plus golden byte
+//! Port of `MicStreamTests.swift` (`apple/mac-audio-bridge/Packages/BridgeCore`,
+//! at standalone mac-audio-bridge 6a854b2, `edf4ddb` here), without the
+//! control-message tests (they live with the control protocol) and without
+//! the Opus codec: the two network simulations run the real packer, jitter
+//! buffer and reader with fixed-size payloads (Opus CBR makes every frame
+//! 50 B / 40 B) and a stub decoder. Plus golden byte
 //! vectors derived by reading the Swift `MicDatagram.encoded()`.
 
 use bridge_core::{
