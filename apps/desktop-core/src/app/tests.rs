@@ -528,6 +528,98 @@ fn manual_address_and_receiver_picks_reach_a_running_sender() {
     assert_eq!(settings.manual_address.as_deref(), Some(MANUAL), "the address stays saved");
 }
 
+/// The manual address sent to a sender that streams to a receiver, at
+/// engine time 10 s.
+fn manual_while_streaming(core: &mut Core) {
+    core.start_sending(None).unwrap();
+    streaming(core, SenderStatus::default());
+    core.engine.sender.as_mut().unwrap().at = 10.0;
+    core.use_manual_address(MANUAL).unwrap();
+}
+
+fn set_at(core: &mut Core, at: f64) {
+    core.engine.sender.as_mut().unwrap().at = at;
+}
+
+#[test]
+fn a_status_from_before_the_manual_pick_keeps_it() {
+    let (mut core, store, _) = core();
+    manual_while_streaming(&mut core);
+    // The status still names the previous receiver for up to a second.
+    set_at(&mut core, 11.5);
+    let state = core.state();
+    assert!(state.internet.use_manual_address && !state.internet.manual_in_use);
+    assert!(saved(&store).use_manual_address);
+    // Then the engine streams to the address.
+    streaming(&mut core, SenderStatus { host_target: true, ..Default::default() });
+    set_at(&mut core, 13.0);
+    let state = core.state();
+    assert!(state.internet.use_manual_address && state.internet.manual_in_use);
+}
+
+#[test]
+fn a_phone_connect_ends_the_manual_address() {
+    let (mut core, store, _) = core();
+    manual_while_streaming(&mut core);
+    streaming(&mut core, SenderStatus { host_target: true, ..Default::default() });
+    set_at(&mut core, 12.0);
+    assert!(core.state().internet.manual_in_use);
+    // A paused sender (released by a phone) streams nowhere: still chosen.
+    core.engine.sender.as_mut().unwrap().status = SenderStatus { released: true, ..Default::default() };
+    assert!(core.state().internet.use_manual_address);
+    // A phone's Connect: the engine dropped the host and streams to the phone.
+    streaming(&mut core, SenderStatus::default());
+    let state = core.state();
+    assert!(!state.internet.use_manual_address && !state.internet.manual_in_use);
+    let settings = saved(&store);
+    assert!(!settings.use_manual_address);
+    assert_eq!(settings.manual_address.as_deref(), Some(MANUAL), "the address stays saved");
+    // A restart follows the engine, not the old pick.
+    core.set_media_control(false).unwrap();
+    let start = core.engine().calls.iter().rev().find(|c| c.starts_with("start_sender")).unwrap();
+    assert!(start.contains("host: None"), "{start}");
+}
+
+#[test]
+fn a_restart_right_after_a_phone_connect_follows_the_engine() {
+    let (mut core, _, _) = core();
+    manual_while_streaming(&mut core);
+    // No poll between the phone's Connect and the device change.
+    streaming(&mut core, SenderStatus::default());
+    set_at(&mut core, 20.0);
+    core.set_capture_device(Some("Built-in Microphone".into())).unwrap();
+    let start = core.engine().calls.iter().rev().find(|c| c.starts_with("start_sender")).unwrap();
+    assert!(start.contains("host: None"), "{start}");
+}
+
+#[test]
+fn a_stop_or_quit_right_after_a_phone_connect_saves_what_the_engine_did() {
+    for quit in [false, true] {
+        let (mut core, store, _) = core();
+        manual_while_streaming(&mut core);
+        streaming(&mut core, SenderStatus::default());
+        set_at(&mut core, 20.0);
+        if quit {
+            core.shutdown();
+        } else {
+            core.stop_sending().unwrap();
+        }
+        assert!(!saved(&store).use_manual_address, "quit: {quit}");
+    }
+}
+
+#[test]
+fn a_manual_pick_before_the_start_is_kept_until_the_engine_leaves_it() {
+    let (mut core, store, _) = core();
+    core.use_manual_address(MANUAL).unwrap();
+    core.start_sending(None).unwrap();
+    // Not streaming yet (first status), then streaming to the address.
+    assert!(core.state().internet.use_manual_address);
+    streaming(&mut core, SenderStatus { host_target: true, ..Default::default() });
+    assert!(core.state().internet.manual_in_use);
+    assert!(saved(&store).use_manual_address);
+}
+
 #[test]
 fn back_to_automatic_sends_no_receiver_pick() {
     let (mut core, _, _) = core();
@@ -578,9 +670,32 @@ fn media_control_is_on_by_default_and_reaches_the_start() {
     for _ in 0..3 {
         core.state();
     }
-    assert_eq!(core.engine().media_note_asks.get(), 1, "asked once, not on every poll");
+    assert_eq!(core.engine().media_note_asks.get(), 1, "polls do not ask again");
+    // The adapter is installed while the app runs: the next window open
+    // asks again.
+    core.engine.media_note = None;
+    assert_eq!(core.state().media.note.as_deref(), Some("Now Playing needs mediaremote-adapter"), "a poll keeps it");
+    let reopened = core.refresh_devices().unwrap().media;
+    assert_eq!(core.engine().media_note_asks.get(), 2);
+    assert_eq!(reopened.note, None);
     core.start_sending(None).unwrap();
     assert!(core.engine().calls[0].contains("media_control: true"));
+}
+
+#[test]
+fn a_sender_without_its_media_system_says_why() {
+    let (mut core, _, _) = core();
+    core.engine.media_note = Some("Now Playing needs mediaremote-adapter".into());
+    core.start_sending(None).unwrap();
+    // No reason from the engine: the note, then the generic line.
+    assert_eq!(core.state().media.note.as_deref(), Some("Now Playing needs mediaremote-adapter"));
+    core.engine.media_note = None;
+    core.refresh_devices().unwrap();
+    assert_eq!(core.state().media.note.as_deref(), Some("Media control is not available."));
+    // The engine's own reason wins.
+    core.engine.sender.as_mut().unwrap().media_error = Some("MediaRemote is missing.".into());
+    let view = core.state().media;
+    assert_eq!((view.forwarding, view.note.as_deref()), (Some(false), Some("MediaRemote is missing.")));
 }
 
 #[test]

@@ -112,22 +112,27 @@ Branch `m5-tray-internet-media`, on `main` after the M3.7 merge.
 The Manual address accepts an IP address (a phone's Tailscale `100.x.y.z` or `fd7a:…` address, or its LAN address), optionally followed by `:port` (IPv6 as `[ip]:port`); without a port it uses 49000. Names are refused with a message. Port 0, unspecified, multicast and broadcast addresses are refused as well. `suite send` has no address option. The engine's Host target only streams to IP literals (no DNS on the control thread), so the field accepts only what the engine can reach.
 
 ### Tests
-- `suite-desktop-core` (now 40, up from 17):
+- `suite-desktop-core` (now 47, up from 17; the review fixes below added 7):
   - settings: defaults, a file from before these fields, one wrong field falling back alone, non-object files, hand-edited addresses, the address parser;
   - model: base64 `data:` URL, every Tailscale state mapped explicitly (`Unknown` and `ProbeFailed` never show as on), path kinds and labels, the artwork key;
-  - commands: a bad address changes nothing; the address and media flag reach the next start; a port-less address gets 49000; the order of choose-host and receiver pick on a running sender; back to automatic sends no pick; the Internet view (Tailscale, path, manual); media on by default with the adapter note asked once; the toggle restarts only a running sender and keeps the mute; Now Playing and artwork (key changes, stale keys, the picture not in the polled JSON, problem, no media system); settings loaded at start.
+  - commands: a bad address changes nothing; the address and media flag reach the next start; a port-less address gets 49000; the order of choose-host and receiver pick on a running sender; back to automatic sends no pick; the Internet view (Tailscale, path, manual); a status older than a manual pick keeps it, a phone's Connect ends it and the next restart (also one with no poll in between) starts with no host, a stop or quit with no poll in between saves that, a paused sender keeps it; media on by default, the adapter note asked again on window open and not on polls; a sender without its media system shows the engine's reason; the toggle restarts only a running sender and keeps the mute; Now Playing and artwork (key changes, stale keys, the picture not in the polled JSON, problem, no media system); settings loaded at start.
 - `bridge-engine`:
   - `receiver_path`: a host on a chosen port, an unchanged port is no reconnect, `None` goes back to 49000;
   - loopback `a_chosen_host_and_port_is_streamed_to_without_discovery`: a stored host on the receiver's ephemeral port streams with no Bonjour, `choose_host(None)` stops and choosing it again streams again;
   - `sender_media`: the status carries the media state that a tray reads.
 - Gates:
-  - `cargo test --workspace`: 680 passed, 0 failed (577 at the first M5 report, plus M3.7 and this branch);
+  - `cargo test --workspace`: 687 passed, 0 failed (577 at the first M5 report, plus M3.7 and this branch);
   - `cargo clippy --workspace --all-targets -- -D warnings`: clean;
   - `scripts/compat-check.sh` and `scripts/check-targets.sh`: OK (no wire format change).
 - Smoke launch (debug binary, quit by its PID):
   - the window rendered both new sections: the Internet card with the real Tailscale state, and Media control after scrolling;
   - `desktop.json` was not written;
   - the only sockets were mDNS (UDP 5353), with no 49000 or 49001.
+
+### Review fixes (PR #16)
+- **The manual address follows the engine.** A phone's Connect selects the phone's receiver in the engine and drops the chosen host, but the setting stayed on, so "Stream to" still said the address was used, the tag said "chosen", and the next restart (device or media toggle) sent the stream back to the address. Now, when a running sender streams to a target that is not the host, the app turns `useManualAddress` off and saves it (the address itself stays saved). This happens on every poll, at the top of every (re)start, and before Stop and Quit, so a restart, a stop or a quit right after a Connect follows the engine even without a poll in between. The status lags by up to a second, so for 2 s after Use (engine time, `SenderSnapshot::at`) the previous target does not count. A sender that streams nowhere (paused by a phone, or before its first status) keeps the pick. The hint under "Stream to" shows while the address is in use, or while it is chosen and the sender streams nowhere. Doing this in the app, not only in the window, fixes the hint, the tag, restarts and the next launch at once. Restarts follow the engine for the host only: the receiver they restore is still the saved "Stream to" pick (see Remaining gaps).
+- **The media note is fresh.** The adapter note was asked once per app session. It is now asked again whenever the window opens (`refresh_devices`, which the window calls on show and focus), so installing the adapter while the app runs clears the note the next time the window opens. Polls still do not ask. A variable such as `AUDIO_SUITE_MEDIAREMOTE_ADAPTER` set in a shell does not reach a running app; it needs a relaunch. A running sender whose media system failed to start now shows that error (`SenderSnapshot::media_error`) instead of the generic "Media control is not available.".
+- **The address field resyncs.** Escape, "Back to receivers", and leaving the field without Use now show the saved address again and clear the "invalid" mark. Clicking Use keeps the focus in the field (`mousedown` is prevented, since WebKit does not focus a button on click), so the typed text is applied rather than reset. Focus that moves from the field to Use with the keyboard and then elsewhere resets it too. A blur caused by the whole window losing focus keeps the text. There is no JS test harness; `app.js` was checked with `node --check` only.
 
 ### Screenshot (description)
 Debug build, `AUDIO_SUITE_OPEN_WINDOW=1`, idle (no sender started). Not committed, because it shows this machine's names.
@@ -140,6 +145,7 @@ Debug build, `AUDIO_SUITE_OPEN_WINDOW=1`, idle (no sender started). Not committe
 ### Remaining gaps
 - No Tailscale MagicDNS names in the Manual address. The Swift sender lets the system resolve them. Here the engine would need a resolver off the control thread, or a lookup in the Tailscale peer list (`InternetMode::addresses_for_host` exists but only serves the claim).
 - The Swift picker's list of Tailscale peers ("<name> — via Tailscale, online") and "Forget" for remote receivers are not in the window. "Stream to" lists only receivers found by Bonjour, plus the saved pick marked "(not visible)". A receiver the engine knows only by its tailnet addresses can still be streamed to: as the saved pick, automatically when it is the only one, or through the Manual address.
+- A phone's Connect is not written to the saved "Stream to" pick: the engine does not report its selection. When the saved pick names another receiver, a restart (device or media toggle) or the next launch goes back to that receiver instead of the phone. The manual address no longer adds to this.
 - No Internet quality picker on the Mac. The phone sets it, and the Mac follows.
 - While sending, two `tailscale status` pollers run: the window's (every 30 s) and the sender's (10 s while streaming).
 - mediaremote-adapter is still not bundled (bundle branch). Without it, Now Playing stays empty. The note in the window says where the app looks.

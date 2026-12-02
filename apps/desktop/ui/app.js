@@ -81,8 +81,11 @@ function renderSender(s, settings, devices) {
     receivers.push({ label: `${s.selectedReceiver} (not visible)`, value: s.selectedReceiver });
   }
   fillSelect($("receiver"), receivers, s.selectedReceiver ?? "");
-  const manual = state.internet.useManualAddress;
-  $("receiver-hint").textContent = manual ? `The manual address ${state.internet.manualAddress} is used instead.` : "";
+  // What the engine does: while it streams, only a target that is the
+  // manual address (a phone's Connect picks its own receiver instead).
+  const i = state.internet;
+  const manual = i.manualInUse || (i.useManualAddress && !s.streamingTo);
+  $("receiver-hint").textContent = manual ? `The manual address ${i.manualAddress} is used instead.` : "";
   $("receiver-hint").hidden = !manual;
   fillSelect($("quality"), state.qualities, s.quality);
   setSlider($("send-volume"), $("send-volume-value"), s.volume, "send");
@@ -136,6 +139,15 @@ function renderInternet(i) {
   if (document.activeElement !== input && !input.dataset.dirty) input.value = i.manualAddress ?? "";
   $("manual-tag").textContent = i.manualInUse ? "in use" : i.useManualAddress ? "chosen" : "";
   $("manual-back").hidden = !i.useManualAddress;
+}
+
+// Shows the saved address again and forgets what was typed (Escape, Back,
+// or leaving the field without Use).
+function resetManualAddress() {
+  const input = $("manual-address");
+  delete input.dataset.dirty;
+  input.removeAttribute("aria-invalid");
+  input.value = state?.internet.manualAddress ?? "";
 }
 
 async function useManualAddress() {
@@ -314,9 +326,29 @@ $("manual-address").addEventListener("input", (e) => {
   e.target.dataset.dirty = "1";
   e.target.removeAttribute("aria-invalid");
 });
-$("manual-address").addEventListener("keydown", (e) => { if (e.key === "Enter") useManualAddress(); });
+$("manual-address").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") useManualAddress();
+  else if (e.key === "Escape") resetManualAddress();
+});
+$("manual-address").addEventListener("blur", (e) => {
+  // Not when the whole window lost focus (typing resumes on return), nor
+  // when focus moves to Use, which applies what was typed.
+  if (!document.hasFocus() || e.relatedTarget === $("manual-use")) return;
+  if (e.target.dataset.dirty) resetManualAddress();
+});
+// A click on Use keeps the focus in the field (WebKit does not focus
+// buttons on click), so the blur above cannot reset the text first.
+$("manual-use").addEventListener("mousedown", (e) => e.preventDefault());
 $("manual-use").addEventListener("click", useManualAddress);
-$("manual-back").addEventListener("click", () => call("use_receivers"));
+// Focus that reached Use from the field (keyboard) and moves on elsewhere.
+$("manual-use").addEventListener("blur", (e) => {
+  if (!document.hasFocus() || e.relatedTarget === $("manual-address")) return;
+  if ($("manual-address").dataset.dirty) resetManualAddress();
+});
+$("manual-back").addEventListener("click", () => {
+  resetManualAddress();
+  call("use_receivers");
+});
 $("media-control").addEventListener("change", (e) => call("set_media_control", { enabled: e.target.checked }));
 
 function slider(id, name, command) {

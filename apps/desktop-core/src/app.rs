@@ -18,6 +18,11 @@ use crate::model::{
 use crate::model::CaptureDevice;
 use crate::settings::{parse_manual_address, Settings, SettingsStore};
 
+/// How long a running sender's status may still show the target it had
+/// before the app sent a manual address: the status is refreshed once a
+/// second (engine seconds, as [`SenderSnapshot::at`]).
+const STATUS_LAG: f64 = 2.0;
+
 /// "Launch at login" (the Tauri autostart plugin in the app).
 pub trait LoginItem: Send {
     fn set_enabled(&mut self, enabled: bool) -> Result<(), String>;
@@ -34,8 +39,13 @@ pub struct AppCore<E, S, L> {
     /// Last datagram count and time, for packets per second.
     last_datagrams: Option<(u64, f64)>,
     packets_per_second: f64,
-    /// [`Engine::media_note`], asked once.
+    /// [`Engine::media_note`], asked again when the window opens
+    /// ([`AppCore::refresh_devices`]), not on every poll.
     media_note: Option<Option<String>>,
+    /// When the manual address was last sent to the running sender
+    /// ([`SenderSnapshot::at`]); until [`STATUS_LAG`] later its status may
+    /// still show the previous target.
+    manual_sent_at: Option<f64>,
     /// The Now Playing artwork last shown: its key and the JPEG.
     artwork: Option<(String, Vec<u8>)>,
 }
@@ -66,6 +76,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             last_datagrams: None,
             packets_per_second: 0.0,
             media_note: None,
+            manual_sent_at: None,
             artwork: None,
         }
     }
@@ -109,6 +120,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
 
     pub fn state(&mut self) -> UiState {
         let snapshot = self.engine.sender_snapshot();
+        self.follow_sender_target(snapshot.as_ref());
         let sender = self.sender_view(snapshot.as_ref());
         let internet = self.internet_view(snapshot.as_ref());
         let media = self.media_view(snapshot.as_ref());
@@ -133,10 +145,40 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     }
 
     /// Enumerates the capture devices again (window opened, refresh asked,
-    /// or a start that names a device).
+    /// or a start that names a device). The media note is asked again too:
+    /// the adapter may have been installed while the app ran.
     pub fn refresh_devices(&mut self) -> CommandResult {
         self.devices = Some(self.engine.capture_devices());
+        self.media_note = None;
         Ok(self.state())
+    }
+
+    /// The manual address is only "chosen" while the engine streams to it.
+    /// A phone's Connect (or anything else that picks a receiver in the
+    /// engine) drops the engine's host; the setting follows, so the window
+    /// stops saying the address is used and a restart does not pull the
+    /// stream back to it. A status older than the last manual pick
+    /// ([`STATUS_LAG`]) and a sender that streams nowhere change nothing.
+    fn follow_sender_target(&mut self, snapshot: Option<&SenderSnapshot>) {
+        let Some(snapshot) = snapshot else { return };
+        let status = &snapshot.status;
+        if !self.settings.use_manual_address || status.host_target || status.streaming_to.is_none() {
+            return;
+        }
+        if self.manual_sent_at.is_some_and(|sent| snapshot.at < sent + STATUS_LAG) {
+            return;
+        }
+        self.settings.use_manual_address = false;
+        self.manual_sent_at = None;
+        // A failed write keeps the change in memory; the next save stores it.
+        let _ = self.save();
+    }
+
+    /// [`Self::follow_sender_target`] on a fresh snapshot (before a stop or
+    /// quit, which may come with no poll after a phone's Connect).
+    fn follow_running_sender(&mut self) {
+        let snapshot = self.engine.sender_snapshot();
+        self.follow_sender_target(snapshot.as_ref());
     }
 
     fn sender_view(&mut self, snapshot: Option<&SenderSnapshot>) -> SenderView {
@@ -229,8 +271,11 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             self.artwork = None;
             let note = if enabled {
                 // Asked for but not available (another platform, or the
-                // system refused): the engine said why at start.
-                self.media_note.get_or_insert_with(|| self.engine.media_note()).clone()
+                // system refused): the engine's own reason first.
+                snapshot
+                    .media_error
+                    .clone()
+                    .or_else(|| self.media_note.get_or_insert_with(|| self.engine.media_note()).clone())
             } else {
                 Some("Off: the phone's play / pause mutes this Mac instead.".into())
             }
@@ -318,13 +363,18 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             }
         }
         self.settings.sender_device = device;
+        // A restart keeps the session's mute (volume and quality are in the
+        // settings) and the engine's target (a phone may have left the
+        // manual address since the last poll).
+        let snapshot = self.engine.sender_snapshot();
+        self.follow_sender_target(snapshot.as_ref());
         self.save()?;
-        // A restart keeps the session's mute (volume and quality are in the settings).
-        let muted = self.engine.sender_snapshot().is_some_and(|s| s.status.muted);
+        let muted = snapshot.is_some_and(|s| s.status.muted);
         if self.sending() {
             self.engine.stop_sender();
         }
         self.last_datagrams = None;
+        self.manual_sent_at = None;
         self.engine.start_sender(self.sender_request())?;
         if muted {
             self.engine.sender_command(LocalCommand::SetMuted(true));
@@ -333,6 +383,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     }
 
     pub fn stop_sending(&mut self) -> CommandResult {
+        self.follow_running_sender();
         self.engine.stop_sender();
         Ok(self.state())
     }
@@ -399,8 +450,9 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         self.settings.manual_address = Some(address.to_string());
         self.settings.use_manual_address = true;
         self.save()?;
-        if self.sending() {
+        if let Some(snapshot) = self.engine.sender_snapshot() {
             self.engine.sender_choose_host(Some(address));
+            self.manual_sent_at = Some(snapshot.at);
         }
         Ok(self.state())
     }
@@ -491,6 +543,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
 
     /// Stops both sides (quit).
     pub fn shutdown(&mut self) {
+        self.follow_running_sender();
         self.engine.stop_sender();
         self.engine.stop_receiver();
     }

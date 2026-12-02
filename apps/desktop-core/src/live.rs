@@ -191,6 +191,14 @@ fn media_note() -> Option<String> {
     }
 }
 
+/// An engine error as a line for the window: capitalised, with a full stop.
+fn sentence(error: &str) -> String {
+    let error = error.trim().trim_end_matches('.');
+    let mut chars = error.chars();
+    let Some(first) = chars.next() else { return String::new() };
+    format!("{}{}.", first.to_uppercase(), chars.as_str())
+}
+
 /// Inputs, then outputs (captured as a loopback); a device that is both
 /// is listed once, as an input.
 fn capture_devices() -> Vec<CaptureDevice> {
@@ -366,7 +374,11 @@ impl Worker {
         config.tailscale_probe = Some(Arc::new(CliTailscaleProbe::new()));
         // Without a media system (turned off, or none here) the phone's
         // play / pause mutes instead.
-        let media = if request.media_control { platform_media_system().ok() } else { None };
+        let (media, media_error) = match request.media_control.then(platform_media_system) {
+            Some(Ok(system)) => (Some(system), None),
+            Some(Err(error)) => (None, Some(sentence(&error))),
+            None => (None, None),
+        };
         let source = capture.source.take().expect("a fresh capture has its source");
         let service = SenderService::start_with_media(config, source, browse_rx, Arc::clone(&self.clock), media)
             .map_err(|e| format!("sender: {e}"))?;
@@ -385,7 +397,7 @@ impl Worker {
         if registered != name {
             service.set_name(registered);
         }
-        self.sender = Some(SenderSession { service, capture, advertisement, browse });
+        self.sender = Some(SenderSession { service, capture, advertisement, browse, media_error });
         Ok(())
     }
 
@@ -407,6 +419,7 @@ impl Worker {
                 .device
                 .as_ref()
                 .is_some_and(|(_, counters)| counters.errors.load(Ordering::Relaxed) > 0),
+            media_error: session.media_error.clone(),
             at: self.clock.now(),
         })
     }
@@ -476,6 +489,8 @@ struct SenderSession {
     capture: Capture,
     advertisement: Box<dyn AdvertisementHandle>,
     browse: Sender<BrowseEvent>,
+    /// Why the media system asked for did not start.
+    media_error: Option<String>,
 }
 
 impl SenderSession {
@@ -634,5 +649,20 @@ impl ReceiverSession {
         drop(self.advertisement);
         self.playout.stop();
         self.receiver.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sentence;
+
+    #[test]
+    fn an_engine_error_reads_as_a_sentence() {
+        assert_eq!(
+            sentence("media control unavailable: mediaremote-adapter not found"),
+            "Media control unavailable: mediaremote-adapter not found."
+        );
+        assert_eq!(sentence("Already a sentence."), "Already a sentence.");
+        assert_eq!(sentence("  "), "");
     }
 }

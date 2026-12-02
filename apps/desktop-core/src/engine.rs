@@ -42,6 +42,9 @@ pub struct SenderSnapshot {
     /// The capture device stream reported an error (the receiver gets
     /// silence until the sender restarts).
     pub capture_failed: bool,
+    /// Why the sender started without the media system it was asked for
+    /// (`None`: it has one, or media control was off).
+    pub media_error: Option<String>,
     /// Monotonic seconds when the snapshot was taken (for rates).
     pub at: f64,
 }
