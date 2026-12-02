@@ -43,14 +43,25 @@ pub enum TailscaleState {
     /// Installed but not connected ("Stopped", "NeedsLogin", an error).
     NotRunning(String),
     Running,
+    /// The CLI gave no answer (did not start, timed out, or held its
+    /// output open): says nothing about Tailscale itself.
+    /// [`InternetMode::set_tailscale`] keeps the last definite state, so
+    /// one failed poll does not end a working tailnet stream.
+    ProbeFailed,
 }
 
 impl TailscaleState {
     /// Whether this computer may reach tailnet addresses: not when the CLI
     /// is missing or says Tailscale is not connected. `Unknown` (no probe,
-    /// or before its first poll) does not rule the tailnet out.
+    /// or before its first poll) and a failed poll do not rule the tailnet
+    /// out.
     pub fn tailnet_usable(&self) -> bool {
         !matches!(self, Self::NotInstalled | Self::NotRunning(_))
+    }
+
+    /// Whether this is an answer about Tailscale (not a failed poll).
+    pub fn is_definite(&self) -> bool {
+        !matches!(self, Self::ProbeFailed)
     }
 }
 
@@ -142,6 +153,11 @@ impl InternetMode {
     /// A poll result. Returns whether this computer's own tailnet addresses
     /// changed (the status reports them, so every phone must hear).
     pub fn set_tailscale(&mut self, state: TailscaleState, status: Option<TailscaleStatus>) -> bool {
+        if !state.is_definite() {
+            // A failed poll: keep the last definite state and status until
+            // the CLI answers again.
+            return false;
+        }
         self.tailscale_state = state;
         let own = status.as_ref().map(|s| s.self_addresses.clone()).unwrap_or_default();
         self.tailscale_status = status;
@@ -244,6 +260,7 @@ mod tests {
         assert!(TailscaleState::Running.tailnet_usable());
         assert!(!TailscaleState::NotInstalled.tailnet_usable());
         assert!(!TailscaleState::NotRunning("Stopped".into()).tailnet_usable());
+        assert!(TailscaleState::ProbeFailed.tailnet_usable());
     }
     const PHONE_TAILNET_V6: &str = "fd7a:115c:a1e0::20";
 
@@ -321,6 +338,11 @@ mod tests {
         mode.record_hello(&hello("Phone A", &[PHONE_TAILNET], None));
         let peer = mode.tailscale_status().unwrap().peers[0].clone();
         assert_eq!(mode.receiver_name_for(&peer), Some("Phone A"));
+        // A failed poll is no answer: the last definite state and status stay.
+        assert!(!mode.set_tailscale(TailscaleState::ProbeFailed, None));
+        assert_eq!(mode.tailscale_state(), &TailscaleState::Running);
+        assert_eq!(mode.own_tailnet_addresses(), ["100.64.0.1", "fd7a:115c:a1e0::1"]);
+        assert!(mode.tailscale_status().is_some());
         assert!(mode.set_tailscale(TailscaleState::NotRunning("Stopped".into()), None));
         assert!(mode.own_tailnet_addresses().is_empty());
     }

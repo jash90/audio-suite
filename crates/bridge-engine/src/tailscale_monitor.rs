@@ -5,8 +5,9 @@
 //! addresses must reach the phones before any stream so a phone can come
 //! back over the tailnet), once at start and at once on activation.
 //! Tolerates the CLI missing, Tailscale stopped or logged out, and a hung
-//! CLI (killed and given up on after [`CliTailscaleProbe::TIMEOUT`]). Read-only: never logs
-//! in or changes anything.
+//! CLI (killed and given up on after [`CliTailscaleProbe::TIMEOUT`]); a
+//! poll the CLI gives no answer to is [`TailscaleState::ProbeFailed`], not
+//! "stopped". Read-only: never logs in or changes anything.
 //!
 //! The system call sits behind [`TailscaleProbe`], so tests never run the
 //! real CLI.
@@ -126,7 +127,7 @@ impl TailscaleProbe for CliTailscaleProbe {
     fn poll(&self) -> TailscaleUpdate {
         let Some(path) = self.executable() else { return (TailscaleState::NotInstalled, None) };
         let Some(data) = self.run(path) else {
-            return (TailscaleState::NotRunning("CLI failed".into()), None);
+            return (TailscaleState::ProbeFailed, None);
         };
         match TailscaleStatus::parse(&data) {
             Some(status) if status.is_running() => (TailscaleState::Running, Some(status)),
@@ -291,7 +292,7 @@ mod tests {
         let hung = fake_cli("hung", "exec sleep 30");
         let probe = CliTailscaleProbe::with_candidates(vec![hung.clone()], Duration::from_millis(300));
         let start = Instant::now();
-        assert_eq!(probe.poll(), (TailscaleState::NotRunning("CLI failed".into()), None));
+        assert_eq!(probe.poll(), (TailscaleState::ProbeFailed, None));
         assert!(start.elapsed() < Duration::from_secs(10), "the hung CLI was killed");
         for path in [ok, stopped, hung] {
             let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -311,7 +312,7 @@ mod tests {
         for cli in [&hung_child, &lingering] {
             let probe = CliTailscaleProbe::with_candidates(vec![cli.clone()], Duration::from_millis(300));
             let start = Instant::now();
-            assert_eq!(probe.poll(), (TailscaleState::NotRunning("CLI failed".into()), None), "{cli:?}");
+            assert_eq!(probe.poll(), (TailscaleState::ProbeFailed, None), "{cli:?}");
             assert!(start.elapsed() < Duration::from_secs(10), "{cli:?} took {:?}", start.elapsed());
         }
         for path in [hung_child, lingering] {

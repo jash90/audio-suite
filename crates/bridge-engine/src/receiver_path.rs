@@ -279,6 +279,8 @@ mod tests {
 
     use discovery::ServiceInstance;
 
+    use crate::sender_internet::{InternetMode, TailscaleState};
+
     const SERVICE: &str = "Test Phone K7Q2";
     const RECEIVER_PORT: u16 = 49_000;
     const PHONE_LAN: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 20);
@@ -396,7 +398,8 @@ mod tests {
         assert!(rig.path.failover().is_some_and(|f| f.current() == Some(&Path::Local)));
     }
 
-    /// Tailscale stops on this computer while the audio is on the tailnet:
+    /// Tailscale stops on this computer while the audio is on the tailnet
+    /// (an explicit answer: not installed, or the CLI reports it stopped):
     /// the remote path goes away and the LAN takes over.
     #[test]
     fn tailscale_stopping_here_ends_the_tailnet_path() {
@@ -409,6 +412,33 @@ mod tests {
         rig.tailnet_usable = false;
         rig.poll(4.0);
         assert_eq!(rig.targets(), vec![Some(lan(RECEIVER_PORT)), Some(tailnet(RECEIVER_PORT)), Some(lan(RECEIVER_PORT))]);
+        assert_eq!(rig.path.path(), Some(&Path::Local));
+    }
+
+    /// The Tailscale CLI fails one poll (timeout, hung CLI) while the audio
+    /// is on the tailnet: no answer is not "stopped", the remote path stays.
+    #[test]
+    fn a_failed_tailscale_poll_keeps_the_tailnet_path() {
+        let mut mode = InternetMode::new();
+        mode.set_tailscale(TailscaleState::Running, None);
+        let mut rig = Rig::new();
+        rig.tailnet_usable = mode.tailscale_state().tailnet_usable();
+        rig.path.browse_event(resolved(vec![PHONE_LAN.into()]));
+        rig.session = Some(lan(50_001));
+        rig.poll(0.0);
+        rig.timeout(3.0);
+        assert_eq!(rig.path.path(), Some(&Path::Remote(PHONE_TAILNET.to_string())));
+        mode.set_tailscale(TailscaleState::ProbeFailed, None);
+        rig.tailnet_usable = mode.tailscale_state().tailnet_usable();
+        rig.poll(4.0);
+        rig.poll(8.0);
+        assert_eq!(rig.targets(), vec![Some(lan(RECEIVER_PORT)), Some(tailnet(RECEIVER_PORT))]);
+        assert_eq!(rig.path.path(), Some(&Path::Remote(PHONE_TAILNET.to_string())));
+        // An explicit stop still ends it.
+        mode.set_tailscale(TailscaleState::NotRunning("Stopped".into()), None);
+        rig.tailnet_usable = mode.tailscale_state().tailnet_usable();
+        rig.poll(9.0);
+        assert_eq!(rig.targets().last(), Some(&Some(lan(RECEIVER_PORT))));
         assert_eq!(rig.path.path(), Some(&Path::Local));
     }
 
