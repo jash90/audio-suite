@@ -2,9 +2,11 @@
 #
 # Linux jobs run on the self-hosted `audio-suite` runner, except for pull
 # requests from forks: those stay on GitHub-hosted runners so untrusted code
-# never executes on our hardware. macOS, Windows, iOS and the Swift compat job
-# stay GitHub-hosted. The self-hosted runner has the Linux build dependencies,
-# rustup (stable + nightly) and cargo-fuzz preinstalled and has no sudo.
+# never executes on our hardware. macOS, Windows, iOS and the Swift jobs
+# (compat, apple-bridge) stay GitHub-hosted. The Swift tree under apple/ is
+# not part of the Cargo workspace, so the Linux and Windows jobs ignore it.
+# The self-hosted runner has the Linux build dependencies, rustup (stable +
+# nightly) and cargo-fuzz preinstalled and has no sudo.
 name: ci
 
 on:
@@ -45,23 +47,42 @@ jobs:
       - run: cargo clippy --workspace --all-targets ${{ matrix.os != 'macos-15' && '--exclude suite-desktop' || '' }} -- -D warnings
 
   compat:
-    # Swift BridgeCore golden data, both directions. Needs the sibling
-    # mac-audio-bridge checkout at the commit the fixture was generated from.
+    # Swift BridgeCore golden data, both directions, against the Swift
+    # package in apple/mac-audio-bridge. The fixture stamp is the last commit
+    # that touched the Swift sources, so the full history is needed.
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
-          path: audio-suite
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ vars.MAC_AUDIO_BRIDGE_REPOSITORY || 'jash90/mac-audio-bridge' }}
-          ref: 03b821650cc78b2ea8dab5c9c9160f0db4148205
-          path: mac-audio-bridge
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: audio-suite
-      - run: audio-suite/scripts/compat-check.sh
+      - run: scripts/compat-check.sh
+
+  apple-bridge:
+    # The Swift side in apple/mac-audio-bridge: BridgeCore unit tests, then an
+    # unsigned build of the iOS Receiver for the Simulator (project generated
+    # by xcodegen from project.yml). Nothing is run on a device, no audio out.
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apple/mac-audio-bridge
+    steps:
+      - uses: actions/checkout@v4
+      - run: xcodebuild -version && swift --version
+      - name: BridgeCore tests
+        working-directory: apple/mac-audio-bridge/Packages/BridgeCore
+        run: swift test
+      - name: xcodegen
+        run: command -v xcodegen >/dev/null || brew install xcodegen
+      - run: xcodegen generate
+      - name: Receiver (iOS Simulator, unsigned)
+        run: >-
+          xcodebuild build -project MacAudioBridge.xcodeproj -scheme Receiver
+          -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath "$RUNNER_TEMP/mab-dd"
+          CODE_SIGNING_ALLOWED=NO
 
   targets-ios:
     runs-on: macos-15
