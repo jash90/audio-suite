@@ -4,3 +4,9 @@
 .DS_Store
 .claude/
 docs/briefs/
+
+# Xcode user state anywhere under apple/ (apple/mac-audio-bridge/.gitignore
+# also ignores its xcodegen-generated project and build output).
+xcuserdata/
+*.xcuserstate
+DerivedData/
