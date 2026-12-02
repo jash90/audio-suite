@@ -20,7 +20,10 @@ import Foundation
 /// envelopes stay `v: 1`); version 4 adds the phone microphone (`micStart`
 /// / `micStop` Mac → phone, `micState` phone → Mac); version 5 adds the
 /// Internet quality ladder (`setInternetQuality` phone → Mac,
-/// `SourceStatus.internetQuality`). A malformed frame
+/// `SourceStatus.internetQuality`); version 6 adds `PhoneHello.protocolVersion`
+/// (optional, so hello stays `v: 1`) and with it the larger artwork a Mac
+/// sends only to a phone reporting at least `largeArtworkVersion`
+/// (`NowPlayingInfo.artworkLimit(for:)`). A malformed frame
 /// is skipped (the length prefix keeps the stream in step); only an oversized
 /// or empty length is fatal, because the stream can no longer be trusted.
 ///
@@ -46,8 +49,9 @@ public enum ControlProtocol {
     /// Newest envelope version this build speaks (2: `media` / `nowPlaying`
     /// and `SourceStatus.protocolVersion`; 3: tailnet addresses, network and
     /// path, profile and data usage in hello / status; 4: the phone
-    /// microphone; 5: the Internet quality ladder).
-    public static let version = 5
+    /// microphone; 5: the Internet quality ladder; 6: the phone's version in
+    /// hello and the larger artwork).
+    public static let version = 6
     /// Oldest envelope version still accepted.
     public static let minimumVersion = 1
     /// First version with playback control (`media` / `nowPlaying`): the
@@ -61,6 +65,10 @@ public enum ControlProtocol {
     /// First version with the Internet quality ladder: the phone sends
     /// `setInternetQuality` only to a Mac reporting at least this.
     public static let internetQualityVersion = 5
+    /// First version that takes artwork up to `NowPlayingInfo.largeArtworkBytes`:
+    /// the Mac sends it only to a phone whose hello reports at least this
+    /// (older phones keep getting `NowPlayingInfo.maxArtworkBytes`).
+    public static let largeArtworkVersion = 6
     /// TCP port the Mac's control listener binds first (any free port if
     /// taken; Bonjour carries the real one).
     public static let preferredPort: UInt16 = 49_001
@@ -104,11 +112,17 @@ public struct PhoneHello: Codable, Equatable, Sendable {
     /// The phone's path is expensive (cellular, personal hotspot): the Mac
     /// uses the WAN profile.
     public var expensivePath: Bool?
+    /// The phone's `ControlProtocol.version` (version 6; absent from older
+    /// phones). An optional field, so hello keeps `v: 1` and older Macs
+    /// simply ignore it.
+    public var protocolVersion: Int?
 
     public init(
         phoneID: String, phoneName: String, receiverService: String,
-        tailnetAddresses: [String]? = nil, network: String? = nil, expensivePath: Bool? = nil
+        tailnetAddresses: [String]? = nil, network: String? = nil, expensivePath: Bool? = nil,
+        protocolVersion: Int? = nil
     ) {
+        self.protocolVersion = protocolVersion
         self.phoneID = phoneID
         self.phoneName = phoneName
         self.receiverService = receiverService

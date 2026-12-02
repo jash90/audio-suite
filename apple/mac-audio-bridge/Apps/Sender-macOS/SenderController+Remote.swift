@@ -62,7 +62,7 @@ extension SenderController {
             sendPendingClaim()
             remoteStateChanged(force: true)
             if case .some(let info) = media.currentForNewPhone {
-                controlServer?.send(.nowPlaying(info), to: id)
+                controlServer?.send(.nowPlaying(media.outgoing(info, for: hello)), to: id)
             }
             return
         }
@@ -186,8 +186,8 @@ extension SenderController {
 
     /// Sends what plays on this Mac to every phone that said hello.
     func broadcastNowPlaying(_ info: NowPlayingInfo?) {
-        for (id, hello) in sessions where hello != nil {
-            controlServer?.send(.nowPlaying(info), to: id)
+        for case (let id, let hello?) in sessions {
+            controlServer?.send(.nowPlaying(media.outgoing(info, for: hello)), to: id)
         }
     }
 

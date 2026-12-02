@@ -519,7 +519,8 @@ final class SourcesModel: ObservableObject {
         PhoneHello(
             phoneID: Self.phoneID, phoneName: helloName, receiverService: helloName,
             tailnetAddresses: tailnetAddresses.isEmpty ? nil : tailnetAddresses,
-            network: network.network, expensivePath: network.isExpensive)
+            network: network.network, expensivePath: network.isExpensive,
+            protocolVersion: ControlProtocol.version)
     }
 
     private func resendHello() {

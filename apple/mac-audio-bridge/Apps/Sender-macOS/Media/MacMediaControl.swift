@@ -49,6 +49,15 @@ final class MacMediaControl: ObservableObject {
     /// nothing observed yet).
     var currentForNewPhone: NowPlayingInfo?? { throttle.current }
 
+    /// `info` as the phone that sent `hello` receives it: the large artwork
+    /// only for a phone that takes it, else the compact one of the same
+    /// picture (none when `info` carries an older picture than the latest).
+    func outgoing(_ info: NowPlayingInfo?, for hello: PhoneHello) -> NowPlayingInfo? {
+        guard let info else { return nil }
+        let compact = info.artwork != nil && info.artwork == latest?.artwork ? latest?.compactArtwork : nil
+        return info.outgoing(limit: NowPlayingInfo.artworkLimit(for: hello), compactArtwork: compact)
+    }
+
     func perform(_ command: MediaCommand) {
         MediaCommandSender.send(command, isPlaying: latest?.snapshot?.isPlaying)
         refreshMethod()

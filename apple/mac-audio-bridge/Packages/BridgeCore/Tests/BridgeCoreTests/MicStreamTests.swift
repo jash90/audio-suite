@@ -122,14 +122,14 @@ struct MicControlTests {
 
     @Test("Version gating: v4 is the mic version; a mic message under an older envelope is malformed")
     func versionGating() {
-        #expect(ControlProtocol.version == 5)
+        #expect(ControlProtocol.version == 6)
         #expect(ControlProtocol.micVersion == 4)
         #expect(ControlProtocol.mediaVersion == 2)
         for text in [#"{"v":3,"type":"micStart"}"#, #"{"v":3,"type":"micState","mic":{"armed":true,"sending":true,"muted":false}}"#, #"{"v":4,"type":"micState"}"#] {
             #expect(throws: ControlProtocolError.malformed) { try ControlMessage.decode(payload: Data(text.utf8)) }
         }
-        #expect(throws: ControlProtocolError.versionMismatch(6)) {
-            try ControlMessage.decode(payload: Data(#"{"v":6,"type":"micStart"}"#.utf8))
+        #expect(throws: ControlProtocolError.versionMismatch(7)) {
+            try ControlMessage.decode(payload: Data(#"{"v":7,"type":"micStart"}"#.utf8))
         }
         // Older messages keep their envelope versions.
         #expect(ControlMessage.connect.requiredVersion == 1)

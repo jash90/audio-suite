@@ -34,16 +34,22 @@ public struct NowPlayingInfo: Codable, Equatable, Sendable {
     public var duration: Double?
     /// Position when the message was built, seconds.
     public var elapsed: Double?
-    /// Small JPEG (at most `NowPlayingInfo.maxArtworkBytes`).
+    /// JPEG, at most `NowPlayingInfo.maxArtworkBytes`, or
+    /// `largeArtworkBytes` for a phone that takes it (`artworkLimit(for:)`).
     public var artwork: Data?
     /// The Mac can send playback commands right now (false: its method needs
     /// a permission, e.g. Accessibility for media keys). The phone then falls
     /// back to muting.
     public var canControl: Bool
 
-    /// Keeps a `nowPlaying` frame far below `ControlProtocol.maxFrameBytes`
-    /// (base64 grows by a third).
+    /// Artwork every phone gets: keeps a `nowPlaying` frame far below
+    /// `ControlProtocol.maxFrameBytes` (base64 grows by a third).
     public static let maxArtworkBytes = 24 * 1024
+    /// Artwork for a phone at `ControlProtocol.largeArtworkVersion` or later
+    /// on an inexpensive path. Base64 (≈ 54.6 KiB, plus about 1.6 % for the
+    /// escaped "/") still leaves ≈ 9 KiB of the 64 KiB frame for the rest;
+    /// `outgoing(limit:compactArtwork:)` checks the real frame anyway.
+    public static let largeArtworkBytes = 40 * 1024
 
     public init(
         title: String, artist: String? = nil, album: String? = nil, app: String? = nil,
@@ -59,6 +65,33 @@ public struct NowPlayingInfo: Codable, Equatable, Sendable {
         self.elapsed = elapsed
         self.artwork = artwork
         self.canControl = canControl
+    }
+
+    /// The artwork budget for one phone: `largeArtworkBytes` when its hello
+    /// reports `ControlProtocol.largeArtworkVersion` or later and its path is
+    /// not expensive (cellular, hotspot), else `maxArtworkBytes`.
+    public static func artworkLimit(for hello: PhoneHello?) -> Int {
+        guard let hello, (hello.protocolVersion ?? 1) >= ControlProtocol.largeArtworkVersion,
+              hello.expensivePath != true
+        else { return maxArtworkBytes }
+        return largeArtworkBytes
+    }
+
+    /// This value as one phone receives it: `artwork` when it fits `limit`,
+    /// else `compactArtwork` (the same picture within `maxArtworkBytes`) when
+    /// that fits, else none. The artwork is also dropped when the whole frame
+    /// would exceed `ControlProtocol.maxFrameBytes` (a peer closes the
+    /// connection on an oversized frame).
+    public func outgoing(limit: Int, compactArtwork: Data?) -> NowPlayingInfo {
+        var info = self
+        let candidates = [artwork, compactArtwork].compactMap { $0 }.filter { $0.count <= limit }
+        info.artwork = nil
+        for candidate in candidates {
+            info.artwork = candidate
+            if ControlMessage.nowPlaying(info).payload().count <= ControlProtocol.maxFrameBytes { return info }
+        }
+        info.artwork = nil
+        return info
     }
 
     /// Everything but the position, which moves on its own while playing.

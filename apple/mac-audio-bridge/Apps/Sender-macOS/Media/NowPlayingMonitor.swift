@@ -1,7 +1,5 @@
 import BridgeCore
 import Foundation
-import ImageIO
-import UniformTypeIdentifiers
 import os
 
 /// Reads what plays on this Mac. Since macOS 15.4 MediaRemote only answers
@@ -12,14 +10,17 @@ import os
 /// needed. The child is restarted with a backoff when it exits.
 ///
 /// State is confined to `queue`; samples go out through the `@Sendable`
-/// callback (the owner hops to the main actor). Artwork is shrunk to a small
-/// JPEG here, off the main thread, and only when it changes.
+/// callback (the owner hops to the main actor). Artwork is shrunk to a JPEG
+/// here (`ArtworkThumbnail`), off the main thread, and only when it changes.
 final class NowPlayingMonitor: @unchecked Sendable {
     struct Sample: Sendable {
         /// nil: nothing plays (no player reports a title).
         var snapshot: MediaRemoteAdapterStream.Snapshot?
-        /// JPEG of at most `NowPlayingInfo.maxArtworkBytes`.
+        /// JPEG of at most `NowPlayingInfo.largeArtworkBytes`.
         var artwork: Data?
+        /// The same artwork within `NowPlayingInfo.maxArtworkBytes`, for
+        /// phones that do not take the larger one.
+        var compactArtwork: Data?
     }
 
     enum Event: Sendable {
@@ -30,7 +31,6 @@ final class NowPlayingMonitor: @unchecked Sendable {
 
     private static let perlPath = "/usr/bin/perl"
     private static let backoff: [TimeInterval] = [1, 2, 5, 15, 60]
-    private static let artworkPixels = 200
 
     private let queue = DispatchQueue(label: "dev.jash90.MacAudioBridge.now-playing")
     private let logger = Logger(subsystem: "dev.jash90.MacAudioBridge", category: "now-playing")
@@ -45,7 +45,7 @@ final class NowPlayingMonitor: @unchecked Sendable {
     private var failures = 0
     private var startedAt = Date.distantPast
     private var artworkSource: String?
-    private var artworkJPEG: Data?
+    private var artworkVariants: ArtworkThumbnail.Variants?
 
     init(onEvent: @escaping @Sendable (Event) -> Void) {
         self.onEvent = onEvent
@@ -115,7 +115,8 @@ final class NowPlayingMonitor: @unchecked Sendable {
             guard !line.isEmpty else { continue }
             do {
                 let snapshot = try stream.consume(line: Data(line))
-                sample = Sample(snapshot: snapshot, artwork: artwork(for: snapshot))
+                let artwork = artwork(for: snapshot)
+                sample = Sample(snapshot: snapshot, artwork: artwork?.large, compactArtwork: artwork?.compact)
             } catch {
                 logger.debug("Skipped an adapter line")
             }
@@ -151,38 +152,13 @@ final class NowPlayingMonitor: @unchecked Sendable {
     }
 
     /// The shrunk artwork, recomputed only when the adapter's data changes.
-    private func artwork(for snapshot: MediaRemoteAdapterStream.Snapshot?) -> Data? {
+    private func artwork(for snapshot: MediaRemoteAdapterStream.Snapshot?) -> ArtworkThumbnail.Variants? {
         let source = snapshot?.artworkBase64
         if source != artworkSource {
             artworkSource = source
-            artworkJPEG = source.flatMap { Data(base64Encoded: $0) }.flatMap(Self.thumbnail)
+            artworkVariants = source.flatMap { Data(base64Encoded: $0) }.flatMap(ArtworkThumbnail.variants)
         }
-        return artworkJPEG
-    }
-
-    private static func thumbnail(_ data: Data) -> Data? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        var pixels = artworkPixels
-        while pixels >= 64 {
-            let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: pixels,
-            ]
-            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-                return nil
-            }
-            let output = NSMutableData()
-            guard let destination = CGImageDestinationCreateWithData(
-                output, UTType.jpeg.identifier as CFString, 1, nil)
-            else { return nil }
-            CGImageDestinationAddImage(
-                destination, image, [kCGImageDestinationLossyCompressionQuality: 0.7] as CFDictionary)
-            guard CGImageDestinationFinalize(destination) else { return nil }
-            if output.length <= NowPlayingInfo.maxArtworkBytes { return output as Data }
-            pixels /= 2
-        }
-        return nil
+        return artworkVariants
     }
 
     // MARK: - Nonisolated factories (Foundation calls them on its own threads)

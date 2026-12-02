@@ -26,7 +26,7 @@ struct MediaControlTests {
 
     @Test("Version 1 messages keep v:1 on the wire, the new ones carry v:2")
     func perMessageVersion() throws {
-        #expect(ControlProtocol.version == 5)
+        #expect(ControlProtocol.version == 6)
         for message in ControlProtocolTests.allMessages {
             #expect(message.requiredVersion == 1)
             let probe = try JSONSerialization.jsonObject(with: message.payload()) as? [String: Any]

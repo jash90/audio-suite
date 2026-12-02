@@ -84,17 +84,36 @@ struct StatusDot: View {
 }
 
 /// The Mac's artwork (JPEG from Now Playing) or a gradient placeholder.
+/// Square art fills the card; other shapes (a 16:9 video thumbnail) are shown
+/// whole over a blurred fill of themselves. Before, a wide picture made the
+/// card grow past its frame (≈ 348 pt for 16:9 in the 196 pt card) and was
+/// upscaled by that much more.
 struct ArtworkView: View {
     let artwork: Data?
     var symbol = "music.note"
     var cornerRadius: CGFloat = 28
 
     var body: some View {
-        Group {
+        // Color.clear takes exactly the proposed frame; the picture is laid out
+        // inside it and clipped, so a wide image cannot widen the card.
+        Color.clear.overlay {
             if let artwork, let image = UIImage(data: artwork) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
+                if Self.isSquare(image.size) {
+                    Self.picture(image)
+                        .scaledToFill()
+                } else {
+                    // Not a ZStack: it would size both layers to the filled
+                    // picture, so the "fit" one would fill (and crop) too.
+                    Self.picture(image)
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background {
+                            Self.picture(image)
+                                .scaledToFill()
+                                .blur(radius: 18, opaque: true)
+                                .overlay(Color.black.opacity(0.25))
+                        }
+                }
             } else {
                 Brand.gradient
                     .overlay {
@@ -109,6 +128,20 @@ struct ArtworkView: View {
         }
         .clipShape(.rect(cornerRadius: cornerRadius, style: .continuous))
         .accessibilityHidden(true)
+    }
+
+    /// Within 5 % of square.
+    static func isSquare(_ size: CGSize) -> Bool {
+        let longest = max(size.width, size.height)
+        return longest > 0 && abs(size.width - size.height) <= longest * 0.05
+    }
+
+    /// Smooth (not blocky) scaling of a small picture.
+    private static func picture(_ image: UIImage) -> some View {
+        Image(uiImage: image)
+            .resizable()
+            .interpolation(.high)
+            .antialiased(true)
     }
 }
 

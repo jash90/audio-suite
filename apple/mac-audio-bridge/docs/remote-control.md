@@ -27,7 +27,7 @@ malformed frame is skipped; a zero or oversized length closes the connection.
 | Mac → phone | `status{…}` | on change + every 2 s: streaming to you, playing, output name, volume, mute, quality, problem |
 | Mac → phone | `claim` | the Mac's user selected our output: the phone switches to this Mac |
 | phone → Mac | `media{media}` (v2) | `play` / `pause` / `togglePlayPause` / `nextTrack` / `previousTrack` for the Mac's Now Playing app |
-| Mac → phone | `nowPlaying{nowPlaying?}` (v2) | on change (throttled, max 2/s; position advancing is not a change, a seek is) and after hello: title, artist, album, app, isPlaying, duration, elapsed, artwork (≤ 24 KB JPEG), canControl; absent = nothing plays |
+| Mac → phone | `nowPlaying{nowPlaying?}` (v2) | on change (throttled, max 2/s; position advancing is not a change, a seek is) and after hello: title, artist, album, app, isPlaying, duration, elapsed, artwork (JPEG, ≤ 24 KiB; ≤ 40 KiB for a v6 phone off an expensive path, see version 6 below), canControl; absent = nothing plays |
 
 Version 2 (M9): `v` is the version that introduced each message, so version 1 messages still
 go out as `v:1` and a v1 Mac (Sender 0.5.0) keeps working with a v2 phone. `status` carries
@@ -38,6 +38,16 @@ Version 3 (M7, Internet mode): optional `hello` / `status` fields (tailnet addre
 expensive path, stream path / profile, data usage), so those envelopes still go out as `v:1`;
 the Mac reports `protocolVersion: 3`. Bonjour TXT `v` is `2` (the phone hides TXT `1` Macs:
 their audio datagrams are older than v4 anyway). See [internet-mode.md](internet-mode.md).
+
+Version 6 (artwork): `hello` gains an optional `protocolVersion` (the phone's
+`ControlProtocol.version`; the envelope stays `v:1`, older Macs ignore the field). The Mac
+shrinks the Now Playing artwork once per change (`ArtworkThumbnail`: up to 600 px on the
+longest side, JPEG quality 0.7 → 0.5 → 0.35 before the size drops by a quarter; a JPEG source
+already within size and budget is passed through) into a large copy (≤ 40 KiB) and a compact
+one (≤ 24 KiB). Only a phone whose hello reports `protocolVersion >= 6` and no expensive path
+gets the large one (`NowPlayingInfo.artworkLimit(for:)`); every other phone, including 0.7.0,
+keeps getting ≤ 24 KiB. The Mac also drops the artwork from a frame that would exceed 64 KiB
+(`NowPlayingInfo.outgoing(limit:compactArtwork:)`).
 
 ## Arbitration (`SourceArbiter`, phone side, pure and tested)
 
