@@ -28,7 +28,9 @@ use std::time::{Duration, Instant};
 
 use bridge_proto::media::{MediaCommand, MediaRemoteAdapterStream};
 
-use crate::now_playing::{artwork_variants, ArtworkCache, ArtworkVariants, MediaSystem, NowPlayingEvent, NowPlayingSample};
+use crate::now_playing::{
+    artwork_variants, ArtworkCache, ArtworkSource, ArtworkVariants, MediaSystem, NowPlayingEvent, NowPlayingSample,
+};
 
 const PERL: &str = "/usr/bin/perl";
 const SCRIPT: &str = "mediaremote-adapter.pl";
@@ -398,6 +400,10 @@ extern "C" {
     fn CFDataCreateMutable(allocator: CFTypeRef, capacity: CFIndex) -> CFTypeRef;
     fn CFDataGetLength(data: CFTypeRef) -> CFIndex;
     fn CFDataGetBytePtr(data: CFTypeRef) -> *const u8;
+    fn CFDictionaryGetValue(dictionary: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
+    fn CFGetTypeID(value: CFTypeRef) -> usize;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFNumberGetValue(number: CFTypeRef, number_type: CFIndex, value: *mut c_void) -> bool;
     fn CFDictionaryCreate(
         allocator: CFTypeRef,
         keys: *const CFTypeRef,
@@ -420,7 +426,13 @@ extern "C" {
     static kCGImageSourceCreateThumbnailWithTransform: CFTypeRef;
     static kCGImageSourceThumbnailMaxPixelSize: CFTypeRef;
     static kCGImageDestinationLossyCompressionQuality: CFTypeRef;
+    static kCGImagePropertyPixelWidth: CFTypeRef;
+    static kCGImagePropertyPixelHeight: CFTypeRef;
+    static kCGImagePropertyOrientation: CFTypeRef;
     fn CGImageSourceCreateWithData(data: CFTypeRef, options: CFTypeRef) -> CFTypeRef;
+    fn CGImageSourceGetCount(source: CFTypeRef) -> usize;
+    fn CGImageSourceGetType(source: CFTypeRef) -> CFTypeRef;
+    fn CGImageSourceCopyPropertiesAtIndex(source: CFTypeRef, index: usize, options: CFTypeRef) -> CFTypeRef;
     fn CGImageSourceCreateThumbnailAtIndex(source: CFTypeRef, index: usize, options: CFTypeRef) -> CFTypeRef;
     fn CGImageDestinationCreateWithData(data: CFTypeRef, kind: CFTypeRef, count: usize, options: CFTypeRef) -> CFTypeRef;
     fn CGImageDestinationAddImage(destination: CFTypeRef, image: CFTypeRef, properties: CFTypeRef);
@@ -434,6 +446,7 @@ extern "C" {
 
 const UTF8: u32 = 0x0800_0100;
 const NUMBER_SINT32: CFIndex = 3;
+const NUMBER_SINT64: CFIndex = 4;
 const NUMBER_FLOAT64: CFIndex = 13;
 
 /// A +1 Core Foundation reference, released on drop.
@@ -476,34 +489,101 @@ fn cf_dictionary(pairs: &[(CFTypeRef, CFTypeRef)]) -> Option<Owned> {
     })
 }
 
-/// Swift `NowPlayingMonitor.thumbnail`: JPEGs (quality 0.7) of the
-/// artwork, sized by [`artwork_variants`]: within
-/// [`NowPlayingInfo::LARGE_ARTWORK_BYTES`] and within
-/// [`NowPlayingInfo::MAX_ARTWORK_BYTES`].
+/// Swift `ArtworkThumbnail.variants`: JPEGs of the artwork by
+/// [`artwork_variants`] (the 600 px / quality ladder of [`fit_artwork`]),
+/// within [`NowPlayingInfo::LARGE_ARTWORK_BYTES`] and within
+/// [`NowPlayingInfo::MAX_ARTWORK_BYTES`]. `None`: not an image, or nothing
+/// fits.
+///
+/// [`fit_artwork`]: crate::now_playing::fit_artwork
+/// [`NowPlayingInfo::LARGE_ARTWORK_BYTES`]: bridge_proto::media::NowPlayingInfo::LARGE_ARTWORK_BYTES
+/// [`NowPlayingInfo::MAX_ARTWORK_BYTES`]: bridge_proto::media::NowPlayingInfo::MAX_ARTWORK_BYTES
 pub fn artwork_thumbnail(image: &[u8]) -> Option<ArtworkVariants> {
-    // SAFETY: valid pointer and length.
-    let data = Owned::new(unsafe { CFDataCreate(std::ptr::null(), image.as_ptr(), image.len() as CFIndex) })?;
-    // SAFETY: a valid CFData; no options.
-    let source = Owned::new(unsafe { CGImageSourceCreateWithData(data.0, std::ptr::null()) })?;
-    artwork_variants(|pixels| jpeg_thumbnail(&source, pixels))
+    artwork_variants(&ImageIoSource::new(image)?)
 }
 
-fn jpeg_thumbnail(source: &Owned, pixels: u32) -> Option<Vec<u8>> {
-    let pixels = pixels as i32;
-    let quality = 0.7f64;
+/// An image decoded lazily by ImageIO, with what Swift
+/// `ArtworkThumbnail.jpeg` reads from its properties.
+struct ImageIoSource<'a> {
+    data: &'a [u8],
+    source: Owned,
+    /// Pixels (0: unknown), before the EXIF orientation is applied.
+    width: u32,
+    height: u32,
+    /// A JPEG with orientation 1 (or none): it may be sent as is.
+    upright_jpeg: bool,
+}
+
+impl<'a> ImageIoSource<'a> {
+    /// `None`: not an image (no CGImageSource, or no image in it).
+    fn new(data: &'a [u8]) -> Option<Self> {
+        // SAFETY: valid pointer and length; CFDataCreate copies the bytes.
+        let cf_data = Owned::new(unsafe { CFDataCreate(std::ptr::null(), data.as_ptr(), data.len() as CFIndex) })?;
+        // SAFETY: a valid CFData; no options.
+        let source = Owned::new(unsafe { CGImageSourceCreateWithData(cf_data.0, std::ptr::null()) })?;
+        // SAFETY: a valid CGImageSource.
+        if unsafe { CGImageSourceGetCount(source.0) } == 0 {
+            return None;
+        }
+        // SAFETY: a valid CGImageSource; the copied dictionary is owned (and
+        // may be missing: Swift reads `?? [:]`).
+        let properties = Owned::new(unsafe { CGImageSourceCopyPropertiesAtIndex(source.0, 0, std::ptr::null()) });
+        // SAFETY: framework constants.
+        let (width_key, height_key, orientation_key) =
+            unsafe { (kCGImagePropertyPixelWidth, kCGImagePropertyPixelHeight, kCGImagePropertyOrientation) };
+        let property = |key| properties.as_ref().and_then(|p| int_value(p, key));
+        let side = |key| property(key).and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
+        let (width, height) = (side(width_key), side(height_key));
+        let orientation = property(orientation_key).unwrap_or(1);
+        // SAFETY: a valid CGImageSource; the type is borrowed (Get rule).
+        let kind = unsafe { CGImageSourceGetType(source.0) };
+        let is_jpeg = cf_string_value(kind).is_some_and(|t| t.eq_ignore_ascii_case("public.jpeg"));
+        Some(Self { data, source, width, height, upright_jpeg: is_jpeg && orientation == 1 })
+    }
+}
+
+impl ArtworkSource for ImageIoSource<'_> {
+    type Thumbnail = Owned;
+
+    fn longest_side(&self) -> u32 {
+        self.width.max(self.height)
+    }
+
+    fn as_is(&self) -> Option<&[u8]> {
+        self.upright_jpeg.then_some(self.data)
+    }
+
+    /// Swift `ArtworkThumbnail.thumbnail`: EXIF orientation applied, aspect
+    /// ratio kept, longest side at most `pixels` (never upscaled).
+    fn thumbnail(&self, pixels: u32) -> Option<Owned> {
+        let pixels = i32::try_from(pixels).ok()?;
+        // SAFETY: CF calls with valid arguments; every +1 result is wrapped
+        // in `Owned`, the statics are framework constants.
+        unsafe {
+            let size = Owned::new(CFNumberCreate(std::ptr::null(), NUMBER_SINT32, (&pixels as *const i32).cast()))?;
+            let options = cf_dictionary(&[
+                (kCGImageSourceCreateThumbnailFromImageAlways, kCFBooleanTrue),
+                (kCGImageSourceCreateThumbnailWithTransform, kCFBooleanTrue),
+                (kCGImageSourceThumbnailMaxPixelSize, size.0),
+            ])?;
+            Owned::new(CGImageSourceCreateThumbnailAtIndex(self.source.0, 0, options.0))
+        }
+    }
+
+    /// Swift `ArtworkThumbnail.encode`.
+    fn encode(&self, image: &Owned, quality: f64) -> Option<Vec<u8>> {
+        encode_image(image, "public.jpeg", quality)
+    }
+}
+
+/// `image` (a CGImage) as the image file type `kind` (a UTI).
+fn encode_image(image: &Owned, kind: &str, quality: f64) -> Option<Vec<u8>> {
     // SAFETY: CF calls with valid arguments; every +1 result is wrapped in
     // `Owned`, the statics are framework constants.
     unsafe {
-        let size = Owned::new(CFNumberCreate(std::ptr::null(), NUMBER_SINT32, (&pixels as *const i32).cast()))?;
-        let options = cf_dictionary(&[
-            (kCGImageSourceCreateThumbnailFromImageAlways, kCFBooleanTrue),
-            (kCGImageSourceCreateThumbnailWithTransform, kCFBooleanTrue),
-            (kCGImageSourceThumbnailMaxPixelSize, size.0),
-        ])?;
-        let image = Owned::new(CGImageSourceCreateThumbnailAtIndex(source.0, 0, options.0))?;
         let output = Owned::new(CFDataCreateMutable(std::ptr::null(), 0))?;
-        let jpeg = cf_string("public.jpeg")?;
-        let destination = Owned::new(CGImageDestinationCreateWithData(output.0, jpeg.0, 1, std::ptr::null()))?;
+        let kind = cf_string(kind)?;
+        let destination = Owned::new(CGImageDestinationCreateWithData(output.0, kind.0, 1, std::ptr::null()))?;
         let quality = Owned::new(CFNumberCreate(std::ptr::null(), NUMBER_FLOAT64, (&quality as *const f64).cast()))?;
         let properties = cf_dictionary(&[(kCGImageDestinationLossyCompressionQuality, quality.0)])?;
         CGImageDestinationAddImage(destination.0, image.0, properties.0);
@@ -516,6 +596,36 @@ fn jpeg_thumbnail(source: &Owned, pixels: u32) -> Option<Vec<u8>> {
             return None;
         }
         Some(std::slice::from_raw_parts(bytes, length).to_vec())
+    }
+}
+
+/// Swift `properties[key] as? Int`: the value when it is a CFNumber that
+/// converts to an integer exactly.
+fn int_value(dictionary: &Owned, key: CFTypeRef) -> Option<i64> {
+    // SAFETY: a valid CFDictionary; the value is borrowed (Get rule) and
+    // read as a number only after its type is checked.
+    unsafe {
+        let value = CFDictionaryGetValue(dictionary.0, key);
+        if value.is_null() || CFGetTypeID(value) != CFNumberGetTypeID() {
+            return None;
+        }
+        let mut number = 0i64;
+        CFNumberGetValue(value, NUMBER_SINT64, (&mut number as *mut i64).cast()).then_some(number)
+    }
+}
+
+/// A borrowed CFString's text (`None`: null or not convertible).
+fn cf_string_value(string: CFTypeRef) -> Option<String> {
+    if string.is_null() {
+        return None;
+    }
+    let mut buffer = vec![0 as std::ffi::c_char; 256];
+    // SAFETY: a valid CFString (the caller's), a buffer of the given size.
+    unsafe {
+        if !CFStringGetCString(string, buffer.as_mut_ptr(), buffer.len() as CFIndex, UTF8) {
+            return None;
+        }
+        Some(CStr::from_ptr(buffer.as_ptr()).to_string_lossy().into_owned())
     }
 }
 
@@ -544,6 +654,7 @@ pub fn app_name(bundle_identifier: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::now_playing::{fit_artwork, ARTWORK_PIXELS};
     use bridge_proto::media::NowPlayingInfo;
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -656,6 +767,151 @@ mod tests {
         let compact = variants.compact.expect("a compact thumbnail");
         assert_eq!(&compact[..3], &[0xFF, 0xD8, 0xFF]);
         assert!(compact.len() <= NowPlayingInfo::MAX_ARTWORK_BYTES, "{} bytes", compact.len());
+    }
+
+    /// Swift `ArtworkTests.image` as an uncompressed 24-bit BMP: smooth
+    /// gradients plus seeded pixel noise, so JPEG sizes behave like a photo.
+    fn picture_bmp(width: u32, height: u32, noise: i64, seed: u64) -> Vec<u8> {
+        let mut state = seed;
+        let mut pixels = vec![[0u8; 3]; (width * height) as usize];
+        let (w, h) = (i64::from(width), i64::from(height));
+        for y in 0..h {
+            for x in 0..w {
+                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                let jitter = (state >> 58) as i64 * noise / 64 - noise / 2;
+                let clamp = |v: i64| v.clamp(0, 255) as u8;
+                pixels[(y * w + x) as usize] = [
+                    clamp(x * 255 / w + jitter),
+                    clamp(y * 255 / h - jitter),
+                    clamp(((x / 7 + y / 5) % 2) * 120 + 60 + jitter),
+                ];
+            }
+        }
+        let row = (width * 3).div_ceil(4) * 4;
+        let size = row * height;
+        let mut out = Vec::with_capacity(54 + size as usize);
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&(54 + size).to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&54u32.to_le_bytes());
+        out.extend_from_slice(&40u32.to_le_bytes());
+        out.extend_from_slice(&(width as i32).to_le_bytes());
+        out.extend_from_slice(&(height as i32).to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&24u16.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&[0; 16]);
+        // Bottom-up rows of BGR, each padded to 4 bytes.
+        for y in (0..height).rev() {
+            let start = out.len();
+            for x in 0..width {
+                let [r, g, b] = pixels[(y * width + x) as usize];
+                out.extend_from_slice(&[b, g, r]);
+            }
+            out.resize(start + row as usize, 0);
+        }
+        out
+    }
+
+    /// Swift `ArtworkTests.encoded`: `image` (any format ImageIO reads)
+    /// re-encoded at its own size as `kind`.
+    fn encoded(image: &[u8], kind: &str, quality: f64) -> Vec<u8> {
+        let source = ImageIoSource::new(image).expect("an image");
+        let full = source.thumbnail(source.longest_side()).expect("a full-size image");
+        encode_image(&full, kind, quality).expect("encoded")
+    }
+
+    /// Swift `ArtworkTests.size(of:)`: width, height, is a JPEG.
+    fn size_of(data: &[u8]) -> (u32, u32, bool) {
+        let source = ImageIoSource::new(data).expect("an image");
+        (source.width, source.height, source.as_is().is_some())
+    }
+
+    /// Swift `ArtworkTests.thumbnailBytes`.
+    fn thumbnail_bytes(data: &[u8], pixels: u32, quality: f64) -> usize {
+        let source = ImageIoSource::new(data).expect("an image");
+        source.encode(&source.thumbnail(pixels).expect("a thumbnail"), quality).expect("a JPEG").len()
+    }
+
+    /// Swift `ArtworkTests.wide`: a 16:9 JPEG (YouTube-style artwork).
+    fn wide() -> Vec<u8> {
+        encoded(&picture_bmp(1280, 720, 60, 1), "public.jpeg", 0.9)
+    }
+
+    #[test]
+    fn wide_source_keeps_its_aspect_at_600_px() {
+        let variants = artwork_thumbnail(&wide()).expect("a thumbnail");
+        assert_eq!(size_of(&variants.large), (ARTWORK_PIXELS, 338, true));
+        assert!(variants.large.len() <= NowPlayingInfo::LARGE_ARTWORK_BYTES, "{} bytes", variants.large.len());
+        let compact = variants.compact.expect("a compact thumbnail");
+        assert!(compact.len() <= NowPlayingInfo::MAX_ARTWORK_BYTES, "{} bytes", compact.len());
+        let (width, height, is_jpeg) = size_of(&compact);
+        assert!(is_jpeg);
+        assert!(width >= 337, "{width}x{height}");
+        // 16:9 within a pixel of rounding.
+        assert!((i64::from(width) * 9 - i64::from(height) * 16).abs() <= 16, "{width}x{height}");
+    }
+
+    #[test]
+    fn quality_drops_before_pixels() {
+        let wide = wide();
+        let at_035 = thumbnail_bytes(&wide, 600, 0.35);
+        assert!(at_035 < thumbnail_bytes(&wide, 600, 0.7));
+        let source = ImageIoSource::new(&wide).unwrap();
+        let output = fit_artwork(&source, at_035).expect("fits at q 0.35");
+        assert_eq!(output.len(), at_035);
+        assert_eq!(size_of(&output).0, 600);
+    }
+
+    #[test]
+    fn pixels_shrink_by_a_quarter_once_no_quality_fits() {
+        let wide = wide();
+        let at_035 = thumbnail_bytes(&wide, 600, 0.35);
+        let source = ImageIoSource::new(&wide).unwrap();
+        let output = fit_artwork(&source, at_035 - 1).expect("fits at 450 px");
+        assert!(output.len() < at_035);
+        assert_eq!(size_of(&output).0, 450);
+    }
+
+    #[test]
+    fn small_jpeg_is_sent_as_is() {
+        // What a Chromium browser hands MediaRemote for a video: about 150 px.
+        let small = encoded(&picture_bmp(150, 83, 60, 1), "public.jpeg", 0.9);
+        let source = ImageIoSource::new(&small).unwrap();
+        assert_eq!(fit_artwork(&source, NowPlayingInfo::MAX_ARTWORK_BYTES).as_deref(), Some(small.as_slice()));
+        let variants = artwork_thumbnail(&small).expect("a thumbnail");
+        assert_eq!(variants.large, small);
+        assert_eq!(variants.compact.as_deref(), Some(small.as_slice()));
+    }
+
+    #[test]
+    fn small_png_is_re_encoded_as_jpeg_at_its_own_size() {
+        let png = encoded(&picture_bmp(300, 300, 60, 1), "public.png", 0.9);
+        assert_eq!(size_of(&png), (300, 300, false));
+        let source = ImageIoSource::new(&png).unwrap();
+        let output = fit_artwork(&source, NowPlayingInfo::LARGE_ARTWORK_BYTES).expect("a JPEG");
+        assert_eq!(size_of(&output), (300, 300, true));
+    }
+
+    #[test]
+    fn large_square_source_is_capped_at_600_px() {
+        let square = encoded(&picture_bmp(1200, 1200, 120, 1), "public.jpeg", 0.9);
+        let variants = artwork_thumbnail(&square).expect("a thumbnail");
+        assert!(variants.large.len() <= NowPlayingInfo::LARGE_ARTWORK_BYTES);
+        let (width, height, _) = size_of(&variants.large);
+        assert!(width <= 600 && width == height, "{width}x{height}");
+        let compact = variants.compact.expect("a compact thumbnail");
+        assert!(compact.len() <= NowPlayingInfo::MAX_ARTWORK_BYTES);
+        if variants.large.len() > NowPlayingInfo::MAX_ARTWORK_BYTES {
+            assert_ne!(compact, variants.large);
+        }
+    }
+
+    #[test]
+    fn a_budget_nothing_meets_has_no_artwork() {
+        let wide = wide();
+        assert_eq!(fit_artwork(&ImageIoSource::new(&wide).unwrap(), 200), None);
     }
 
     #[test]

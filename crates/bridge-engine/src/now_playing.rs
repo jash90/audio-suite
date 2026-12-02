@@ -14,7 +14,8 @@
 //!   [`MediaSystem`] and the relay, fed the control messages after
 //!   `SenderController::handle`.
 //! - [`fit_artwork`], [`artwork_variants`]: the one place that sizes the
-//!   artwork thumbnail: a large copy and a compact one per picture; each
+//!   artwork thumbnail (Swift `ArtworkThumbnail`: 600 px, quality before
+//!   pixels): a large copy and a compact one per picture; each
 //!   phone gets the one its capability allows
 //!   ([`NowPlayingInfo::artwork_limit`] of its hello).
 
@@ -64,28 +65,73 @@ pub trait MediaSystem: Send {
     fn stop(&mut self) {}
 }
 
-/// Swift `NowPlayingMonitor.artworkPixels`: the first thumbnail size tried.
-pub const ARTWORK_PIXELS: u32 = 200;
-/// The smallest thumbnail size tried before giving up.
+/// Swift `ArtworkThumbnail.targetPixels`: the longest side the ladder
+/// starts from (the phone's 196 pt artwork card is about 600 px on a 3x
+/// screen).
+pub const ARTWORK_PIXELS: u32 = 600;
+/// Swift `ArtworkThumbnail.minimumPixels`: the ladder never shrinks below it.
 pub const ARTWORK_MIN_PIXELS: u32 = 64;
+/// Swift `ArtworkThumbnail.qualities`: the JPEG qualities tried at each size,
+/// in order, before the size shrinks.
+pub const ARTWORK_QUALITIES: [f64; 3] = [0.7, 0.5, 0.35];
 
-/// Swift `NowPlayingMonitor.thumbnail`: `encode(max_pixels)` renders the
-/// artwork as a JPEG whose longer side is at most `max_pixels`; the first
-/// size from [`ARTWORK_PIXELS`] down (halving, at least
-/// [`ARTWORK_MIN_PIXELS`]) that fits `max_bytes` wins. `None`: no size fits
-/// or the image cannot be decoded.
+/// What [`fit_artwork`] needs from an image backend (ImageIO on macOS, a
+/// stand-in in tests).
+pub trait ArtworkSource {
+    /// A decoded thumbnail, made once per size and encoded at each quality.
+    type Thumbnail;
+    /// The longest side of the source in pixels (0: unknown).
+    fn longest_side(&self) -> u32;
+    /// The source bytes when they may be sent as they are: a JPEG with no
+    /// EXIF rotation (orientation 1 or none). Size and budget are checked by
+    /// [`fit_artwork`].
+    fn as_is(&self) -> Option<&[u8]>;
+    /// The picture scaled so its longest side is at most `pixels` (never
+    /// upscaled, EXIF orientation applied, aspect ratio kept).
+    fn thumbnail(&self, pixels: u32) -> Option<Self::Thumbnail>;
+    /// `thumbnail` as a JPEG at `quality` (0...1).
+    fn encode(&self, thumbnail: &Self::Thumbnail, quality: f64) -> Option<Vec<u8>>;
+}
+
+/// Swift `ArtworkThumbnail.jpeg(from:maxBytes:)`: a JPEG of at most
+/// `max_bytes` whose longest side is at most [`ARTWORK_PIXELS`].
 ///
-/// The budgets come from [`artwork_variants`].
-pub fn fit_artwork(max_bytes: usize, mut encode: impl FnMut(u32) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
-    let mut pixels = ARTWORK_PIXELS;
-    while pixels >= ARTWORK_MIN_PIXELS {
-        let jpeg = encode(pixels)?;
-        if jpeg.len() <= max_bytes {
-            return Some(jpeg);
-        }
-        pixels /= 2;
+/// - A JPEG source already within the size and the budget (and upright) is
+///   returned as is: a browser hands MediaRemote about 150 px, which is not
+///   re-encoded once more.
+/// - Otherwise the ladder keeps pixels before quality: it starts at the
+///   source's longest side capped at [`ARTWORK_PIXELS`] (600 px when the
+///   size is unknown; never upscaled), tries every quality of
+///   [`ARTWORK_QUALITIES`] at that size, and only then shrinks by a quarter
+///   (`p * 3 / 4`, at least [`ARTWORK_MIN_PIXELS`]): 600, 450, 337, 252,
+///   189, 141, 105, 78, 64.
+///
+/// `None`: `max_bytes` is 0, a thumbnail or an encode fails, or not even
+/// [`ARTWORK_MIN_PIXELS`] at the lowest quality fits.
+pub fn fit_artwork<S: ArtworkSource + ?Sized>(source: &S, max_bytes: usize) -> Option<Vec<u8>> {
+    if max_bytes == 0 {
+        return None;
     }
-    None
+    let longest = source.longest_side();
+    if let Some(data) = source.as_is() {
+        if longest > 0 && longest <= ARTWORK_PIXELS && data.len() <= max_bytes {
+            return Some(data.to_vec());
+        }
+    }
+    let mut pixels = if longest > 0 { longest.min(ARTWORK_PIXELS) } else { ARTWORK_PIXELS };
+    loop {
+        let thumbnail = source.thumbnail(pixels)?;
+        for quality in ARTWORK_QUALITIES {
+            let jpeg = source.encode(&thumbnail, quality)?;
+            if jpeg.len() <= max_bytes {
+                return Some(jpeg);
+            }
+        }
+        if pixels <= ARTWORK_MIN_PIXELS {
+            return None;
+        }
+        pixels = ARTWORK_MIN_PIXELS.max(pixels * 3 / 4);
+    }
 }
 
 /// The two copies of one picture (Swift `ArtworkThumbnail.Variants`).
@@ -101,14 +147,15 @@ pub struct ArtworkVariants {
 
 /// Swift `ArtworkThumbnail.variants`: the large copy by [`fit_artwork`]
 /// within [`NowPlayingInfo::LARGE_ARTWORK_BYTES`], and the compact one
-/// within [`NowPlayingInfo::MAX_ARTWORK_BYTES`] (encoded again only when the
-/// large copy does not fit it). `None`: not even the large budget fits.
-pub fn artwork_variants(mut encode: impl FnMut(u32) -> Option<Vec<u8>>) -> Option<ArtworkVariants> {
-    let large = fit_artwork(NowPlayingInfo::LARGE_ARTWORK_BYTES, &mut encode)?;
+/// within [`NowPlayingInfo::MAX_ARTWORK_BYTES`] (a second ladder from the
+/// top, run only when the large copy does not fit it). `None`: not even the
+/// large budget fits.
+pub fn artwork_variants<S: ArtworkSource + ?Sized>(source: &S) -> Option<ArtworkVariants> {
+    let large = fit_artwork(source, NowPlayingInfo::LARGE_ARTWORK_BYTES)?;
     let compact = if large.len() <= NowPlayingInfo::MAX_ARTWORK_BYTES {
         Some(large.clone())
     } else {
-        fit_artwork(NowPlayingInfo::MAX_ARTWORK_BYTES, &mut encode)
+        fit_artwork(source, NowPlayingInfo::MAX_ARTWORK_BYTES)
     };
     Some(ArtworkVariants { large, compact })
 }
@@ -414,57 +461,222 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn fit_artwork_halves_until_it_fits() {
-        let mut tried = Vec::new();
-        let jpeg = fit_artwork(1_000, |pixels| {
-            tried.push(pixels);
-            Some(vec![0; pixels as usize * 10])
-        });
-        assert_eq!(tried, vec![200, 100]);
-        assert_eq!(jpeg.map(|j| j.len()), Some(1_000));
+    /// An [`ArtworkSource`] stand-in: `bytes(pixels, quality)` is the size
+    /// of the JPEG it encodes; records every thumbnail and encode asked for.
+    struct FakeSource {
+        longest: u32,
+        as_is: Option<Vec<u8>>,
+        bytes: Box<dyn Fn(u32, f64) -> Option<usize>>,
+        thumbnails: std::cell::RefCell<Vec<u32>>,
+        encodes: std::cell::RefCell<Vec<(u32, f64)>>,
+    }
+
+    impl FakeSource {
+        fn new(longest: u32, bytes: impl Fn(u32, f64) -> Option<usize> + 'static) -> Self {
+            Self {
+                longest,
+                as_is: None,
+                bytes: Box::new(bytes),
+                thumbnails: Default::default(),
+                encodes: Default::default(),
+            }
+        }
+
+        /// `p * p * q / 10` bytes, rounded: 600 px is 25 200 / 18 000 / 12 600 B at
+        /// q 0.7 / 0.5 / 0.35, 450 px is 14 175 / 10 125 / 7 088 B.
+        fn area(longest: u32) -> Self {
+            Self::new(longest, |p, q| Some((f64::from(p * p) * q / 10.0).round() as usize))
+        }
+
+        fn thumbnails(&self) -> Vec<u32> {
+            self.thumbnails.borrow().clone()
+        }
+
+        fn encodes(&self) -> Vec<(u32, f64)> {
+            self.encodes.borrow().clone()
+        }
+    }
+
+    impl ArtworkSource for FakeSource {
+        type Thumbnail = u32;
+
+        fn longest_side(&self) -> u32 {
+            self.longest
+        }
+
+        fn as_is(&self) -> Option<&[u8]> {
+            self.as_is.as_deref()
+        }
+
+        fn thumbnail(&self, pixels: u32) -> Option<u32> {
+            self.thumbnails.borrow_mut().push(pixels);
+            (pixels > 0).then_some(pixels)
+        }
+
+        fn encode(&self, pixels: &u32, quality: f64) -> Option<Vec<u8>> {
+            self.encodes.borrow_mut().push((*pixels, quality));
+            (self.bytes)(*pixels, quality).map(|n| vec![0; n])
+        }
+    }
+
+    /// Every (size, quality) of rungs `sizes`, in the order Swift tries them.
+    fn rungs(sizes: &[u32]) -> Vec<(u32, f64)> {
+        sizes.iter().flat_map(|&p| [(p, 0.7), (p, 0.5), (p, 0.35)]).collect()
     }
 
     #[test]
-    fn fit_artwork_gives_up_below_the_minimum() {
-        let mut tried = Vec::new();
-        let jpeg = fit_artwork(10, |pixels| {
-            tried.push(pixels);
-            Some(vec![0; 1_000])
-        });
-        assert_eq!(tried, vec![200, 100]);
-        assert_eq!(jpeg, None);
-        assert_eq!(fit_artwork(10, |_| None), None);
+    fn fit_artwork_tries_every_quality_before_shrinking_by_a_quarter() {
+        // Only 450 px at q 0.5 (10 125 B) meets 11 000 B.
+        let source = FakeSource::area(1_000);
+        let jpeg = fit_artwork(&source, 11_000).unwrap();
+        assert_eq!(jpeg.len(), 10_125);
+        assert_eq!(source.thumbnails(), vec![600, 450]);
+        assert_eq!(source.encodes(), vec![(600, 0.7), (600, 0.5), (600, 0.35), (450, 0.7), (450, 0.5)]);
     }
 
-    /// A JPEG encoder stand-in: `bytes_per_pixel` bytes per pixel of the
-    /// longer side, recording the sizes asked for.
-    fn encoder(bytes_per_pixel: usize, tried: &mut Vec<u32>) -> impl FnMut(u32) -> Option<Vec<u8>> + '_ {
-        move |pixels| {
-            tried.push(pixels);
-            Some(vec![0; pixels as usize * bytes_per_pixel])
+    #[test]
+    fn fit_artwork_prefers_the_larger_size_at_a_lower_quality() {
+        // 450 px at q 0.7 (14 175 B) would fit 15 000 B, but 600 px at
+        // q 0.35 (12 600 B) is tried first and wins.
+        let source = FakeSource::area(1_000);
+        let jpeg = fit_artwork(&source, 15_000).unwrap();
+        assert_eq!(jpeg.len(), 12_600);
+        assert_eq!(source.thumbnails(), vec![600]);
+        assert_eq!(source.encodes(), rungs(&[600]));
+    }
+
+    /// The sizes Swift `ArtworkThumbnail.jpeg` tries, worked out by hand from
+    /// its code (`pixels = longest > 0 ? min(600, longest) : 600`, then
+    /// `pixels = max(64, pixels * 3 / 4)` while `pixels > 64`), with the
+    /// qualities 0.7, 0.5, 0.35 at each: literals, not the Rust ladder.
+    #[test]
+    fn ladder_matches_swift_sizes_and_qualities() {
+        let cases: [(u32, &[u32]); 6] = [
+            (1_280, &[600, 450, 337, 252, 189, 141, 105, 78, 64]),
+            (600, &[600, 450, 337, 252, 189, 141, 105, 78, 64]),
+            (0, &[600, 450, 337, 252, 189, 141, 105, 78, 64]),
+            (300, &[300, 225, 168, 126, 94, 70, 64]),
+            (150, &[150, 112, 84, 64]),
+            (40, &[40]),
+        ];
+        for (longest, sizes) in cases {
+            let source = FakeSource::new(longest, |_, _| Some(1_000_000));
+            assert_eq!(fit_artwork(&source, 1_000), None, "longest {longest}");
+            assert_eq!(source.thumbnails(), sizes, "longest {longest}");
+            assert_eq!(source.encodes(), rungs(sizes), "longest {longest}");
+        }
+    }
+
+    #[test]
+    fn fit_artwork_never_upscales_a_small_source() {
+        // A 150 px PNG (no pass-through) is encoded at its own size.
+        let source = FakeSource::area(150);
+        let jpeg = fit_artwork(&source, NowPlayingInfo::LARGE_ARTWORK_BYTES).unwrap();
+        assert_eq!(jpeg.len(), 1_575);
+        assert_eq!(source.thumbnails(), vec![150]);
+    }
+
+    #[test]
+    fn fit_artwork_sends_a_jpeg_within_size_and_budget_as_is() {
+        let mut source = FakeSource::area(150);
+        source.as_is = Some(vec![7; 3_000]);
+        assert_eq!(fit_artwork(&source, NowPlayingInfo::MAX_ARTWORK_BYTES), Some(vec![7; 3_000]));
+        assert!(source.thumbnails().is_empty());
+        // Exactly at the size and the budget still passes.
+        let mut source = FakeSource::area(ARTWORK_PIXELS);
+        source.as_is = Some(vec![7; 3_000]);
+        assert_eq!(fit_artwork(&source, 3_000), Some(vec![7; 3_000]));
+        assert!(source.encodes().is_empty());
+    }
+
+    #[test]
+    fn fit_artwork_re_encodes_a_jpeg_too_large_in_size_or_bytes() {
+        // Over 600 px: the ladder from 600 px.
+        let mut source = FakeSource::area(700);
+        source.as_is = Some(vec![7; 3_000]);
+        assert_eq!(fit_artwork(&source, 30_000).map(|j| j.len()), Some(25_200));
+        assert_eq!(source.thumbnails(), vec![600]);
+        // Over the budget: the ladder from the source's own 500 px.
+        let mut source = FakeSource::area(500);
+        source.as_is = Some(vec![7; 30_000]);
+        assert_eq!(fit_artwork(&source, 20_000).map(|j| j.len()), Some(17_500));
+        assert_eq!(source.thumbnails(), vec![500]);
+        // Unknown size: never passed through.
+        let mut source = FakeSource::area(0);
+        source.as_is = Some(vec![7; 3_000]);
+        assert_eq!(fit_artwork(&source, 30_000).map(|j| j.len()), Some(25_200));
+    }
+
+    #[test]
+    fn fit_artwork_fails_on_a_zero_budget_or_a_backend_failure() {
+        let source = FakeSource::area(600);
+        assert_eq!(fit_artwork(&source, 0), None);
+        assert!(source.thumbnails().is_empty());
+        // An encode failure ends the ladder at once (no smaller size).
+        let source = FakeSource::new(600, |_, q| (q > 0.6).then_some(1_000_000));
+        assert_eq!(fit_artwork(&source, 1_000), None);
+        assert_eq!(source.encodes(), vec![(600, 0.7), (600, 0.5)]);
+        // So does a thumbnail failure.
+        let source = FakeSource::area(600);
+        assert_eq!(fit_artwork(&WithoutThumbnails(&source), NowPlayingInfo::LARGE_ARTWORK_BYTES), None);
+        assert!(source.encodes().is_empty());
+    }
+
+    /// A source whose thumbnails always fail.
+    struct WithoutThumbnails<'a>(&'a FakeSource);
+
+    impl ArtworkSource for WithoutThumbnails<'_> {
+        type Thumbnail = u32;
+
+        fn longest_side(&self) -> u32 {
+            self.0.longest_side()
+        }
+
+        fn as_is(&self) -> Option<&[u8]> {
+            None
+        }
+
+        fn thumbnail(&self, _: u32) -> Option<u32> {
+            None
+        }
+
+        fn encode(&self, pixels: &u32, quality: f64) -> Option<Vec<u8>> {
+            self.0.encode(pixels, quality)
         }
     }
 
     #[test]
     fn artwork_variants_encode_the_compact_copy_only_when_the_large_one_is_too_big() {
-        // 200 px at 100 B/px: 20 000 B fits both budgets, one encode.
-        let mut tried = Vec::new();
-        let small = artwork_variants(encoder(100, &mut tried)).unwrap();
-        assert_eq!(tried, vec![200]);
-        assert_eq!(small.large.len(), 20_000);
-        assert_eq!(small.compact.as_deref(), Some(small.large.as_slice()));
-        // 200 px at 160 B/px: 32 000 B fits the large budget only; the
-        // compact copy is the next size down (100 px, 16 000 B).
-        let mut tried = Vec::new();
-        let big = artwork_variants(encoder(160, &mut tried)).unwrap();
-        assert_eq!(tried, vec![200, 200, 100]);
-        assert_eq!(big.large.len(), 32_000);
-        assert!(big.large.len() <= NowPlayingInfo::LARGE_ARTWORK_BYTES);
-        assert_eq!(big.compact.as_ref().map(Vec::len), Some(16_000));
+        // 450 px source: 14 175 B at q 0.7 fits both budgets, one encode.
+        let small = FakeSource::area(450);
+        let variants = artwork_variants(&small).unwrap();
+        assert_eq!(small.encodes(), vec![(450, 0.7)]);
+        assert_eq!(variants.large.len(), 14_175);
+        assert_eq!(variants.compact.as_deref(), Some(variants.large.as_slice()));
+        // `p * p * q / 8`: 600 px is 31 500 B at q 0.7 (large budget only);
+        // the compact ladder starts again at 600 px q 0.7 and stops at q 0.5
+        // (22 500 B).
+        let big = FakeSource::new(1_000, |p, q| Some((f64::from(p * p) * q / 8.0).round() as usize));
+        let variants = artwork_variants(&big).unwrap();
+        assert_eq!(big.encodes(), vec![(600, 0.7), (600, 0.7), (600, 0.5)]);
+        assert_eq!(big.thumbnails(), vec![600, 600]);
+        assert_eq!(variants.large.len(), 31_500);
+        assert_eq!(variants.compact.as_ref().map(Vec::len), Some(22_500));
         // Nothing fits even the large budget at the smallest size.
-        let mut tried = Vec::new();
-        assert_eq!(artwork_variants(encoder(1_000, &mut tried)), None);
+        let huge = FakeSource::new(1_000, |_, _| Some(1_000_000));
+        assert_eq!(artwork_variants(&huge), None);
+    }
+
+    #[test]
+    fn artwork_variants_pass_a_large_jpeg_through_and_re_encode_the_compact_copy() {
+        // A 500 px, 30 000 B JPEG: as is for the large budget, over the
+        // compact one, so the compact copy comes from the ladder at 500 px.
+        let mut source = FakeSource::area(500);
+        source.as_is = Some(vec![7; 30_000]);
+        let variants = artwork_variants(&source).unwrap();
+        assert_eq!(variants.large, vec![7; 30_000]);
+        assert_eq!(variants.compact.as_ref().map(Vec::len), Some(17_500));
+        assert_eq!(source.encodes(), vec![(500, 0.7)]);
     }
 
     /// The same picture in two sizes: `large` (over the compact budget) and
