@@ -15,10 +15,16 @@ struct FakeEngine {
     sender: Option<SenderSnapshot>,
     receiver: Option<ReceiverSnapshot>,
     fail_start: Option<String>,
+    device_scans: std::cell::Cell<usize>,
+    missing_device: bool,
 }
 
 impl Engine for FakeEngine {
     fn capture_devices(&self) -> Vec<CaptureDevice> {
+        self.device_scans.set(self.device_scans.get() + 1);
+        if self.missing_device {
+            return vec![CaptureDevice { name: "Built-in Microphone".into(), kind: DeviceKind::Input, bridge: false }];
+        }
         vec![
             CaptureDevice { name: "Built-in Microphone".into(), kind: DeviceKind::Input, bridge: false },
             CaptureDevice { name: "iPhone (Mac Audio Bridge)".into(), kind: DeviceKind::Output, bridge: true },
@@ -187,7 +193,7 @@ fn bad_values_are_refused_and_change_nothing() {
 fn a_failed_start_reports_the_error_and_leaves_the_sender_stopped() {
     let (mut core, _, _) = core();
     core.engine.fail_start = Some("capture device \"X\": no such device".into());
-    let error = core.start_sending(Some("X".into())).unwrap_err();
+    let error = core.start_sending(Some("Built-in Microphone".into())).unwrap_err();
     assert!(error.contains("no such device"));
     assert!(!core.state().sender.running);
 }
@@ -333,4 +339,60 @@ fn shutdown_stops_both_sides() {
     core.shutdown();
     let state = core.state();
     assert!(!state.sender.running && !state.receiver.running);
+}
+
+#[test]
+fn a_device_change_keeps_the_mute_of_a_running_sender() {
+    let (mut core, _, _) = core();
+    core.start_sending(Some("Built-in Microphone".into())).unwrap();
+    core.engine.sender.as_mut().unwrap().status.muted = true;
+    core.set_capture_device(Some("iPhone (Mac Audio Bridge)".into())).unwrap();
+    let calls = &core.engine().calls;
+    assert_eq!(calls[calls.len() - 1], "sender_command SetMuted(true)");
+    assert!(calls[calls.len() - 2].starts_with("start_sender"));
+}
+
+#[test]
+fn a_restart_of_an_unmuted_sender_sends_no_mute() {
+    let (mut core, _, _) = core();
+    core.start_sending(None).unwrap();
+    core.start_sending(None).unwrap();
+    assert!(!core.engine().calls.iter().any(|c| c.contains("SetMuted")));
+}
+
+#[test]
+fn a_missing_named_device_is_refused_and_the_saved_pick_stays() {
+    let store = MemoryStore {
+        initial: Settings { sender_device: Some("USB Interface".into()), ..Settings::default() },
+        ..Default::default()
+    };
+    let engine = FakeEngine { missing_device: true, ..Default::default() };
+    let mut core = AppCore::new(engine, store.clone(), FakeLogin::default());
+    let error = core.start_sending(Some("USB Interface".into())).unwrap_err();
+    assert!(error.contains("USB Interface") && error.contains("not available"));
+    assert!(core.engine().calls.is_empty(), "nothing started");
+    assert!(store.saved.lock().unwrap().is_none(), "the saved pick is not overwritten");
+    assert_eq!(core.settings().sender_device.as_deref(), Some("USB Interface"));
+}
+
+#[test]
+fn a_missing_device_during_a_change_leaves_the_running_sender_alone() {
+    let (mut core, _, _) = core();
+    core.start_sending(Some("Built-in Microphone".into())).unwrap();
+    assert!(core.set_capture_device(Some("Gone".into())).is_err());
+    assert!(core.state().sender.running);
+    assert_eq!(core.engine().calls.len(), 1, "no stop, no second start");
+}
+
+#[test]
+fn polling_does_not_enumerate_devices_again() {
+    let (mut core, _, _) = core();
+    for _ in 0..5 {
+        core.state();
+    }
+    core.start_sending(None).unwrap();
+    core.set_sender_volume(0.5).unwrap();
+    assert_eq!(core.engine().device_scans.get(), 1);
+    core.refresh_devices().unwrap();
+    assert_eq!(core.engine().device_scans.get(), 2);
 }

@@ -13,6 +13,7 @@ use crate::engine::{Engine, ReceiverRequest, SenderRequest};
 use crate::model::{
     latency_choices, parse_latency, quality_choices, rate, ReceiverView, SenderView, UiState,
 };
+use crate::model::CaptureDevice;
 use crate::settings::{Settings, SettingsStore};
 
 /// "Launch at login" (the Tauri autostart plugin in the app).
@@ -25,6 +26,9 @@ pub struct AppCore<E, S, L> {
     store: S,
     login: L,
     settings: Settings,
+    /// The capture devices, enumerated on demand ([`AppCore::refresh_devices`]):
+    /// listing them walks CoreAudio, which must not run on every poll.
+    devices: Option<Vec<CaptureDevice>>,
     /// Last datagram count and time, for packets per second.
     last_datagrams: Option<(u64, f64)>,
     packets_per_second: f64,
@@ -47,7 +51,7 @@ fn name(value: Option<String>) -> Option<String> {
 impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     pub fn new(engine: E, store: S, login: L) -> Self {
         let settings = store.load().sanitized();
-        Self { engine, store, login, settings, last_datagrams: None, packets_per_second: 0.0 }
+        Self { engine, store, login, settings, devices: None, last_datagrams: None, packets_per_second: 0.0 }
     }
 
     pub fn engine(&self) -> &E {
@@ -87,10 +91,24 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             sender,
             receiver,
             settings: self.settings.clone(),
-            capture_devices: self.engine.capture_devices(),
+            capture_devices: self.devices(),
             qualities: quality_choices(),
             latencies: latency_choices(),
         }
+    }
+
+    fn devices(&mut self) -> Vec<CaptureDevice> {
+        if self.devices.is_none() {
+            self.devices = Some(self.engine.capture_devices());
+        }
+        self.devices.clone().unwrap_or_default()
+    }
+
+    /// Enumerates the capture devices again (window opened, refresh asked,
+    /// or a start that names a device).
+    pub fn refresh_devices(&mut self) -> CommandResult {
+        self.devices = Some(self.engine.capture_devices());
+        Ok(self.state())
     }
 
     fn sender_view(&mut self) -> SenderView {
@@ -184,13 +202,27 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     /// Starts streaming this computer's audio (a running sender restarts
     /// with the new device).
     pub fn start_sending(&mut self, device: Option<String>) -> CommandResult {
-        self.settings.sender_device = name(device);
+        let device = name(device);
+        // A named device that is gone is an error, never a silent fall
+        // back to the default input (the microphone); the saved pick stays.
+        if let Some(wanted) = &device {
+            self.devices = Some(self.engine.capture_devices());
+            if !self.devices().iter().any(|d| &d.name == wanted) {
+                return Err(format!("The capture device \"{wanted}\" is not available; connect it or pick another."));
+            }
+        }
+        self.settings.sender_device = device;
         self.save()?;
+        // A restart keeps the session's mute (volume and quality are in the settings).
+        let muted = self.engine.sender_snapshot().is_some_and(|s| s.status.muted);
         if self.sending() {
             self.engine.stop_sender();
         }
         self.last_datagrams = None;
         self.engine.start_sender(self.sender_request())?;
+        if muted {
+            self.engine.sender_command(LocalCommand::SetMuted(true));
+        }
         Ok(self.state())
     }
 

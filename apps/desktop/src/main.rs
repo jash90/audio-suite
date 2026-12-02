@@ -51,6 +51,11 @@ fn get_state(state: State<'_, AppState>) -> Reply {
 }
 
 #[tauri::command(async)]
+fn refresh_devices(state: State<'_, AppState>) -> Reply {
+    lock(&state.core).refresh_devices()
+}
+
+#[tauri::command(async)]
 fn start_sending(state: State<'_, AppState>, device: Option<String>) -> Reply {
     lock(&state.core).start_sending(device)
 }
@@ -115,11 +120,28 @@ fn quit(app: AppHandle) {
     quit_app(&app);
 }
 
+/// Stops both sides and exits, on a thread of its own: the core mutex can
+/// be held by a slow start (opening a device, a permission prompt), and the
+/// main thread, which runs the tray menu, must never wait for it. The exit
+/// comes only after the shutdown, so quitting cannot overtake it.
 fn quit_app(app: &AppHandle) {
-    if let Some(state) = app.try_state::<AppState>() {
-        lock(&state.core).shutdown();
-    }
-    app.exit(0);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Some(state) = app.try_state::<AppState>() {
+            lock(&state.core).shutdown();
+        }
+        app.exit(0);
+    });
+}
+
+/// The tray's "Stop": off the main thread, for the same reason as [`quit_app`].
+fn stop_all(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Some(state) = app.try_state::<AppState>() {
+            lock(&state.core).shutdown();
+        }
+    });
 }
 
 /// Shows the window under the tray icon (`rect`: the icon's frame).
@@ -160,6 +182,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .invoke_handler(tauri::generate_handler![
             get_state,
+            refresh_devices,
             start_sending,
             stop_sending,
             set_capture_device,
@@ -201,10 +224,7 @@ fn main() {
                             show_window(&window, None);
                         }
                     }
-                    "stop" => {
-                        let state = app.state::<AppState>();
-                        lock(&state.core).shutdown();
-                    }
+                    "stop" => stop_all(app),
                     "quit" => quit_app(app),
                     _ => {}
                 })

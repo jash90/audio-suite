@@ -62,6 +62,11 @@ function renderSender(s, settings, devices) {
   const options = [{ label: "Default input", value: "" }];
   if (inputs.length) options.push({ group: "Inputs", items: inputs.map((d) => ({ label: label(d), value: d.name })) });
   if (outputs.length) options.push({ group: "Outputs (what plays there)", items: outputs.map((d) => ({ label: label(d), value: d.name })) });
+  // A saved device that is not connected stays selectable (and Start is
+  // refused by the backend) instead of silently becoming the default input.
+  if (settings.senderDevice && !devices.some((d) => d.name === settings.senderDevice)) {
+    options.push({ label: `${settings.senderDevice} (not available)`, value: settings.senderDevice });
+  }
   fillSelect($("device"), options, settings.senderDevice ?? "");
   const chosen = devices.find((d) => d.name === settings.senderDevice);
   $("device-hint").textContent = chosen && chosen.kind === "output"
@@ -192,9 +197,18 @@ async function refresh() {
   }
 }
 
+async function refreshDevices() {
+  try {
+    render(await invoke("refresh_devices"));
+  } catch (error) {
+    showError(String(error));
+  }
+}
+
 function startPolling() {
   if (pollTimer) return;
-  refresh();
+  // The device list is cached in Rust; look again whenever the window opens.
+  refreshDevices();
   pollTimer = setInterval(refresh, 1000);
 }
 
