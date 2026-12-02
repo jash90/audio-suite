@@ -97,6 +97,9 @@ fn now_playing_reaches_the_phone_and_media_commands_reach_the_system() {
     .unwrap();
     let control = SocketAddr::from((Ipv4Addr::LOCALHOST, service.control_port()));
     wait_for("the media system to start", || media.events.lock().unwrap().is_some());
+    // Let the control thread run a few passes before the first observation
+    // (they must not send anything on their own).
+    std::thread::sleep(Duration::from_millis(100));
     let started = bridge_engine::unix_timestamp();
     media.report("First", true, started);
 

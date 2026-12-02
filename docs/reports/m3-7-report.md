@@ -127,7 +127,14 @@ sent `nowPlaying`, so every play / pause from the phone became a mute.
   ImageIO thumbnail of a 600×600 noise BMP (a JPEG within budget), and
   undecodable artwork. The ignored test reads the real Now Playing state
   through the installed adapter and sends no command. It passed here with a
-  real player: app name found, 6 KB thumbnail.
+  real player: app name found, thumbnails of 6 KB and 24 KB (within the
+  24 KiB budget), and `MRMediaRemoteSendCommand` resolved, so live commands
+  take the MediaRemote path.
+- `MediaLink` starts with the system's `canControl` (Swift seeds `method`
+  in `init`). Before that fix, the first control pass could take the
+  initial `false → true` for a change, send `null`, and defer the first
+  real value. The loopback test, which waits 100 ms before the first
+  observation, failed every time without the fix.
 - `tests/sender_media.rs` (1): the real `SenderService` over loopback TCP
   with a fake `MediaSystem`. It checks that `status` comes before
   `nowPlaying` on hello, that a repeated observation is deduped, that a

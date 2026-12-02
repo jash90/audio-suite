@@ -142,6 +142,13 @@ impl NowPlayingRelay {
         Self::default()
     }
 
+    /// A relay whose `canControl` starts at the system's (Swift seeds
+    /// `method` in `init`), so the first pass does not take it for a change
+    /// and send `null` before anything was observed.
+    pub fn with_can_control(can_control: bool) -> Self {
+        Self { can_control, ..Self::default() }
+    }
+
     /// Why Now Playing cannot be read (`None`: it can, or nothing reported
     /// yet).
     pub fn problem(&self) -> Option<&str> {
@@ -247,7 +254,8 @@ impl MediaLink {
     pub fn start(mut system: Box<dyn MediaSystem>) -> Self {
         let (tx, events) = mpsc::channel();
         system.start(tx);
-        Self { system, events, relay: NowPlayingRelay::new() }
+        let relay = NowPlayingRelay::with_can_control(system.can_control());
+        Self { system, events, relay }
     }
 
     pub fn relay(&self) -> &NowPlayingRelay {
@@ -507,7 +515,10 @@ mod tests {
     fn link_sends_on_hello_and_change_and_dispatches_media() {
         let fake = Fake::default();
         let mut link = MediaLink::start(Box::new(fake.clone()));
-        // Hello before anything is known: nothing.
+        // Passes before anything is known send nothing, and a hello then
+        // gets nothing either (no `null` from a `canControl` "change").
+        assert!(link.poll(9.0, 999.0, &[1]).is_empty());
+        assert!(link.poll(9.5, 999.5, &[1]).is_empty());
         assert!(link.message(1, &hello(), true).is_empty());
         let events = fake.events.lock().unwrap().clone().unwrap();
         events.send(sample("A", true)).unwrap();

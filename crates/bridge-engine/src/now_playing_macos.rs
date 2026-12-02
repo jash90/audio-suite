@@ -668,11 +668,12 @@ mod tests {
             NowPlayingEvent::Sample(sample) => {
                 let info = crate::now_playing::make_info(&sample, system.can_control(), crate::stats::unix_timestamp());
                 println!(
-                    "playing: {:?}, app: {:?}, artwork: {:?} bytes, can control: {}",
+                    "playing: {:?}, app: {:?}, artwork: {:?} bytes, can control: {}, MediaRemote send: {}",
                     info.as_ref().map(|i| i.is_playing),
                     sample.app,
                     sample.artwork.as_ref().map(Vec::len),
-                    system.can_control()
+                    system.can_control(),
+                    system.send_command.is_some()
                 );
                 if let Some(artwork) = &sample.artwork {
                     assert!(artwork.len() <= NowPlayingInfo::MAX_ARTWORK_BYTES);
