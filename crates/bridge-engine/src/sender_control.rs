@@ -20,9 +20,9 @@
 //!   device's volume scalar the same way, `VolumeGate`).
 //! - Sends `claim` only after [`SenderController::resume_after_release`]
 //!   (no Mac-side output selection to report, see `sender_takeover`); never
-//!   sends `micStart` (no phone microphone path yet), never sends
-//!   `nowPlaying` and ignores `media`: TODO(M3 3.7) media keys and Now
-//!   Playing (macOS MediaRemote, Windows GSMTC, Linux MPRIS).
+//!   sends `micStart` (no phone microphone path yet). `nowPlaying` and
+//!   `media` are not handled here but by `now_playing::MediaLink` next to
+//!   this controller (macOS today; TODO Windows GSMTC, Linux MPRIS).
 //! - Internet mode (see `sender_internet`): the runner decides the stream
 //!   link (profile and path) from the address it streams to and hands it in
 //!   with [`SenderController::set_link`]; the encoding and the status follow
@@ -377,7 +377,7 @@ impl SenderController {
                 self.internet_quality = quality;
                 self.remote_state_changed(false, now)
             }
-            // TODO(M3 3.7): forward to the system's Now Playing app.
+            // Carried out by `now_playing::MediaLink` (the runner).
             ControlMessage::Media(_) => Vec::new(),
             // No phone-microphone path yet: never asked for, so ignored.
             ControlMessage::MicState(_) => Vec::new(),

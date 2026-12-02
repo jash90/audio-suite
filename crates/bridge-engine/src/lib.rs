@@ -20,10 +20,15 @@
 //! - [`udp_sender`], [`receiver_endpoint`]: the audio socket with keepalive
 //!   liveness, and which receiver address it sends to.
 //! - [`thread_qos`]: thread priority for the pipeline and control threads.
+//! - [`now_playing`]: media control of the sender's computer from the phone
+//!   (Now Playing out, `media` commands in).
 
 pub mod control_client;
 pub mod control_server;
 pub mod jsonl;
+pub mod now_playing;
+#[cfg(target_os = "macos")]
+pub mod now_playing_macos;
 pub mod opus_playout;
 pub mod pipeline;
 pub mod receiver_endpoint;

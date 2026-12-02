@@ -324,6 +324,12 @@ pub struct AdapterSnapshot {
 }
 
 impl AdapterSnapshot {
+    /// The artwork bytes (Swift `Data(base64Encoded:)`: `None` for missing
+    /// or invalid base64).
+    pub fn artwork_data(&self) -> Option<Vec<u8>> {
+        swift_json::optional_base64::decode(self.artwork_base64.as_deref()?)
+    }
+
     /// Position at `now` (Unix seconds), extrapolated while playing.
     pub fn elapsed(&self, now: f64) -> Option<f64> {
         let elapsed_time = self.elapsed_time?;
