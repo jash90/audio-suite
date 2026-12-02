@@ -24,13 +24,13 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { margin: 0; background: var(--bg); color: var(--text); user-select: none; -webkit-user-select: none; }
-body { display: flex; flex-direction: column; min-height: 100vh; }
+body { display: flex; flex-direction: column; height: 100vh; }
 header { padding: 12px 14px 0; }
 h1 { font-size: 14px; margin: 0 0 8px; font-weight: 600; }
 nav { display: flex; background: var(--line); border-radius: 7px; padding: 2px; }
 nav button { flex: 1; border: 0; background: transparent; color: var(--text); padding: 4px; border-radius: 5px; font: inherit; cursor: pointer; }
 nav button[aria-selected="true"] { background: var(--card); box-shadow: 0 1px 2px rgb(0 0 0 / 0.15); font-weight: 600; }
-main { flex: 1; padding: 10px 14px; overflow-y: auto; }
+main { flex: 1; min-height: 0; padding: 10px 14px; overflow-y: auto; }
 section > label, main label { display: block; margin: 10px 0 4px; color: var(--muted); font-size: 12px; }
 select, input[type="range"] { width: 100%; }
 select { font: inherit; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--text); }

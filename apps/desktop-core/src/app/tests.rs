@@ -548,6 +548,10 @@ fn the_internet_view_shows_tailscale_and_the_path() {
     assert_eq!(core.state().internet.tailscale, "on");
 
     core.start_sending(None).unwrap();
+    // A running sender's own answer wins; its "not polled yet" does not.
+    assert_eq!(core.state().internet.tailscale, "on", "sender Unknown: the window's monitor");
+    core.engine.sender.as_mut().unwrap().status.tailscale = TailscaleState::NotRunning("Stopped".into());
+    assert_eq!(core.state().internet.tailscale, "notRunning");
     // Waiting (no target): no path even if the status kept one.
     core.engine.sender.as_mut().unwrap().status.path = Some(StreamPath::Local);
     assert_eq!(core.state().internet.path, None);

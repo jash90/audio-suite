@@ -104,6 +104,7 @@ Branch `m5-tray-internet-media`, on `main` after the M3.7 merge.
 |---|---|---|
 | Engine hooks (separate commit) | `crates/bridge-engine` `sender_service.rs`, `receiver_path.rs`, `now_playing.rs` | `SenderService::choose_host(Option<SocketAddr>)` and `SenderServiceConfig::stored_host`: the Swift `chooseHost` of the Manual address, now with a port (`ReceiverPath::set_host_port`; the port defaults to 49000, and a change reconnects). `SenderStatus` gains `tailscale` (the last poll), `host_target` and `media` (`MediaStatus`: can control, problem, Now Playing as the phones get it). `MediaLink::can_control()`. No new decision logic: the selection, the path failover and the media relay are the M3 ones. |
 | Live engine | `apps/desktop-core/src/live.rs` | The app's sender now runs like `suite send`: with the Tailscale probe (own tailnet addresses, direct or relayed path) and with the platform media system unless media control is off. The window's Tailscale line has its own `TailscaleMonitor`, which starts at the first poll of the window and is read without blocking. Nothing polls before the window opens. |
+| Tailscale line | `apps/desktop-core/src/app.rs` | While sending, the line uses the sender's own poll (`SenderStatus::tailscale`) once it has answered. Otherwise it uses the window's monitor. |
 | Settings | `apps/desktop-core/src/settings.rs` | `manualAddress` (stored as `ip:port`), `useManualAddress`, `mediaControl` (on by default, like `suite send`). The file is now read field by field: a field with the wrong type falls back alone and no longer resets the whole file. A hand-edited address that does not parse is dropped, and then `useManualAddress` is turned off. |
 | Commands | `apps/desktop-core/src/app.rs`, `apps/desktop/src/main.rs` | `use_manual_address(text)` checks the text, saves it and points a running sender at it. `use_receivers()` goes back to the receivers, restores the saved pick and keeps the address. A receiver pick ends the manual address. `set_media_control(on)` restarts a running sender and keeps its mute. `get_artwork(key)` returns the picture as a `data:` URL, so the JPEG stays out of the 1 Hz state. |
 | UI | `apps/desktop/ui` | The Send tab gains an **Internet** card and a **Media control** section. The Internet card shows the Tailscale line (on / not running (reason) / not installed / checking) and, while streaming, the path ("Wi-Fi (LAN)", "Tailscale, direct", "Tailscale, relayed", "Internet", prefixed with "Manual address, " when the manual address is used). Below it: the Manual address field with Use, an "in use" or "chosen" tag, and "Back to receivers on the network". "Stream to" says when the manual address replaces it. Media control has a toggle ("Phone controls this Mac's player"), a Now Playing card (artwork 48 px, title, artist · app · playing or paused) and a line that says whether the phone's play / pause / next / previous reach the player or mute instead, with the adapter note when it is missing. A poll does not overwrite the address while it is being typed. |
@@ -124,19 +125,21 @@ The Manual address accepts an IP address (a phone's Tailscale `100.x.y.z` or `fd
   - `cargo clippy --workspace --all-targets -- -D warnings`: clean;
   - `scripts/compat-check.sh` and `scripts/check-targets.sh`: OK (no wire format change).
 - Smoke launch (debug binary, quit by its PID):
-  - the window rendered the new sections, with the real Tailscale state;
+  - the window rendered both new sections: the Internet card with the real Tailscale state, and Media control after scrolling;
+  - `desktop.json` was not written;
   - the only sockets were mDNS (UDP 5353), with no 49000 or 49001.
 
 ### Screenshot (description)
 Debug build, `AUDIO_SUITE_OPEN_WINDOW=1`, idle (no sender started). Not committed, because it shows this machine's names.
 - Under Volume, the Send tab shows the Internet card (a green dot and "Tailscale is on: the phone can be reached over the Internet.").
-- The Media control section sits below it, and the window scrolls to reach it.
-- The Manual address field is empty with its placeholder.
-- The media toggle is on, with the "On: once sending ..." line.
+- The Manual address field is empty, with its placeholder, Use, and the hint.
+- After scrolling, the Media control section is visible: the toggle is on, followed by the "On: once sending ..." line. There is no adapter note, because an installed Mac Audio Bridge provides the adapter.
+- The footer (Launch at login, Quit) stays pinned at the bottom while the panel scrolls. The first screenshot had lost it: `body` used `min-height: 100vh`, so the whole page scrolled. It now uses `height: 100vh` with `main { min-height: 0 }`.
+- Not exercised in the window: typing an address and pressing Use (that would write the real `desktop.json`), the media toggle, Start, and the Now Playing card. The command layer tests cover these.
 
 ### Remaining gaps
 - No Tailscale MagicDNS names in the Manual address. The Swift sender lets the system resolve them. Here the engine would need a resolver off the control thread, or a lookup in the Tailscale peer list (`InternetMode::addresses_for_host` exists but only serves the claim).
-- The Swift picker's list of Tailscale peers ("<name> — via Tailscale, online") and "Forget" for remote receivers are not in the window. Receivers known only through their tailnet addresses do show up in "Stream to" once the engine lists them.
+- The Swift picker's list of Tailscale peers ("<name> — via Tailscale, online") and "Forget" for remote receivers are not in the window. "Stream to" lists only receivers found by Bonjour, plus the saved pick marked "(not visible)". A receiver the engine knows only by its tailnet addresses can still be streamed to: as the saved pick, automatically when it is the only one, or through the Manual address.
 - No Internet quality picker on the Mac. The phone sets it, and the Mac follows.
 - While sending, two `tailscale status` pollers run: the window's (every 30 s) and the sender's (10 s while streaming).
 - mediaremote-adapter is still not bundled (bundle branch). Without it, Now Playing stays empty. The note in the window says where the app looks.

@@ -7,6 +7,7 @@
 
 use bridge_core::JitterLatencyMode;
 use bridge_engine::sender_control::LocalCommand;
+use bridge_engine::sender_internet::TailscaleState;
 use bridge_proto::quality::StreamQuality;
 
 use crate::engine::{Engine, ReceiverRequest, SenderRequest, SenderSnapshot};
@@ -192,7 +193,13 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     }
 
     fn internet_view(&mut self, snapshot: Option<&SenderSnapshot>) -> InternetView {
-        let (tailscale, tailscale_label) = tailscale_view(&self.engine.tailscale());
+        // A running sender's own poll is the fresher answer; the window's
+        // monitor covers the rest.
+        let sender_state = snapshot
+            .map(|s| s.status.tailscale.clone())
+            .filter(|t| !matches!(t, TailscaleState::Unknown | TailscaleState::ProbeFailed));
+        let state = sender_state.unwrap_or_else(|| self.engine.tailscale());
+        let (tailscale, tailscale_label) = tailscale_view(&state);
         let status = snapshot.map(|s| &s.status).filter(|s| s.streaming_to.is_some());
         let manual_in_use = status.is_some_and(|s| s.host_target);
         let path = status.and_then(|s| s.path).map(|p| path_view(p, manual_in_use));
