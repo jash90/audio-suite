@@ -94,6 +94,7 @@ Not exercised: Start sending and Play here (no audio, no streaming), and the lau
 - The UI layer (HTML/JS) has no automated tests. Only the Rust state and command layer is tested.
 - There is no signed bundle. `cargo tauri build` would make an unsigned `.app`, which needs a right-click → Open the first time. The System Audio Recording and Local Network permissions are granted per binary, so a `cargo run` build and a bundle each ask once.
 - Windows and Linux: not built. Tauri on Linux needs webkit2gtk, so `scripts/check-targets.sh` excludes both desktop crates from the Android workspace check (documented there). The desktop crates are host-only, like `suite-cli`.
+- CI: the `core` job on Windows and Linux runs `cargo test`/`clippy` with `--exclude suite-desktop` (no `icon.ico`, no gtk/webkit2gtk packages there); `suite-desktop-core` is still built and tested on all three OSes, and the Tauri shell on macOS-15.
 
 ## How to build and run
 ```sh
