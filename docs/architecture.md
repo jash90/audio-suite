@@ -66,7 +66,7 @@ ring → encoder thread).
 | `dsp` | **M7a done** | done: RBJ-cookbook biquads (peaking, low/high shelf, low/high pass), cascaded EQ (16 slots, smoothed updates; a 10-band EQ is `with_peaking_bands` + ISO 266 octave centres), smoothed gain stage, stereo-linked lookahead peak limiter; f32 interleaved stereo, no allocation in `process` ([clean-room.md](clean-room.md), [m7a-report.md](reports/m7a-report.md)). Planned: AutoEQ preset import, loudness compensation, leveler (clean-room, M7) | none |
 | `peer-link` | **M8.1 core done (macOS adapters compiled, not live-tested)** | peer handoff (clean-room, [m8-spec.md](m8-spec.md)): own protocol on `bridge-proto` framing, pairing with a one-time code (SPAKE2 + HKDF + key confirmation), ChaCha20-Poly1305 sessions with per-direction keys and sequence numbers, handoff state machine (release → acknowledgement → take over, timeouts, rollback) on a virtual clock; traits `KeyStore`, `DeviceControl`; macOS adapters behind feature `macos`: keychain (`security-framework`), IOBluetooth (`objc2-io-bluetooth`); discovery `_audiosuite-peer._tcp` through `discovery` | `spake2`, `hkdf`, `hmac`, `sha2`, `chacha20poly1305`; macOS: `security-framework`, `objc2-io-bluetooth` |
 | `suite-ffi` | **receiver facade done (M4.1)** | UniFFI 0.33 (proc macros) for Swift and Kotlin: `Receiver` session (UDP ingest, jitter buffer, one control client, watchdog, events to a foreign `ReceiverListener`), control actions, stats snapshot and JSON stats line; `Renderer` pulled by the app's audio callback through the C function `suite_ffi_render` (no allocation, no locks beyond the jitter buffer's); discovery and the audio session stay native (see [reports/m4-1-report.md](reports/m4-1-report.md)) | `uniffi` |
-| `apps/desktop` | | Tauri 2 shell for Windows and Linux (tray, settings) | `tauri` |
+| `apps/desktop`, `apps/desktop-core` | **macOS v1 built (M5)** | Tauri 2 tray app, now for macOS too (Windows and Linux paused): menu-bar icon (`LSUIElement`), popover window with a static HTML/JS UI, sender and receiver controls, settings, launch at login (autostart plugin, off by default). `desktop-core` holds the state, settings, commands and the engine facade without Tauri (see [reports/m5-macos-report.md](reports/m5-macos-report.md)) | `tauri`, `tauri-plugin-autostart` |
 | `apps/apple`, `apps/android` | | native UIs (SwiftUI, Compose) over `suite-ffi` | Xcode, Gradle |
 
 The macOS AudioServerPlugIn driver **stays as it is**: C in coreaudiod, out of
@@ -130,6 +130,13 @@ paper, but it discards the working Apple apps and still requires Swift/Kotlin
 plugins for every mobile capability that matters. B is also rejected,
 because of cost on desktop.
 
+**Update 2026-12-02: the desktop app also covers macOS.** The user decided
+on "all apps in Rust where possible", so the Tauri 2 tray app
+(`apps/desktop`) is now the macOS menu-bar app as well, on top of the Rust
+sender and receiver (`bridge-engine`). The Swift Mac sender stays the
+reference until the Tauri app replaces it; the virtual-device driver stays in
+C (see above). iOS and Android keep native UIs over `suite-ffi`.
+
 Revisit the decision if:
 
 - the macOS app should become identical to Windows/Linux (then move macOS to
@@ -189,7 +196,7 @@ libopus decision:
 | M2 | Desktop **receiver** CLI (**macOS receiver done; 30-min Wi-Fi gate open**: playout in the device callback like iOS, see [reports/m2-report.md](reports/m2-report.md); Linux run 30 min in a PipeWire container without realtime scheduling, Windows compiled, not run) (`cpal` output) on macOS/Windows/Linux | plays a stream from today's Mac sender, Bonjour + control session with the Mac; 30 min on Wi-Fi without device gaps, latency not above iOS in the same `JitterLatencyMode` | first cross-platform user value, at zero risk to the existing apps |
 | M3 | Desktop **sender** (**3.1 macOS sender and 3.4 control server built; iPhone live test open**, see [reports/m3-1-report.md](reports/m3-1-report.md); 3.2 Windows WASAPI loopback and 3.3 Linux PipeWire monitor paused) | today's iPhone app plays Windows/Linux audio unchanged | the main new capability: MAB beyond the Mac |
 | M4 | `suite-ffi` + iOS app uses the Rust receiver behind a flag; Android receiver app | A/B listening tests equal; golden tests pass inside the app | migration with a rollback switch |
-| M5 | Tauri 2 tray app for Windows/Linux | device list, connect, quality, volume | UI only after the engine works |
+| M5 | Tauri 2 tray app (**macOS v1 built, live test open**, see [reports/m5-macos-report.md](reports/m5-macos-report.md); Windows/Linux paused) | device list, connect, quality, volume | UI only after the engine works |
 | M6 | BT idle disconnect | Linux (BlueZ) full, macOS full, Windows best-effort | small, independent, easy to test with an injected clock |
 | M7 | DSP + per-app audio (PAA, clean-room) | Linux PipeWire first, then Windows process loopback (20348+), then macOS tap | DSP is pure; per-app needs the most platform work |
 | M8 | Peer handoff (PH, clean-room; **macOS first**, Windows/Linux paused; M8.1 protocol + adapters + CLI done, live test open, see [reports/m8-1-report.md](reports/m8-1-report.md)) | Mac ↔ Mac handoff of Bluetooth headphones and an Apple HID peripheral (Magic Keyboard/Trackpad/Mouse) with `suite peer handoff`, rollback on failure | depends on the `peer-link` protocol + per-OS BT pairing |
