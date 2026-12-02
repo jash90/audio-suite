@@ -469,7 +469,7 @@ func generate(to path: String) throws {
     frameCount.overflowFrames = 16
     frameCount.latencyTrimSlackFrames = 2
     let golden = Golden(
-        generator: "tools/swift-golden, Swift BridgeCore at mac-audio-bridge "
+        generator: "tools/swift-golden, Swift BridgeCore at apple/mac-audio-bridge "
             + (ProcessInfo.processInfo.environment["BRIDGECORE_COMMIT"] ?? "unknown commit"),
         datagrams: datagramCases(),
         packerTraces: packerTraces(),

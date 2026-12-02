@@ -5,9 +5,12 @@ This document is extracted from the Swift code of mac-audio-bridge at commit
 `MicStream.swift`, `StreamProfile.swift`, `ControlProtocol.swift`,
 `MediaControl.swift`, `ReceiverService.swift`, `OpusCodec.swift`) and from its tests.
 Where the code and the original M2 plan disagree, the code wins. The
-differences are listed in [Discrepancies](#discrepancies).
+differences are listed in [Discrepancies](#discrepancies). That Swift code now
+lives in this repository under `apple/mac-audio-bridge` (`03b8216` is
+`3bf1f52` here).
 
 The mac-audio-bridge history was rewritten on 2026-12-02 to remove private data; old SHAs map to new ones as `396835c` → `03b8216` and `7fa376c` → `6a854b2`.
+It was then imported into this repository under `apple/mac-audio-bridge` with its full history, which rewrote the SHAs once more: `03b8216` → `3bf1f52`, `6a854b2` → `edf4ddb`. SHAs of mac-audio-bridge quoted in this repository are historical references to the standalone repository.
 
 Rust status: **everything in this document is implemented in Rust.** The
 wire formats (datagrams, keepalive, control payloads and framing) and the

@@ -1,5 +1,7 @@
 # M4.1 report: suite-ffi
 
+> The Swift mac-audio-bridge code now lives in this repository under `apple/mac-audio-bridge`. mac-audio-bridge SHAs below refer to the standalone repository (mapping in [protocol.md](../protocol.md)).
+
 Branch `m4-suite-ffi` from main 3d67947 (local, not pushed).
 
 ## Gates (clean tree, report commit)

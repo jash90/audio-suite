@@ -1,9 +1,10 @@
 //! Platform-independent core of the audio bridge.
 //!
-//! A port of the Swift `BridgeCore` package (mac-audio-bridge,
-//! `Packages/BridgeCore`), wire-compatible with it: datagrams encoded here are
-//! byte-identical to the Swift sender's, and the Swift receiver decodes them
-//! (see `tests/swift_compat.rs` and `docs/protocol.md`).
+//! A port of the Swift `BridgeCore` package
+//! (`apple/mac-audio-bridge/Packages/BridgeCore`), wire-compatible with it:
+//! datagrams encoded here are byte-identical to the Swift sender's, and the
+//! Swift receiver decodes them (see `tests/swift_compat.rs` and
+//! `docs/protocol.md`).
 //!
 //! `playout` (the receiver's playout reader with concealment), `resampler`
 //! and `watchdog` are ports of `PCMFrameReader.swift`, `LinearResampler.swift`

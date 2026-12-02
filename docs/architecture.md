@@ -70,7 +70,7 @@ ring → encoder thread).
 | `apps/apple`, `apps/android` | | native UIs (SwiftUI, Compose) over `suite-ffi` | Xcode, Gradle |
 
 The macOS AudioServerPlugIn driver **stays as it is**: C in coreaudiod, out of
-Rust, in the mac-audio-bridge repo. A Rust plug-in would gain nothing, and
+Rust, in `apple/mac-audio-bridge/Driver`. A Rust plug-in would gain nothing, and
 the driver must stay tiny and stable. [Likely]
 
 ### The sender (M3.1)

@@ -4,7 +4,7 @@ Sources of features (MAB and BTI: read from their code, not READMEs):
 
 | Tool | Repo (HEAD read) | Licence | What it does |
 |---|---|---|---|
-| **MAB** Mac Audio Bridge | `mac-audio-bridge` @ `6a854b2` | MIT (own) | Mac audio → iPhone over LAN/Tailscale, phone mic → Mac, remote control |
+| **MAB** Mac Audio Bridge | `mac-audio-bridge` @ `6a854b2` (now `apple/mac-audio-bridge` in this repo, `edf4ddb`) | MIT OR Apache-2.0 (own) | Mac audio → iPhone over LAN/Tailscale, phone mic → Mac, remote control |
 | **BTI** BT Audio Idle Disconnect | `bt-audio-idle-disconnect` @ `9d89ad2` | own | Disconnects BT headphones after the output has been silent for N minutes |
 | **PAA** Per-app audio | new in audio-suite (M7, clean-room) | MIT OR Apache-2.0 | Per-app volume, EQ, routing, multi-output, loudness, monitor volume over DDC |
 | **PH** Peripheral handoff | new in audio-suite (M8, clean-room) | MIT OR Apache-2.0 | Hands Bluetooth keyboards, trackpads and mice between computers |
