@@ -54,6 +54,19 @@ pub fn with_port(scope_from: SocketAddr, port: u16) -> SocketAddr {
 /// DSCP 46 (expedited forwarding) in the TOS byte.
 const TOS_EXPEDITED_FORWARDING: u32 = 46 << 2;
 
+/// The pipeline thread's copy of the target (see [`UdpSender::refresh`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TargetCache {
+    generation: u64,
+    target: Option<SocketAddr>,
+}
+
+impl TargetCache {
+    pub fn target(&self) -> Option<SocketAddr> {
+        self.target
+    }
+}
+
 /// Point-in-time view of the link (Swift `LinkSnapshot`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinkSnapshot {
@@ -76,6 +89,10 @@ struct Link {
 struct Shared {
     clock: Arc<dyn Clock>,
     link: Mutex<Link>,
+    /// Bumped (under the `link` lock) on every `set_target`, so the
+    /// pipeline thread's [`TargetCache`] can notice a change without the
+    /// lock.
+    target_generation: AtomicU64,
     /// Clock seconds as f64 bits; NaN = none.
     last_keepalive: AtomicU64,
     unanswered_since: AtomicU64,
@@ -161,6 +178,7 @@ impl UdpSender {
         let shared = Arc::new(Shared {
             clock,
             link: Mutex::new(Link { target: None, connection_start: 0.0, last_state: None, reconnects: 0 }),
+            target_generation: AtomicU64::new(0),
             last_keepalive: AtomicU64::new(NONE),
             unanswered_since: AtomicU64::new(NONE),
             peer_flags: AtomicU8::new(0),
@@ -194,6 +212,7 @@ impl UdpSender {
         link.target = target.map(canonical);
         link.connection_start = self.shared.clock.now();
         link.last_state = target.map(|_| LivenessState::Connecting);
+        self.shared.target_generation.fetch_add(1, Ordering::Release);
         self.shared.last_keepalive.store(NONE, Ordering::Relaxed);
         self.shared.unanswered_since.store(NONE, Ordering::Relaxed);
     }
@@ -204,7 +223,35 @@ impl UdpSender {
 
     /// Sends one datagram; dropped silently without a target.
     pub fn send(&self, datagram: &[u8]) {
-        let Some(target) = self.target() else { return };
+        self.send_to(self.target(), datagram);
+    }
+
+    /// Brings `cache` up to date with the target without ever waiting: an
+    /// atomic generation check, then a `try_lock` only when the target
+    /// changed. If the lock is busy the cache keeps the old target and the
+    /// next call tries again (a target change lands a tick later). For the
+    /// pipeline thread, which must not block on a lock that a preempted
+    /// control or receive thread holds.
+    pub fn refresh(&self, cache: &mut TargetCache) {
+        if self.shared.target_generation.load(Ordering::Acquire) == cache.generation {
+            return;
+        }
+        let link = match self.shared.link.try_lock() {
+            Ok(link) => link,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
+        cache.target = link.target;
+        cache.generation = self.shared.target_generation.load(Ordering::Acquire);
+    }
+
+    /// Sends one datagram to the cached target (see [`Self::refresh`]).
+    pub fn send_cached(&self, cache: &TargetCache, datagram: &[u8]) {
+        self.send_to(cache.target, datagram);
+    }
+
+    fn send_to(&self, target: Option<SocketAddr>, datagram: &[u8]) {
+        let Some(target) = target else { return };
         let socket = match target {
             SocketAddr::V4(_) => &self.v4,
             SocketAddr::V6(_) => match &self.v6 {
@@ -334,7 +381,36 @@ fn receive_loop(socket: &UdpSocket, shared: &Shared) {
 
 #[cfg(test)]
 mod tests {
-    use super::{canonical, with_port};
+    use super::{canonical, with_port, TargetCache, UdpSender};
+    use audio_io::SystemClock;
+    use std::sync::Arc;
+
+    #[test]
+    fn the_target_cache_follows_set_target_and_never_waits_for_the_lock() {
+        let sender = UdpSender::start(Arc::new(SystemClock::new())).unwrap();
+        let mut cache = TargetCache::default();
+        sender.refresh(&mut cache);
+        assert_eq!(cache.target(), None);
+        let first = SocketAddr::from((Ipv4Addr::LOCALHOST, 40_001));
+        sender.set_target(Some(first));
+        sender.refresh(&mut cache);
+        assert_eq!(cache.target(), Some(first));
+        // Another thread holds the link lock (a preempted holder): the
+        // refresh returns at once with the old target, then catches up.
+        let second = SocketAddr::from((Ipv4Addr::LOCALHOST, 40_002));
+        sender.set_target(Some(second));
+        let held = sender.shared.lock();
+        let started = std::time::Instant::now();
+        sender.refresh(&mut cache);
+        assert!(started.elapsed() < std::time::Duration::from_millis(50));
+        assert_eq!(cache.target(), Some(first));
+        drop(held);
+        sender.refresh(&mut cache);
+        assert_eq!(cache.target(), Some(second));
+        sender.set_target(None);
+        sender.refresh(&mut cache);
+        assert_eq!(cache.target(), None);
+    }
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 
     #[test]

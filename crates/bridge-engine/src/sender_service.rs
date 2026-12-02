@@ -3,14 +3,18 @@
 //!
 //! - Pipeline thread: a 2.5 ms drain tick with absolute deadlines (Swift
 //!   `FrameConverter`: a strict 2.5 ms timer on a user-interactive queue);
-//!   each tick runs [`SenderCore::tick`] and sends the datagrams at once.
-//!   On macOS the thread asks for the user-interactive QoS class, so a busy
-//!   machine does not park it on the efficiency cores.
+//!   each tick runs [`SenderCore::tick_with_clock`] and sends the datagrams
+//!   at once.
+//!   On Apple platforms the thread runs the Mach time-constraint policy
+//!   (user-interactive QoS if that fails), so a loaded machine cannot keep
+//!   it off a core for tens of ms. It never waits for a lock: settings,
+//!   target and report go through `try_lock` with a cached copy, so a
+//!   preempted control or receive thread cannot stall the tick.
 //! - Control thread: control-server events, the receiver browse, the 500 ms
 //!   liveness check (Swift `UDPSender`), the 1 Hz pass (status heartbeats,
-//!   data usage, the stats line). It and the socket's receive threads hold
-//!   the locks the pipeline thread takes, so they run at the same QoS
-//!   (Swift: the main actor and the user-interactive `UDPSender` queue).
+//!   data usage, the stats line). It and the socket's receive threads run
+//!   user-interactive (Swift: the main actor and the user-interactive
+//!   `UDPSender` queue).
 //!
 //! The receiver's address: see [`ReceiverEndpoint`] (the browsed LAN
 //! address first, chosen once per target and kept until the liveness check
@@ -43,7 +47,7 @@ use crate::sender_core::{SenderCore, SenderSettings, SenderSource};
 use crate::sender_frames::SenderFramer;
 use crate::stats::unix_timestamp;
 use crate::thread_qos;
-use crate::udp_sender::UdpSender;
+use crate::udp_sender::{TargetCache, UdpSender};
 
 /// Swift `FrameConverter.timerIntervalSeconds`.
 pub const DRAIN_TICK: Duration = Duration::from_micros(2_500);
@@ -124,6 +128,7 @@ struct SenderStatsLine {
     frames: u64,
     zero_frames: u64,
     max_tick_ms: f64,
+    max_tick_body_ms: f64,
     ring_fill_samples: usize,
     ring_dropped_samples: usize,
     samples_captured: usize,
@@ -166,6 +171,9 @@ struct PipelineReport {
     last_codec: Option<AudioCodec>,
     audible: bool,
     max_tick_gap: f64,
+    /// Longest pass (tick start to the last datagram), seconds: tells a
+    /// stall inside the pass from a late wake-up.
+    max_tick_body: f64,
     ring_fill: usize,
     ring_dropped: usize,
     captured: usize,
@@ -173,6 +181,15 @@ struct PipelineReport {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The lock if it is free right now (a poisoned lock counts as free).
+fn try_lock<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match mutex.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
 }
 
 pub struct SenderService {
@@ -286,12 +303,16 @@ fn pipeline_loop(
     udp: &UdpSender,
     clock: &dyn Clock,
 ) {
-    thread_qos::raise_to_user_interactive();
+    thread_qos::raise_pipeline_thread();
     let mut generation = 0;
     let mut next = Instant::now();
     let mut last_tick: Option<Instant> = None;
-    let mut max_gap = 0.0f64;
-    let mut published = Instant::now();
+    let (mut max_gap, mut max_body) = (0.0f64, 0.0f64);
+    // Nothing on this thread waits for a lock another thread may hold:
+    // the settings, the target and the report go through `try_lock`
+    // (Swift reads gain and encoding from atomics on its drain path).
+    let mut settings = *lock(&control.settings);
+    let mut target = TargetCache::default();
     while !control.stop.load(Ordering::SeqCst) {
         next += DRAIN_TICK;
         let now_instant = Instant::now();
@@ -306,33 +327,36 @@ fn pipeline_loop(
             max_gap = max_gap.max(tick.duration_since(last).as_secs_f64());
         }
         last_tick = Some(tick);
-        let now = clock.now();
         let current = control.generation.load(Ordering::SeqCst);
         if current != generation {
             generation = current;
             if control.running.load(Ordering::SeqCst) {
-                core.start_run(now);
+                core.start_run(clock.now());
             } else {
                 core.stop_run();
             }
         }
-        let settings = *lock(&control.settings);
-        core.tick(now, settings, &mut |datagram| udp.send(datagram));
-        if tick.duration_since(published) >= Duration::from_millis(100) {
-            published = tick;
+        if let Some(fresh) = try_lock(&control.settings) {
+            settings = *fresh;
+        }
+        udp.refresh(&mut target);
+        core.tick_with_clock(&|| clock.now(), settings, &mut |datagram| udp.send_cached(&target, datagram));
+        max_body = max_body.max(tick.elapsed().as_secs_f64());
+        if let Some(mut r) = try_lock(report) {
             let counters = core.counters();
             let diagnostics = core.source_diagnostics();
-            let mut r = lock(report);
             r.frames = counters.frames;
             r.zero_frames = counters.zero_frames;
             r.datagrams = counters.datagrams;
             r.last_codec = counters.last_codec;
             r.audible = core.audible_within(SenderController::AUDIBLE_WINDOW);
             r.max_tick_gap = r.max_tick_gap.max(max_gap);
+            r.max_tick_body = r.max_tick_body.max(max_body);
             r.ring_fill = diagnostics.fill_samples;
             r.ring_dropped = diagnostics.dropped_samples;
             r.captured = diagnostics.captured_samples;
             max_gap = 0.0;
+            max_body = 0.0;
         }
     }
 }
@@ -499,7 +523,10 @@ impl ControlRunner {
     }
 
     fn second_pass(&mut self, now: f64, previous: (u64, u64), status: &Mutex<SenderStatus>) -> (u64, u64) {
-        let report = std::mem::take(&mut lock(&self.report).max_tick_gap);
+        let (report, body) = {
+            let mut r = lock(&self.report);
+            (std::mem::take(&mut r.max_tick_gap), std::mem::take(&mut r.max_tick_body))
+        };
         let pipeline = *lock(&self.report);
         let (datagrams, bytes) = self.udp.take_sent_counts();
         let streaming = self.controller.stream_target().is_some();
@@ -532,6 +559,7 @@ impl ControlRunner {
             frames: pipeline.frames - previous.0,
             zero_frames: pipeline.zero_frames - previous.1,
             max_tick_ms: (report * 1e5).round() / 100.0,
+            max_tick_body_ms: (body * 1e5).round() / 100.0,
             ring_fill_samples: pipeline.ring_fill,
             ring_dropped_samples: pipeline.ring_dropped,
             samples_captured: pipeline.captured,

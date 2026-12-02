@@ -301,3 +301,59 @@ machine (it was under load) rather than a lock. That is not proof, so the priori
 - The full 30-min run on the fixed build (procedure above), with `sender-events.jsonl`.
 - iOS: a client whose status carries another source id should be dropped or rebound (finding 1); Swift change, not
   in this repo.
+
+## Live test 2026-12-02 (30 min)
+
+The Rust sender streamed the bridge device's loopback to the iPhone receiver app for 30 minutes on a heavily loaded
+Mac (load average around 140). The network was clean: no reconnects, the link alive throughout, keepalive age under
+75 ms, no ring drops, 2 send errors in one second. The listener still heard cuts and clicks; the Swift sender on the
+same Mac, phone and Wi-Fi plays without them. So this was a Rust regression, not just machine load.
+
+### What the stats showed
+- Every second with `maxTickMs` above ~60 ms also had `zeroFrames`, about one per 5 ms of the gap (260 ms → 51,
+  480 ms → 96, 550 ms → 110), and in those seconds `frames` was the normal ~200 **plus** the zero frames.
+- Capture was not short: over the 30 minutes the device delivered 48,000 samples/s per channel and the sender sent
+  real (non-zero) frames for 47,997 samples/s. Nearly 800 zero frames (about 4 s of silence) were inserted **on top
+  of** audio that was also sent, up to 96 (480 ms) at once. Each burst is an audible gap, and because it lengthens
+  the stream by the same amount, the receiver's small jitter buffer is then expected to overflow and drop audio.
+- 26 of the 31 seconds with a gap over 65 ms had zero frames, so the thread stalled inside a pass more often than
+  it woke up late.
+- Not faults: ~400 packets/s for 13 s near the start was the phone switching quality to PCM for those seconds. A
+  PCM frame and its redundant copy do not fit in one 1,200-byte datagram, so each frame goes out as two datagrams;
+  the frame count stayed at ~200/s. The 88k/107k alternation of `samplesCaptured` per second was a sampling
+  artefact: the pipeline published its counters every 100 ms, which is ±9,600 samples on the 1 Hz line.
+
+### Root cause
+`pipeline_loop` read the clock at the start of a pass, and `SenderCore::tick` stamped "the device delivered at
+`now`" after it drained the ring. When the pass stalled between the two (preempted, or waiting for one of the three
+mutexes it took), the drain sent the whole stall's audio, but the delivery was stamped with the pre-stall time. The
+next pass found the ring empty for a moment (the next callback was a few ms away). The starvation rule (a device
+silent for over 60 ms gets zero frames on the sender's grid, meant for a loopback that delivers nothing while
+nothing plays) then saw the full stall as device silence and back-filled it. The Swift sender has no starvation
+rule: it only ever sends what the tap delivered, so a stall costs it latency, not silence.
+
+### Fix
+- `SenderCore::tick_with_clock` reads the clock again after the drain and judges starvation from that moment, so
+  only silence the pipeline actually saw counts. A silent device is still filled (those tests unchanged).
+- The pipeline thread no longer waits for a lock: settings and the report go through `try_lock` with a cached copy,
+  and the UDP target is cached and refreshed through an atomic generation plus `try_lock` (Swift reads gain and
+  encoding from atomics). The counters are published on every pass, which removes the 100 ms sampling artefact.
+- The pipeline thread now runs the Mach time-constraint policy (period 2.5 ms, computation 1.25 ms, constraint
+  2.5 ms), falling back to user-interactive QoS. This goes further than Swift, as hardening for a loaded machine.
+- New stats field `maxTickBodyMs` (the longest pass), so the next live test can tell a stall inside a pass from a
+  late wake-up.
+
+### Tests
+- `a_stall_inside_a_pass_is_not_filled_with_zero_frames`: passes that stall for 60, 260 and 480 ms after they
+  start. With the old timestamp it fails with 163 zero frames; with the fix it has none, and every captured sample
+  goes out exactly once.
+- `a_late_pass_sends_the_backlog_without_zero_frames`: a 480 ms late pass sends its 96-frame backlog and nothing
+  more.
+- `a_realtime_thread_reads_back_its_time_constraint_policy`: reads the policy back on macOS (a fresh thread is
+  timeshare).
+- `the_target_cache_follows_set_target_and_never_waits_for_the_lock`: a held link lock does not block the refresh.
+
+### Open
+- The 30-minute iPhone run on this build, compared against `maxTickBodyMs` and the Swift sender. Without it, the
+  unit tests prove only that zero frames are no longer inserted. They do not prove the pacing is now as steady as
+  Swift's.

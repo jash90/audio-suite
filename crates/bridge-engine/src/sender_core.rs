@@ -9,7 +9,9 @@
 //!   source has is framed and encoded at once (a late pass costs latency,
 //!   not audio); the [`SourceClock`] adds zero frames when a device source
 //!   starves, and paces a free-running source. Deterministic: tests drive
-//!   it with a manual clock.
+//!   it with a manual clock. [`SenderCore::tick_with_clock`] reads the
+//!   clock after the drain as well, so a stalled pass is not taken for a
+//!   starved device (the pipeline thread uses it).
 
 use bridge_core::{AudioFormat, LinearResampler, SpscConsumer, StreamProfile};
 use bridge_proto::quality::StreamEncoding;
@@ -268,13 +270,24 @@ impl SenderCore {
     /// One drain pass at `now` (seconds, monotonic). Datagrams go to `sink`
     /// in send order. Does nothing between runs.
     pub fn tick(&mut self, now: f64, settings: SenderSettings, sink: &mut dyn FnMut(&[u8])) {
+        self.tick_with_clock(&|| now, settings, sink);
+    }
+
+    /// One drain pass reading the time from `clock`: once at the start (to
+    /// pace a free-running source) and, for a device, again after the ring
+    /// is drained. Starvation is judged on that second reading, the moment
+    /// the pass last saw the device's samples, so a pass that stalls after
+    /// reading the time (preempted, blocked) is never mistaken for a silent
+    /// device: the drain sends the stall's audio, and the next pass, finding
+    /// the ring momentarily empty, owes no zero frames for it.
+    pub fn tick_with_clock(&mut self, clock: &dyn Fn() -> f64, settings: SenderSettings, sink: &mut dyn FnMut(&[u8])) {
         if !self.running {
             self.idle();
             return;
         }
         let SenderSettings { gain, encoding, profile } = settings;
         if self.source.is_free_running() {
-            let due = self.clock.frames_due(now, self.run_frames()) as usize;
+            let due = self.clock.frames_due(clock(), self.run_frames()) as usize;
             for _ in 0..due {
                 let frame = &mut self.read_buffer[..FRAME_SAMPLE_COUNT];
                 self.source.read(frame);
@@ -311,10 +324,11 @@ impl SenderCore {
                 }
             }
         }
+        let seen = clock();
         if delivered {
-            self.clock.source_delivered(now, self.run_frames());
+            self.clock.source_delivered(seen, self.run_frames());
         }
-        let due = self.clock.frames_due(now, self.run_frames()) as usize;
+        let due = self.clock.frames_due(seen, self.run_frames()) as usize;
         if due > 0 {
             self.framer.push_zero_frames(due, gain, encoding, profile, sink);
         }
@@ -404,6 +418,115 @@ mod tests {
             1,
             "a stall is not a new run"
         );
+    }
+
+    /// Shared test time in seconds (f64 bits), moved by the test and by
+    /// [`StallingSource`].
+    #[derive(Clone, Default)]
+    struct TestClock(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+    impl TestClock {
+        fn set(&self, t: f64) {
+            self.0.store(t.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        }
+        fn now(&self) -> f64 {
+            f64::from_bits(self.0.load(std::sync::atomic::Ordering::Relaxed))
+        }
+    }
+
+    /// A ring source whose next `read` first lets `stall` seconds pass: the
+    /// pipeline thread stalled inside the pass, after it started and before
+    /// it reached the ring.
+    struct StallingSource {
+        ring: RingSource,
+        clock: TestClock,
+        stall: TestClock,
+    }
+
+    impl SenderSource for StallingSource {
+        fn sample_rate(&self) -> f64 {
+            self.ring.sample_rate()
+        }
+        fn is_free_running(&self) -> bool {
+            false
+        }
+        fn read(&mut self, dst: &mut [f32]) -> usize {
+            let stall = self.stall.now();
+            if stall > 0.0 {
+                self.clock.set(self.clock.now() + stall);
+                self.stall.set(0.0);
+            }
+            self.ring.read(dst)
+        }
+    }
+
+    /// The live-test regression: the pipeline thread stalls inside a pass
+    /// (after the pass started, before it drained the ring), so the drain
+    /// finds the whole stall's audio at once. The stall is the pipeline's,
+    /// not the device's: the next pass, finding the ring momentarily empty,
+    /// must not count the stall as source silence and back-fill it with
+    /// zero frames on top of the audio already sent (before the fix: one
+    /// zero frame per 5 ms of stall, 163 here).
+    #[test]
+    fn a_stall_inside_a_pass_is_not_filled_with_zero_frames() {
+        let (mut producer, consumer) = spsc_ring(96_000);
+        let (clock, stall) = (TestClock::default(), TestClock::default());
+        let source = StallingSource { ring: RingSource::new(consumer, 48_000.0), clock: clock.clone(), stall: stall.clone() };
+        let mut core = SenderCore::new(Box::new(source), SenderFramer::with_start(1, 0, 0));
+        let block = vec![0.5f32; 480 * 2]; // 10 ms callbacks
+        core.start_run(0.0);
+        let pass = |core: &mut SenderCore, producer: &mut bridge_core::SpscProducer, i: usize| {
+            clock.set(clock.now() + 0.0025);
+            if i % 4 == 0 {
+                producer.write(&block);
+            }
+            core.tick_with_clock(&|| clock.now(), pcm(), &mut |_| {});
+        };
+        for i in 1..=400 {
+            pass(&mut core, &mut producer, i);
+        }
+        assert_eq!(core.counters().zero_frames, 0);
+        let before = core.counters().frames;
+        for stall_ms in [60usize, 260, 480] {
+            // The device keeps delivering through the stall; the stalled
+            // pass drains it all.
+            for _ in 0..stall_ms / 10 {
+                producer.write(&block);
+            }
+            stall.set(stall_ms as f64 / 1000.0);
+            pass(&mut core, &mut producer, 1);
+            // Back to normal passes; the next callback is 10 ms away.
+            for i in 1..=40 {
+                pass(&mut core, &mut producer, i);
+            }
+        }
+        assert_eq!(core.counters().zero_frames, 0, "a pipeline stall was filled with silence");
+        // Every captured sample went out once, nothing more.
+        let callbacks = (60 + 260 + 480) / 10 + 3 * 10;
+        assert_eq!(core.counters().frames - before, callbacks as u64 * 2);
+    }
+
+    /// A pipeline stall between passes (a late wake-up) costs latency, not
+    /// audio: the late pass sends the backlog and adds no zero frames.
+    #[test]
+    fn a_late_pass_sends_the_backlog_without_zero_frames() {
+        let (mut producer, consumer) = spsc_ring(96_000);
+        let mut core =
+            SenderCore::new(Box::new(RingSource::new(consumer, 48_000.0)), SenderFramer::with_start(1, 0, 0));
+        core.start_run(0.0);
+        let block = vec![0.5f32; 480 * 2];
+        producer.write(&block);
+        core.tick(0.01, pcm(), &mut |_| {});
+        for _ in 0..48 {
+            producer.write(&block);
+        }
+        core.tick(0.49, pcm(), &mut |_| {});
+        assert_eq!(core.counters().frames, 2 + 96);
+        for i in 1..=8 {
+            core.tick(0.49 + i as f64 * 0.0025, pcm(), &mut |_| {});
+        }
+        assert_eq!(core.counters().frames, 2 + 96, "nothing beyond the backlog");
+        assert_eq!(core.counters().zero_frames, 0);
     }
 
     #[test]
