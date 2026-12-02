@@ -111,14 +111,14 @@ struct AudioPacketTests {
 
     @Test("A multi-frame datagram carries the primary and earlier frames by offset")
     func multiFrameDatagramRoundTrip() throws {
-        let frames = (0..<4).map { index in
-            AudioPacket(
-                codec: .opus, sequence: 100 + UInt32(index),
-                sampleTime: UInt64(100 + index) * UInt64(AudioFormat.samplesPerFrame),
-                payload: Data(repeating: UInt8(index), count: 3 + index))
+        let frames: [AudioPacket] = (0..<4).map { (index: Int) -> AudioPacket in
+            let sequence: UInt32 = 100 + UInt32(index)
+            let sampleTime: UInt64 = UInt64(100 + index) * UInt64(AudioFormat.samplesPerFrame)
+            let payload = Data(repeating: UInt8(index), count: 3 + index)
+            return AudioPacket(codec: .opus, sequence: sequence, sampleTime: sampleTime, payload: payload)
         }
-        var primary = frames[3]
-        primary.flags = [.discontinuity]
+        var primary: AudioPacket = frames[3]
+        primary.flags = [AudioPacketFlags.discontinuity]
         let datagram = AudioDatagram(primary: primary, redundant: [frames[2], frames[0]])
         let decoded = try AudioDatagram.decode(datagram.encoded())
         let packets = decoded.packets()
@@ -172,16 +172,16 @@ struct AudioPacketTests {
     @Test(
         "Sequence comparison follows RFC 1982 including wrap-around",
         arguments: [
-            (UInt32(5), UInt32(3), true),
-            (UInt32(3), UInt32(5), false),
-            (UInt32(7), UInt32(7), false),
-            (UInt32(0), .max, true),
-            (UInt32(1), .max, true),
-            (.max, UInt32(0), false),
-            (.max - 2, UInt32(0), false),
-            (UInt32(0), .max - 2, true),
-            (UInt32(0), .max - 1, true),
-        ]
+            (5, 3, true),
+            (3, 5, false),
+            (7, 7, false),
+            (0, UInt32.max, true),
+            (1, UInt32.max, true),
+            (UInt32.max, 0, false),
+            (UInt32.max - 2, 0, false),
+            (0, UInt32.max - 2, true),
+            (0, UInt32.max - 1, true),
+        ] as [(UInt32, UInt32, Bool)]
     )
     func sequenceIsAfterFollowsRFC1982(a: UInt32, b: UInt32, expected: Bool) {
         #expect(sequenceIsAfter(a, b) == expected)
