@@ -19,7 +19,7 @@ sent `nowPlaying`, so every play / pause from the phone became a mute.
 | `MediaSystem` trait: start watching, `perform(command, is_playing)`, `can_control`, `stop` | `crates/bridge-engine/src/now_playing.rs` | `MacMediaControl` and `MediaCommandSender` (the system side) |
 | `NowPlayingRelay`: a pure state machine. It builds `NowPlayingInfo`, throttles it with the M1 `NowPlayingThrottle`, sends to every phone that said hello on change, sends the current value to a phone right after its hello, flushes a deferred value, republishes when `canControl` changes, and passes `media` on (ignored before hello) | same | `MacMediaControl.republish` / `currentForNewPhone` / `perform`, `SenderController+Remote` `handle` / `broadcastNowPlaying` |
 | `MediaLink`: what the control thread holds (system, event channel, relay) | same | the `media` property of `SenderController` |
-| `fit_artwork(max_bytes, encode)`: the **only** function that sizes artwork (200 px, halving down to 64 px until the JPEG fits) | same | `NowPlayingMonitor.thumbnail` |
+| `fit_artwork(source, max_bytes)`: the **only** function that sizes artwork (600 px; JPEG quality 0.7, 0.5, 0.35 at each size, then the size ×3/4, down to 64 px, until the JPEG fits; a small upright JPEG within budget passes as is). `ArtworkSource` is the image backend (ImageIO, or a fake in tests) | same | `ArtworkThumbnail.jpeg` |
 | `ArtworkCache`: makes the thumbnail again only when the adapter's artwork data changes | same | `NowPlayingMonitor.artwork(for:)` |
 | `MacMediaSystem` | `crates/bridge-engine/src/now_playing_macos.rs` (macOS only) | `NowPlayingMonitor` and `MediaCommandSender` |
 | `AdapterSnapshot::artwork_data` (strict base64, like `Data(base64Encoded:)`) | `crates/bridge-proto/src/media.rs` | `Data(base64Encoded:)` in the monitor |
@@ -52,16 +52,23 @@ sent `nowPlaying`, so every play / pause from the phone became a mute.
 
   Each candidate can be a flat folder (`mediaremote-adapter.pl` plus
   `MediaRemoteAdapter.framework`) or an `.app` bundle.
-- **Artwork.** ImageIO turns the image into a JPEG at quality 0.7 with the
-  EXIF orientation applied. `artwork_variants` makes two copies with
-  `fit_artwork`: one within `NowPlayingInfo::LARGE_ARTWORK_BYTES` (40 KiB)
-  and one within `NowPlayingInfo::MAX_ARTWORK_BYTES` (24 KiB). The second
-  is encoded only when the first is too big. Each phone gets
-  `NowPlayingInfo::outgoing` for its budget, `NowPlayingInfo::artwork_limit`
-  of its hello. The large copy goes only to a v6 phone whose path is not
-  expensive, as in Swift `MacMediaControl.outgoing`. The ladder still
-  starts at 200 px; Swift's 600 px / quality ladder (`ArtworkThumbnail`) is
-  not ported.
+- **Artwork.** A port of Swift `ArtworkThumbnail` (BridgeCore). ImageIO
+  reads the size, type and EXIF orientation of the image. A JPEG with
+  orientation 1, at most 600 px on its longest side and within the budget,
+  is sent as is (a browser hands MediaRemote about 150 px). Otherwise the
+  ladder keeps pixels before quality: it starts at the longest side capped
+  at 600 px (600 px when the size is unknown; never upscaled), tries JPEG
+  quality 0.7, 0.5 and 0.35 at that size, and only then shrinks to
+  `max(64, p * 3 / 4)`: 600, 450, 337, 252, 189, 141, 105, 78, 64. The
+  thumbnail applies the EXIF orientation and keeps the aspect ratio (a
+  1280×720 source comes out at 600×338). `artwork_variants` makes two
+  copies with `fit_artwork`: one within `NowPlayingInfo::LARGE_ARTWORK_BYTES`
+  (40 KiB) and one within `NowPlayingInfo::MAX_ARTWORK_BYTES` (24 KiB). The
+  second runs its own ladder from the top, and only when the first copy is
+  too big. Each phone gets `NowPlayingInfo::outgoing` for its budget,
+  `NowPlayingInfo::artwork_limit` of its hello. The large copy goes only to
+  a v6 phone whose path is not expensive, as in Swift
+  `MacMediaControl.outgoing`.
 - **App name.** Launch Services looks up the bundle id and returns the app's
   file name without `.app` (for example "Music"). The result is cached per
   bundle id.
@@ -115,27 +122,35 @@ sent `nowPlaying`, so every play / pause from the phone became a mute.
    the M1 ports and are tested with the cases ported from
    `MediaControlTests.swift`.
 3. Windows and Linux have no media system yet.
-4. The thumbnail ladder starts at 200 px and halves (Swift's old
-   `NowPlayingMonitor.thumbnail`). Swift now starts at 600 px and tries
-   lower JPEG qualities before shrinking (`ArtworkThumbnail`), so the
-   large budget is rarely needed here yet.
 
 ## Tests
 
-- `bridge-engine` unit tests, `now_playing` (14): `fit_artwork` (halving,
-  giving up), `artwork_variants` (one encode when the large copy fits the
-  compact budget), each phone getting the artwork its hello allows (v6 on
+- `bridge-engine` unit tests, `now_playing` (20): `fit_artwork` with a fake
+  `ArtworkSource` (every quality before the size shrinks by a quarter; the
+  larger size at a lower quality wins over a smaller size at a higher one;
+  the exact Swift size / quality order for 1280, 600, unknown, 300, 150 and
+  40 px sources, written out by hand; no upscaling; a JPEG within size and
+  budget passed as is, one over either re-encoded; a zero budget or a
+  backend failure gives nothing), `artwork_variants` (one encode when the
+  large copy fits the compact budget, a second ladder from the top when it
+  does not, a large JPEG passed through with a re-encoded compact copy),
+  each phone getting the artwork its hello allows (v6 on
   an inexpensive path: large; v6 on an expensive path, v5, no version:
   compact), the artwork cache, `make_info`, sending on change to every
   phone with dedupe, a burst being deferred and flushed, the value on
   hello, `Unavailable` sending `null`, republishing when `canControl`
   changes, `media` needing a hello and carrying the play state, and
   `MediaLink` end to end with a fake system.
-- `now_playing_macos` (6, plus 1 `#[ignore]`d live check): adapter
+- `now_playing_macos` (14, plus 1 `#[ignore]`d live check): adapter
   discovery (flat folder, `.app`, `Contents/MacOS`, incomplete folders),
   command ids, the adapter reader (merge, diff, garbage, empty), a real
-  ImageIO thumbnail of a 600×600 noise BMP (a JPEG within budget), and
-  undecodable artwork. The ignored test reads the real Now Playing state
+  ImageIO thumbnail of a 600×600 noise BMP (a JPEG within budget),
+  undecodable artwork, and the Swift `ArtworkTests` ported against real
+  ImageIO: a 16:9 source at 600×338 within 40 KiB with a compact copy of at
+  least 337 px within 24 KiB, quality dropping before pixels, pixels
+  shrinking to 450 px once no quality fits at 600, a small JPEG sent as is,
+  a small PNG re-encoded as a JPEG at its own 300 px, a large square source
+  capped at 600 px, and a budget nothing meets. The ignored test reads the real Now Playing state
   through the installed adapter and sends no command. It passed here with a
   real player: app name found, thumbnails of 6 KB and 24 KB (within the
   24 KiB budget), and `MRMediaRemoteSendCommand` resolved, so live commands
@@ -154,7 +169,8 @@ sent `nowPlaying`, so every play / pause from the phone became a mute.
 
 Gates:
 
-- `cargo test --workspace`: 576 passed, 0 failed, 1 ignored.
+- `cargo test --workspace`: 637 passed, 0 failed, 1 ignored (after the
+  600 px artwork ladder).
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 - `scripts/compat-check.sh`: OK. The fixture regenerated unchanged.
 - `scripts/check-targets.sh`: all OK.
