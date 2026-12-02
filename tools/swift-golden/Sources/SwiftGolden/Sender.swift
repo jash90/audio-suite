@@ -168,7 +168,7 @@ func senderGolden() -> SenderGoldenJSON {
     push(8, gain: 1, encoding: .lan(.opus192), profile: .lan)  // group cut short, profile back
     push(6, gain: 1, encoding: .lan(.pcm), silent: true)
     return SenderGoldenJSON(
-        generator: "tools/swift-golden, Swift BridgeCore at mac-audio-bridge "
+        generator: "tools/swift-golden, Swift BridgeCore at apple/mac-audio-bridge "
             + (ProcessInfo.processInfo.environment["BRIDGECORE_COMMIT"] ?? "unknown commit"),
         sourceID: sourceID, sourceTag: tag, startSequence: startSequence, startSampleTime: startSampleTime,
         steps: steps)

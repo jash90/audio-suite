@@ -1,7 +1,7 @@
 //! Byte-for-byte compatibility with the Swift BridgeCore.
 //!
 //! `tests/fixtures/swift_golden.json` is produced by `tools/swift-golden`
-//! from the Swift package in mac-audio-bridge (`scripts/compat-check.sh`
+//! from the Swift package in `apple/mac-audio-bridge` (`scripts/compat-check.sh`
 //! regenerates it). Every check here replays the same inputs through the
 //! Rust port and requires identical bytes and identical decisions.
 
