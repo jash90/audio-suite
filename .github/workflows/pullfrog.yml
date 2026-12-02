@@ -15,8 +15,37 @@ permissions:
   contents: read
 
 jobs:
-  pullfrog:
+  # Picks the runner: the self-hosted one only for a pull request whose head
+  # branch lives in this repository. Fork PRs, plain issues, unknown numbers
+  # and runs without a "#<number>" in their name use a GitHub-hosted runner,
+  # so untrusted code never executes on our hardware (same rule as ci.yml).
+  route:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_NAME: ${{ inputs.name }}
+          REPO: ${{ github.repository }}
+        run: |
+          runner='"ubuntu-latest"'
+          if [[ "$RUN_NAME" =~ \#([0-9]+) ]]; then
+            head=$(gh api "repos/$REPO/pulls/${BASH_REMATCH[1]}" --jq '.head.repo.full_name // ""' 2>/dev/null || true)
+            if [[ "$head" == "$REPO" ]]; then
+              runner='["self-hosted","linux","audio-suite"]'
+            fi
+          fi
+          echo "run name: $RUN_NAME -> runner: $runner"
+          echo "runner=$runner" >> "$GITHUB_OUTPUT"
+
+  pullfrog:
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
     permissions:
       id-token: write
       contents: read

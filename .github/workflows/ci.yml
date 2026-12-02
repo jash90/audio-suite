@@ -1,4 +1,10 @@
 # CI plan from docs/architecture.md section 4.
+#
+# Linux jobs run on the self-hosted `audio-suite` runner, except for pull
+# requests from forks: those stay on GitHub-hosted runners so untrusted code
+# never executes on our hardware. macOS, Windows, iOS and the Swift compat job
+# stay GitHub-hosted. The self-hosted runner has the Linux build dependencies,
+# rustup (stable + nightly) and cargo-fuzz preinstalled and has no sudo.
 name: ci
 
 on:
@@ -18,11 +24,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, ubuntu-24.04, windows-2022]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ (matrix.os == 'ubuntu-24.04' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && fromJSON('["self-hosted","linux","audio-suite"]') || matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Linux audio dependencies (ALSA for cpal)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -54,13 +60,26 @@ jobs:
           workspaces: audio-suite
       - run: audio-suite/scripts/compat-check.sh
 
-  targets:
+  targets-ios:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios,aarch64-linux-android,x86_64-unknown-linux-gnu,x86_64-pc-windows-msvc
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/check-targets.sh ios
+
+  targets-android:
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || fromJSON('["self-hosted","linux","audio-suite"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux audio dependencies
+        if: runner.environment == 'github-hosted'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-unknown-linux-gnu,x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
       - uses: nttld/setup-ndk@v1
         id: ndk
@@ -68,13 +87,16 @@ jobs:
           ndk-version: r27c
       - name: Point check-targets.sh at the NDK
         run: echo "ANDROID_NDK_HOME=${{ steps.ndk.outputs.ndk-path }}" >> "$GITHUB_ENV"
-      - run: scripts/check-targets.sh
+      - run: scripts/check-targets.sh android
 
   fuzz:
+    # GitHub-hosted on purpose: LeakSanitizer needs ptrace, which the
+    # unprivileged self-hosted container lacks; leak detection stays on.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Linux audio dependencies
+        if: runner.environment == 'github-hosted'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
