@@ -114,8 +114,11 @@ log="$work/test.log"
 status=0
 (
   cd apple/SuiteCore
+  # The scheme is the package scheme "SuiteCore" (xcodebuild -list), not a
+  # per-product one: the testing variant vends the product SuiteCoreTesting
+  # but no scheme of that name exists.
   SUITECORE_VARIANT=testing xcodebuild test \
-    -scheme SuiteCoreTesting ${jobs[@]+"${jobs[@]}"} \
+    -scheme SuiteCore ${jobs[@]+"${jobs[@]}"} \
     -destination "platform=iOS Simulator,id=$simulator" \
     -derivedDataPath "$work/DerivedData" \
     -resultBundlePath "$work/result.xcresult" \
