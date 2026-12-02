@@ -170,7 +170,11 @@ pub fn run(options: SendOptions) -> Result<(), String> {
                 Some(media)
             }
             Err(reason) => {
-                println!("media control: {reason}");
+                // Elsewhere media control does not exist yet: nothing to say.
+                #[cfg(target_os = "macos")]
+                println!("{reason}");
+                #[cfg(not(target_os = "macos"))]
+                let _ = reason;
                 None
             }
         }

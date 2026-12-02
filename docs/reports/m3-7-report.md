@@ -65,8 +65,9 @@ sent `nowPlaying`, so every play / pause from the phone became a mute.
   dlopen / dlsym, with the same command ids as Swift (play 0, pause 1,
   toggle 2, next 4, previous 5). It runs on a dedicated thread, so the
   control thread never blocks. Sending still works for unentitled processes
-  on current macOS. If MediaRemote reports failure, the sender stops using
-  it and runs the adapter's `send <id>` instead.
+  on current macOS. MediaRemote is tried on every command; when it reports failure,
+  the adapter's `send <id>` serves that one command. A failure is not
+  remembered, so `canControl` does not flip after one refused command.
 - **`canControl`.** True when MediaRemote is usable or the adapter was found.
   When it changes, the relay republishes at once.
 - **Other platforms.** `platform_media_system()` returns `Err` there and the
@@ -154,7 +155,7 @@ Gates:
 Before you start, make sure the Mac Audio Bridge app is in `~/Applications`
 or `/Applications` (it carries the adapter), or set
 `AUDIO_SUITE_MEDIAREMOTE_ADAPTER`. The sender prints
-`media control: …` only when something is missing. Note that
+a `media control: …` line only on macOS and only when something is missing. Note that
 `cargo build --release` in a shared target folder replaces the binary of a
 sender that is still running, so stop the old sender first.
 

@@ -13,7 +13,7 @@
 //! Commands: `MRMediaRemoteSendCommand` (private MediaRemote.framework,
 //! resolved with dlopen / dlsym). Sending still works for unentitled
 //! processes (only reading was locked down). If it reports failure, the
-//! adapter's `send` function is used instead (the Swift sender falls back to
+//! adapter's `send` function is used for that command instead (the Swift sender falls back to
 //! media keys, which need the Accessibility permission).
 
 use std::ffi::{c_void, CStr, CString};
@@ -102,8 +102,6 @@ impl AdapterPaths {
 struct Shared {
     stop: AtomicBool,
     child: Mutex<Option<Child>>,
-    /// `MRMediaRemoteSendCommand` reported failure: use the adapter.
-    media_remote_failed: AtomicBool,
 }
 
 pub struct MacMediaSystem {
@@ -134,7 +132,6 @@ impl MacMediaSystem {
             shared: Arc::new(Shared {
                 stop: AtomicBool::new(false),
                 child: Mutex::new(None),
-                media_remote_failed: AtomicBool::new(false),
             }),
             commands: None,
             threads: Vec::new(),
@@ -175,7 +172,7 @@ impl MediaSystem for MacMediaSystem {
                 if shared.stop.load(Ordering::SeqCst) {
                     break;
                 }
-                send(command, send_command, adapter.as_ref(), &shared);
+                send(command, send_command, adapter.as_ref());
             }
         }) {
             self.commands = Some(tx);
@@ -190,8 +187,7 @@ impl MediaSystem for MacMediaSystem {
     }
 
     fn can_control(&self) -> bool {
-        let media_remote = self.send_command.is_some() && !self.shared.media_remote_failed.load(Ordering::SeqCst);
-        media_remote || self.adapter.is_some()
+        self.send_command.is_some() || self.adapter.is_some()
     }
 
     fn stop(&mut self) {
@@ -217,16 +213,16 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Swift `MediaCommandSender.send`, with the adapter as the fallback.
-fn send(command: MediaCommand, send_command: Option<SendCommand>, adapter: Option<&AdapterPaths>, shared: &Shared) {
+/// MediaRemote is tried on every command; the adapter only serves the call
+/// that MediaRemote refused (a failure is not remembered, so a later
+/// command can succeed again).
+fn send(command: MediaCommand, send_command: Option<SendCommand>, adapter: Option<&AdapterPaths>) {
     let id = media_remote_command(command);
     if let Some(send_command) = send_command {
-        if !shared.media_remote_failed.load(Ordering::SeqCst) {
-            // SAFETY: the symbol has this C signature; a null options
-            // dictionary is allowed.
-            if unsafe { send_command(id, std::ptr::null()) } {
-                return;
-            }
-            shared.media_remote_failed.store(true, Ordering::SeqCst);
+        // SAFETY: the symbol has this C signature; a null options
+        // dictionary is allowed.
+        if unsafe { send_command(id, std::ptr::null()) } {
+            return;
         }
     }
     if let Some(adapter) = adapter {
@@ -253,6 +249,11 @@ pub fn media_remote_command(command: MediaCommand) -> u32 {
 }
 
 // MARK: - The adapter child (Swift NowPlayingMonitor)
+
+/// The delay after `failures` earlier consecutive failures, seconds.
+fn backoff_delay(failures: usize) -> u64 {
+    BACKOFF[failures.min(BACKOFF.len() - 1)]
+}
 
 fn monitor_loop(paths: &AdapterPaths, events: &Sender<NowPlayingEvent>, shared: &Shared) {
     let mut failures = 0usize;
@@ -306,11 +307,11 @@ fn monitor_loop(paths: &AdapterPaths, events: &Sender<NowPlayingEvent>, shared: 
         if started.elapsed() > Duration::from_secs(60) {
             failures = 0;
         }
+        let delay = Duration::from_secs(backoff_delay(failures));
         failures += 1;
         if failures >= BACKOFF.len() {
             let _ = events.send(NowPlayingEvent::Unavailable("Now Playing info is unavailable (adapter keeps exiting)".into()));
         }
-        let delay = Duration::from_secs(BACKOFF[failures.min(BACKOFF.len() - 1)]);
         let until = Instant::now() + delay;
         while Instant::now() < until && !shared.stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(100));
@@ -377,8 +378,11 @@ fn media_remote_send_command() -> Option<SendCommand> {
 type CFTypeRef = *const c_void;
 type CFIndex = isize;
 
+/// Opaque: only the address of the framework's callback structs is used.
 #[repr(C)]
-struct CFDictionaryCallBacks([usize; 6]);
+struct CFDictionaryCallBacks {
+    _opaque: [u8; 0],
+}
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
@@ -578,6 +582,12 @@ mod tests {
     }
 
     #[test]
+    fn backoff_starts_at_one_second() {
+        let delays: Vec<u64> = (0..7).map(backoff_delay).collect();
+        assert_eq!(delays, vec![1, 2, 5, 15, 60, 60, 60]);
+    }
+
+    #[test]
     fn command_ids_match_swift() {
         let ids: Vec<u32> = MediaCommand::ALL.iter().map(|c| media_remote_command(*c)).collect();
         assert_eq!(ids, vec![0, 1, 2, 4, 5]);
@@ -690,5 +700,12 @@ mod tests {
         assert!(!system.can_control());
         let paths = AdapterPaths { script: "/nonexistent/a.pl".into(), framework: "/nonexistent/F.framework".into() };
         assert!(MacMediaSystem::with(Some(paths), None).can_control());
+        unsafe extern "C" fn refuse(_: u32, _: *const c_void) -> bool {
+            false
+        }
+        // A refused command does not disable MediaRemote for later ones.
+        let system = MacMediaSystem::with(None, Some(refuse as SendCommand));
+        send(MediaCommand::Play, system.send_command, None);
+        assert!(system.can_control());
     }
 }
