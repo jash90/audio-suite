@@ -26,6 +26,10 @@ final class NowPlayingPublisher {
     }
 
     private var lastContent: Content?
+    /// When the current track info arrived (its `elapsed` is the position at
+    /// that moment): a republish later (yield / resume) shows the Mac's
+    /// position now, not the stale one.
+    private var trackReceivedAt = Date()
     private var started = false
 
     /// Registers the remote commands once. `onCommand` hops to the main actor
@@ -44,9 +48,10 @@ final class NowPlayingPublisher {
             commands.nextTrackCommand.isEnabled = content.canControl
             commands.previousTrackCommand.isEnabled = content.canControl
         }
+        if content.track != lastContent?.track { trackReceivedAt = Date() }
         lastContent = content
         let center = MPNowPlayingInfoCenter.default()
-        center.nowPlayingInfo = Self.makeInfo(content)
+        center.nowPlayingInfo = Self.makeInfo(content, sinceTrack: Date().timeIntervalSince(trackReceivedAt))
         if content.sourceName == nil {
             center.playbackState = .stopped
         } else {
@@ -62,7 +67,8 @@ final class NowPlayingPublisher {
             macIsPlaying: macIsPlaying, yielded: content.localPlaybackYielded)
     }
 
-    private static func makeInfo(_ content: Content) -> [String: Any] {
+    /// - Parameter sinceTrack: seconds since the track info arrived.
+    private static func makeInfo(_ content: Content, sinceTrack: TimeInterval) -> [String: Any] {
         guard let name = content.sourceName else {
             return [
                 MPMediaItemPropertyTitle: "Not connected",
@@ -94,7 +100,10 @@ final class NowPlayingPublisher {
             info[MPMediaItemPropertyPlaybackDuration] = duration
         }
         if let elapsed = track.elapsed {
-            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
+            // Where the Mac is now (it kept playing while the info aged).
+            var position = elapsed + (track.isPlaying ? sinceTrack : 0)
+            if let duration = track.duration { position = min(position, duration) }
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
         }
         if let data = track.artwork, let image = UIImage(data: data) {
             info[MPMediaItemPropertyArtwork] = makeArtwork(image)
