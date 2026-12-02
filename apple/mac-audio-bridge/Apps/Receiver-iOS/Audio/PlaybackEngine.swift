@@ -50,6 +50,19 @@ protocol PlaybackEngine: AnyObject, Sendable {
     /// The session's `ioBufferDuration` and `outputLatency`, for engines
     /// whose latency readout needs them (the stats loop calls it).
     func setOutputLatency(ioBuffer: TimeInterval, output: TimeInterval)
+
+    /// Runs `body` with every stats read inside it (`jitterStats`,
+    /// `concealmentStats`, `playoutStream`) served from one snapshot, for
+    /// engines where a read is a full, locking call. A snapshot taken at
+    /// most `maxAge` ago may be reused. The default reads live: the Swift
+    /// engine's readings are relaxed atomics.
+    func withStatsSnapshot<T>(maxAge: Duration, _ body: () throws -> T) rethrows -> T
+}
+
+extension PlaybackEngine {
+    func withStatsSnapshot<T>(maxAge: Duration, _ body: () throws -> T) rethrows -> T {
+        try body()
+    }
 }
 
 /// Which engine plays. The Rust engine exists only in Debug builds of the

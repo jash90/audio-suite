@@ -607,7 +607,9 @@ final class PlaybackController {
     /// One supervision tick: render-rate telemetry and the watchdog.
     private func supervise() {
         let now = elapsedSeconds()
-        let stats = output.jitterStats
+        // Reuses the 2 Hz stats tick's snapshot when it is fresh (Rust engine:
+        // one full `stats()` call less on the render thread's lock).
+        let stats = output.withStatsSnapshot(maxAge: Self.superviseInterval) { output.jitterStats }
         let renderCalls = output.renderCallCount
 
         let rateWindow = now - rateWindowStart

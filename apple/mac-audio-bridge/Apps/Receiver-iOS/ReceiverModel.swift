@@ -210,6 +210,11 @@ final class ReceiverModel: ObservableObject {
     /// Pulls latency and loss snapshots for the UI — called 2×/s by the
     /// model's stats loop.
     func refreshStats() {
+        // One engine snapshot serves every read of this tick.
+        playbackEngine.withStatsSnapshot(maxAge: .zero) { refreshStatsFromSnapshot() }
+    }
+
+    private func refreshStatsFromSnapshot() {
         let session = AVAudioSession.sharedInstance()
         playbackEngine.setOutputLatency(ioBuffer: session.ioBufferDuration, output: session.outputLatency)
         let stats = playbackEngine.jitterStats
@@ -265,7 +270,7 @@ final class ReceiverModel: ObservableObject {
     private func networkCounters() -> NetworkCounters {
         #if SUITECORE && DEBUG
         if let rustEngine {
-            let stats = rustEngine.stats()
+            let stats = rustEngine.stats() // the tick's snapshot inside `refreshStats`
             return NetworkCounters(
                 malformed: Int(clamping: stats.malformed),
                 foreign: Int(clamping: stats.foreign),
@@ -334,6 +339,10 @@ final class ReceiverModel: ObservableObject {
     /// crosses to the writer's utility queue.
     func logStats() {
         guard phase == .running else { return }
+        playbackEngine.withStatsSnapshot(maxAge: .zero) { logStatsFromSnapshot() }
+    }
+
+    private func logStatsFromSnapshot() {
         recordUsage(networkCounters())
         let stats = playbackEngine.jitterStats
         recordRecent(stats)

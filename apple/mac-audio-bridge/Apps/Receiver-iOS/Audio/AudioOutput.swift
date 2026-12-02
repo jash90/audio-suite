@@ -102,6 +102,11 @@ final class AudioOutput {
         playbackEngine.jitterStats
     }
 
+    /// See `PlaybackEngine.withStatsSnapshot`.
+    func withStatsSnapshot<T>(maxAge: Duration = .zero, _ body: () throws -> T) rethrows -> T {
+        try playbackEngine.withStatsSnapshot(maxAge: maxAge, body)
+    }
+
     /// The engine whose configuration-change notifications matter; compared
     /// by identity to ignore stale notifications after a rebuild.
     var engineIdentifier: ObjectIdentifier { ObjectIdentifier(engine) }

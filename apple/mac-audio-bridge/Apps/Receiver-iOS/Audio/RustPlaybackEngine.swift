@@ -57,7 +57,47 @@ final class RustPlaybackEngine: PlaybackEngine, @unchecked Sendable {
     /// SuiteCore's version string, for the log.
     static var version: String { engineVersion() }
 
-    func stats() -> SuiteCore.ReceiverStats { receiver.stats() }
+    /// Full `receiver.stats()` calls made so far (each takes the UDP and
+    /// jitter-buffer mutexes the render thread's `pop` uses).
+    var fullStatsCalls: Int { statsLock.withLock { fullCalls } }
+
+    private let statsLock = NSLock()
+    private var fullCalls = 0
+    /// Set while `withStatsSnapshot` runs: every read returns it.
+    private var pinned: SuiteCore.ReceiverStats?
+    private var latest: (stats: SuiteCore.ReceiverStats, at: ContinuousClock.Instant)?
+
+    /// The pinned snapshot inside `withStatsSnapshot`, else a fresh full call.
+    func stats() -> SuiteCore.ReceiverStats {
+        if let pinned = statsLock.withLock({ pinned }) { return pinned }
+        return fetchStats()
+    }
+
+    private func fetchStats() -> SuiteCore.ReceiverStats {
+        statsLock.withLock { fullCalls += 1 }
+        return receiver.stats()
+    }
+
+    /// Serves every `stats()` / `jitterStats` / `concealmentStats` /
+    /// `playoutStream` read inside `body` from ONE snapshot: the one taken
+    /// at most `maxAge` ago, else a new one. Nested calls share the
+    /// outer snapshot. Called from the main actor.
+    func withStatsSnapshot<T>(maxAge: Duration = .zero, _ body: () throws -> T) rethrows -> T {
+        if statsLock.withLock({ pinned != nil }) { return try body() }
+        let snapshot: SuiteCore.ReceiverStats
+        if maxAge > .zero, let reusable = statsLock.withLock({ latest }),
+            ContinuousClock.now - reusable.at <= maxAge
+        {
+            snapshot = reusable.stats
+        } else {
+            let taken = ContinuousClock.now
+            snapshot = fetchStats()
+            statsLock.withLock { latest = (snapshot, taken) }
+        }
+        statsLock.withLock { pinned = snapshot }
+        defer { statsLock.withLock { pinned = nil } }
+        return try body()
+    }
 
     /// One JSON stats line (desktop receiver keys, `"engine": "rust"`).
     /// Starts new windows for the per-line maxima: call it at 1 Hz only.
@@ -104,11 +144,11 @@ final class RustPlaybackEngine: PlaybackEngine, @unchecked Sendable {
 
     var partiallyPlayedFrames: Double { render.renderer.partiallyPlayedFrames() }
 
-    var jitterStats: JitterBufferStats { Self.jitterStats(receiver.stats()) }
+    var jitterStats: JitterBufferStats { Self.jitterStats(stats()) }
 
-    var concealmentStats: ConcealmentStats { Self.concealmentStats(receiver.stats()) }
+    var concealmentStats: ConcealmentStats { Self.concealmentStats(stats()) }
 
-    var playoutStream: PlayoutStream? { Self.playoutStream(receiver.stats()) }
+    var playoutStream: PlayoutStream? { Self.playoutStream(stats()) }
 
     func setOutputLatency(ioBuffer: TimeInterval, output: TimeInterval) {
         render.renderer.setOutputLatency(ioBufferMs: ioBuffer * 1000, outputLatencyMs: output * 1000)

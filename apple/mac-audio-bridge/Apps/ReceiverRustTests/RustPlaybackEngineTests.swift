@@ -113,6 +113,44 @@ struct RustPlaybackEngineTests {
         #expect(engine.jitterStats.received == receivedBefore, "\(engine.statsJSONLine())")
     }
 
+    /// A stats tick costs ONE full `stats()` call however many readings it
+    /// takes (jitter, concealment, stream, network counters), and a
+    /// supervision read right after it reuses that snapshot. Reads outside a
+    /// tick stay live. (The old code made one full call per reading.)
+    @Test func aStatsTickMakesOneFullCall() throws {
+        let engine = try RustPlaybackEngine(
+            receiverID: "rust-engine-stats-test", advertisedName: "Rust stats test", latency: .low)
+        let before = engine.fullStatsCalls
+
+        // What `ReceiverModel.refreshStats` reads in one tick.
+        engine.withStatsSnapshot(maxAge: .zero) {
+            _ = engine.jitterStats
+            _ = engine.concealmentStats
+            _ = engine.playoutStream
+            _ = engine.stats()
+        }
+        #expect(engine.fullStatsCalls - before == 1)
+
+        // Supervision inside the freshness window: no further call.
+        let supervised = engine.withStatsSnapshot(maxAge: .seconds(60)) { engine.jitterStats }
+        #expect(engine.fullStatsCalls - before == 1)
+        #expect(supervised.received == 0)
+
+        // Too old for `maxAge: .zero`: a new snapshot.
+        engine.withStatsSnapshot(maxAge: .zero) { _ = engine.jitterStats }
+        #expect(engine.fullStatsCalls - before == 2)
+
+        // A nested scope shares the outer snapshot; reads outside are live.
+        engine.withStatsSnapshot(maxAge: .zero) {
+            engine.withStatsSnapshot(maxAge: .zero) { _ = engine.jitterStats }
+            _ = engine.concealmentStats
+        }
+        #expect(engine.fullStatsCalls - before == 3)
+        _ = engine.jitterStats
+        _ = engine.jitterStats
+        #expect(engine.fullStatsCalls - before == 5)
+    }
+
     /// The render block owns the renderer: released after the engine, as
     /// an `AVAudioSourceNode` may be, it still renders, and the renderer
     /// goes away only with the last block.
