@@ -95,11 +95,19 @@ pub trait Engine: Send {
     /// receivers, automatic).
     fn sender_choose_host(&mut self, address: Option<SocketAddr>);
     fn sender_snapshot(&mut self) -> Option<SenderSnapshot>;
+    /// Whether a sender runs. Cheap: builds no snapshot (the tray asks
+    /// every 750 ms).
+    fn sender_running(&mut self) -> bool;
+    /// The Now Playing picture ([`bridge_engine::sender_service::MediaStatus::artwork_key`]
+    /// names it), kept out of the snapshot.
+    fn sender_artwork(&mut self) -> Option<std::sync::Arc<Vec<u8>>>;
 
     fn start_receiver(&mut self, request: ReceiverRequest) -> Result<(), String>;
     fn stop_receiver(&mut self);
     fn set_receiver_volume(&mut self, volume: f32);
     fn receiver_snapshot(&mut self) -> Option<ReceiverSnapshot>;
+    /// Whether a receiver runs (no snapshot built).
+    fn receiver_running(&mut self) -> bool;
 
     /// The last `tailscale status` answer. The first call starts a
     /// background monitor (`Unknown` until its first poll); nothing polls

@@ -103,6 +103,12 @@ struct FakeEngine {
     tailscale: TailscaleState,
     media_note: Option<String>,
     media_note_asks: std::cell::Cell<usize>,
+    /// The Now Playing picture behind the status' `artwork_key`.
+    picture: Option<Vec<u8>>,
+    /// Full sender snapshots built (what the tray's poll must not do).
+    sender_snapshots: usize,
+    receiver_snapshots: usize,
+    artwork_fetches: usize,
     /// A phone's Connect the next started engine applies before anything
     /// polls it.
     connect_on_start: Option<String>,
@@ -158,6 +164,7 @@ impl Engine for FakeEngine {
         self.selection.send(|ticket| SelectionChange::Host(address, ticket));
     }
     fn sender_snapshot(&mut self) -> Option<SenderSnapshot> {
+        self.sender_snapshots += 1;
         let mut snapshot = self.sender.clone()?;
         snapshot.selection = self.selection.published();
         Some(snapshot)
@@ -175,7 +182,18 @@ impl Engine for FakeEngine {
         self.calls.push(format!("set_receiver_volume {volume}"));
     }
     fn receiver_snapshot(&mut self) -> Option<ReceiverSnapshot> {
+        self.receiver_snapshots += 1;
         self.receiver.clone()
+    }
+    fn sender_running(&mut self) -> bool {
+        self.sender.is_some()
+    }
+    fn receiver_running(&mut self) -> bool {
+        self.receiver.is_some()
+    }
+    fn sender_artwork(&mut self) -> Option<Arc<Vec<u8>>> {
+        self.artwork_fetches += 1;
+        self.picture.clone().map(Arc::new)
     }
     fn tailscale(&mut self) -> TailscaleState {
         self.tailscale.clone()
@@ -533,9 +551,12 @@ fn activity_is_a_cheap_read_of_the_running_flags() {
     core.engine.sender = Some(snapshot.clone());
     let device_scans = core.engine().device_scans.get();
     let mac_scans = core.engine().mac_scans;
+    let (sender_snapshots, receiver_snapshots) = (core.engine().sender_snapshots, core.engine().receiver_snapshots);
     for _ in 0..5 {
         assert_eq!(core.activity(), (true, true));
     }
+    assert_eq!(core.engine().sender_snapshots, sender_snapshots, "activity builds no sender snapshot");
+    assert_eq!(core.engine().receiver_snapshots, receiver_snapshots, "activity builds no receiver snapshot");
     assert_eq!(core.engine().mac_scans, mac_scans, "no Bonjour discovery");
     assert_eq!(core.engine().device_scans.get(), device_scans, "no device scan");
     assert_eq!(core.activity(), (true, true));
@@ -1179,14 +1200,21 @@ fn now_playing_and_its_artwork_come_from_the_running_sender() {
         album: None,
         app: Some("Player".into()),
         artist: Some("Artist".into()),
-        artwork: Some(vec![0xFF, 0xD8, 0xFF, 0xE0]),
+        artwork: None,
         can_control: true,
         duration: Some(180.0),
         elapsed: Some(1.0),
         is_playing: true,
         title: "Track".into(),
     };
-    let media = MediaStatus { can_control: true, problem: None, now_playing: Some(info.clone()) };
+    let first = vec![0xFF, 0xD8, 0xFF, 0xE0];
+    core.engine.picture = Some(first.clone());
+    let media = MediaStatus {
+        can_control: true,
+        problem: None,
+        now_playing: Some(info.clone()),
+        artwork_key: Some(artwork_key(&first)),
+    };
     core.engine.sender.as_mut().unwrap().status.media = Some(media.clone());
     let view = core.state().media;
     assert_eq!(view.forwarding, Some(true));
@@ -1199,12 +1227,12 @@ fn now_playing_and_its_artwork_come_from_the_running_sender() {
     assert_eq!(core.artwork("stale"), None);
     let json = serde_json::to_string(&core.state()).unwrap();
     assert!(!json.contains("/9j/4A"), "the picture stays out of the polled state");
+    assert_eq!(core.engine().artwork_fetches, 1, "the picture is fetched once per key, not on every poll");
 
     // New artwork: a new key, the old one is gone.
-    let mut other = info.clone();
-    other.artwork = Some(vec![1, 2, 3]);
+    core.engine.picture = Some(vec![1, 2, 3]);
     core.engine.sender.as_mut().unwrap().status.media =
-        Some(MediaStatus { now_playing: Some(other), ..media.clone() });
+        Some(MediaStatus { artwork_key: Some(artwork_key(&[1, 2, 3])), ..media.clone() });
     let new_key = core.state().media.now_playing.unwrap().artwork_key.unwrap();
     assert_ne!(new_key, key);
     assert_eq!(core.artwork(&key), None);
@@ -1212,7 +1240,7 @@ fn now_playing_and_its_artwork_come_from_the_running_sender() {
 
     // The player cannot be controlled, or Now Playing cannot be read.
     core.engine.sender.as_mut().unwrap().status.media =
-        Some(MediaStatus { can_control: false, problem: Some("adapter missing".into()), now_playing: None });
+        Some(MediaStatus { can_control: false, problem: Some("adapter missing".into()), now_playing: None, artwork_key: None });
     let view = core.state().media;
     assert_eq!(view.forwarding, Some(false));
     assert_eq!(view.note.as_deref(), Some("adapter missing"));

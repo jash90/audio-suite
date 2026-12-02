@@ -1,8 +1,6 @@
 //! What the window shows: plain serializable views built by
 //! [`crate::app::AppCore::state`].
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 
 use bridge_core::JitterLatencyMode;
 use bridge_engine::sender_internet::TailscaleState;
@@ -219,12 +217,7 @@ pub fn path_view(path: StreamPath, manual: bool) -> (&'static str, String) {
     (kind, label)
 }
 
-/// A short key that changes with the artwork bytes.
-pub fn artwork_key(bytes: &[u8]) -> String {
-    let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    format!("{:016x}-{}", hasher.finish(), bytes.len())
-}
+pub use bridge_engine::now_playing::artwork_key;
 
 /// A `data:` URL for a JPEG (the window's CSP allows `data:` images).
 pub fn jpeg_data_url(bytes: &[u8]) -> String {

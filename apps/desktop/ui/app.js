@@ -213,6 +213,8 @@ async function showArtwork(key) {
     if (url) image.src = url;
   } catch {
     image.hidden = true;
+    // Retry on the next poll, unless a newer picture was asked for meanwhile.
+    if (artworkKey === key) artworkKey = null;
   }
 }
 

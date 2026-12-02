@@ -65,6 +65,14 @@ pub trait MediaSystem: Send {
     fn stop(&mut self) {}
 }
 
+/// A short key that changes with the artwork bytes.
+pub fn artwork_key(bytes: &[u8]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    format!("{:016x}-{}", hasher.finish(), bytes.len())
+}
+
 /// Swift `ArtworkThumbnail.targetPixels`: the longest side the ladder
 /// starts from (the phone's 196 pt artwork card is about 600 px on a 3x
 /// screen).

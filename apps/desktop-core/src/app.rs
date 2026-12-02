@@ -119,11 +119,11 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     }
 
     fn sending(&mut self) -> bool {
-        self.engine.sender_snapshot().is_some()
+        self.engine.sender_running()
     }
 
     fn receiving(&mut self) -> bool {
-        self.engine.receiver_snapshot().is_some()
+        self.engine.receiver_running()
     }
 
     // MARK: - State
@@ -132,7 +132,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     /// receiving)`. Cheap: no discovery, no device scan, no rate bookkeeping
     /// (the tray polls this while the window may never open).
     pub fn activity(&mut self) -> (bool, bool) {
-        (self.engine.sender_snapshot().is_some(), self.engine.receiver_snapshot().is_some())
+        (self.engine.sender_running(), self.engine.receiver_running())
     }
 
     pub fn state(&mut self) -> UiState {
@@ -322,14 +322,18 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             .or_else(|| Some("Media control is not available.".into()));
             return MediaView { enabled, forwarding: Some(false), note, ..MediaView::default() };
         };
+        // The picture is not in the snapshot: only its key is. The bytes are
+        // fetched once per key, and stored under the key of the bytes got
+        // (the track may have changed since the snapshot).
+        let mut shown_key = media.artwork_key.clone();
+        if let Some(key) = &media.artwork_key {
+            if self.artwork.as_ref().map_or(true, |(current, _)| current != key) {
+                self.artwork = self.engine.sender_artwork().map(|bytes| (artwork_key(&bytes), bytes.to_vec()));
+                shown_key = self.artwork.as_ref().map(|(current, _)| current.clone());
+            }
+        }
         let now_playing = media.now_playing.as_ref().map(|info| {
-            let artwork_key = info.artwork.as_deref().filter(|a| !a.is_empty()).map(|bytes| {
-                let key = artwork_key(bytes);
-                if self.artwork.as_ref().map_or(true, |(current, _)| *current != key) {
-                    self.artwork = Some((key.clone(), bytes.to_vec()));
-                }
-                key
-            });
+            let artwork_key = shown_key.clone();
             NowPlayingView {
                 title: info.title.clone(),
                 artist: info.artist.clone().filter(|a| !a.is_empty()),

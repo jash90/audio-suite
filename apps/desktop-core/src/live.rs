@@ -138,6 +138,18 @@ impl Engine for LiveEngine {
         self.call(|w| w.sender_snapshot()).flatten()
     }
 
+    fn sender_running(&mut self) -> bool {
+        self.call(|w| w.sender.is_some()).unwrap_or(false)
+    }
+
+    fn sender_artwork(&mut self) -> Option<std::sync::Arc<Vec<u8>>> {
+        self.call(|w| w.sender.as_ref().and_then(|s| s.service.artwork())).flatten()
+    }
+
+    fn receiver_running(&mut self) -> bool {
+        self.call(|w| w.receiver.is_some()).unwrap_or(false)
+    }
+
     fn start_receiver(&mut self, request: ReceiverRequest) -> Result<(), String> {
         self.call(move |w| w.start_receiver(request)).unwrap_or_else(|| Err("engine stopped".into()))
     }

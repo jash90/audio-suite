@@ -50,7 +50,7 @@ use serde::Serialize;
 
 use crate::control_server::{ControlServer, ServerEvent};
 use crate::jsonl::RollingJsonlWriter;
-use crate::now_playing::{phone_budget, MediaLink, MediaSystem, PhoneBudget};
+use crate::now_playing::{artwork_key, phone_budget, MediaLink, MediaSystem, PhoneBudget};
 use crate::receiver_path::{PathInputs, ReceiverPath};
 use crate::sender_internet::TailscaleState;
 use crate::sender_control::{LocalCommand, SenderCommand, SenderController, SenderIdentity, StreamReport};
@@ -201,8 +201,12 @@ pub struct MediaStatus {
     /// Why Now Playing cannot be read (`None`: it can, or nothing reported
     /// yet).
     pub problem: Option<String>,
-    /// What plays, as the phones get it (with the large artwork).
+    /// What plays, as the phones get it but without the picture
+    /// (`artwork` is `None`: see [`SenderService::artwork`]), so a status
+    /// stays small to clone.
     pub now_playing: Option<NowPlayingInfo>,
+    /// [`artwork_key`] of the large artwork (`None`: no picture).
+    pub artwork_key: Option<String>,
 }
 
 /// The 1 Hz stats line (`sender-stats.jsonl`), close to the Swift sender's.
@@ -353,6 +357,9 @@ pub struct SenderService {
     control_port: u16,
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<SenderStatus>>,
+    /// The Now Playing artwork, kept out of [`SenderStatus`] so that a
+    /// status clone does not copy the picture ([`Self::artwork`]).
+    artwork: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
     selection: Arc<Mutex<PublishedSelection>>,
     /// The ticket of the last pick sent from this computer. Held while
     /// the pick is sent, so tickets reach the control thread in order
@@ -397,6 +404,7 @@ impl SenderService {
         let report = Arc::new(Mutex::new(PipelineReport::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Mutex::new(SenderStatus::default()));
+        let artwork: Arc<Mutex<Option<Arc<Vec<u8>>>>> = Arc::default();
         let (requests_tx, requests_rx) = std::sync::mpsc::channel();
         let writer = |path: &Option<PathBuf>| -> io::Result<Option<RollingJsonlWriter>> {
             path.as_ref().map(|p| RollingJsonlWriter::new(p, RollingJsonlWriter::DEFAULT_MAX_BYTES)).transpose()
@@ -441,6 +449,7 @@ impl SenderService {
                 tailscale,
                 media: media.map(MediaLink::start),
                 selection: Arc::clone(&selection),
+                artwork: Arc::clone(&artwork),
             };
             let spawned = std::thread::Builder::new()
                 .name("sender-control".into())
@@ -459,6 +468,7 @@ impl SenderService {
             control_port,
             stop,
             status,
+            artwork,
             selection,
             picks_sent: Mutex::new(0),
             requests: requests_tx,
@@ -489,6 +499,12 @@ impl SenderService {
 
     pub fn status(&self) -> SenderStatus {
         lock(&self.status).clone()
+    }
+
+    /// The JPEG whose key [`MediaStatus::artwork_key`] names (`None`:
+    /// nothing plays or it has no picture). A shared handle, not a copy.
+    pub fn artwork(&self) -> Option<Arc<Vec<u8>>> {
+        lock(&self.artwork).clone()
     }
 
     /// The receiver choice now (published as it changes, not once a
@@ -636,6 +652,7 @@ struct ControlRunner {
     last_stream: Option<ReceiverTarget>,
     tailscale: Option<TailscaleMonitor>,
     media: Option<MediaLink>,
+    artwork: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
     /// [`SenderService::selection`], published by [`Self::publish_selection`].
     selection: Arc<Mutex<PublishedSelection>>,
 }
@@ -1005,10 +1022,21 @@ impl ControlRunner {
             megabytes_per_hour: self.usage.megabytes_per_hour(),
             tailscale: self.controller.internet().tailscale_state().clone(),
             host_target: matches!(self.controller.stream_target(), Some(ReceiverTarget::Host(_))),
-            media: self.media.as_ref().map(|link| MediaStatus {
-                can_control: link.can_control(),
-                problem: link.relay().problem().map(str::to_owned),
-                now_playing: link.relay().now_playing(unix_timestamp()),
+            media: self.media.as_ref().map(|link| {
+                let mut now_playing = link.relay().now_playing(unix_timestamp());
+                let picture =
+                    now_playing.as_mut().and_then(|info| info.artwork.take().filter(|bytes| !bytes.is_empty()));
+                let key = picture.as_deref().map(artwork_key);
+                let mut slot = lock(&self.artwork);
+                if picture.as_deref() != slot.as_deref().map(Vec::as_slice) {
+                    *slot = picture.map(Arc::new);
+                }
+                MediaStatus {
+                    can_control: link.can_control(),
+                    problem: link.relay().problem().map(str::to_owned),
+                    now_playing,
+                    artwork_key: key,
+                }
             }),
         };
         (pipeline.frames, pipeline.zero_frames)
