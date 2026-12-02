@@ -55,9 +55,11 @@ impl FakeMedia {
             timestamp: Some(started),
             artwork_base64: None,
         };
-        let sample = NowPlayingSample { snapshot: Some(snapshot), artwork: Some(vec![0xFF, 0xD8, 0xFF]), app: Some("Player".into()) };
+        let artwork = Some(vec![0xFF, 0xD8, 0xFF]);
+        let sample =
+            NowPlayingSample { snapshot: Some(snapshot), compact_artwork: artwork.clone(), artwork, app: Some("Player".into()) };
         let events = self.events.lock().unwrap().clone().expect("started");
-        events.send(NowPlayingEvent::Sample(sample)).unwrap();
+        events.send(NowPlayingEvent::Sample(Box::new(sample))).unwrap();
     }
 }
 

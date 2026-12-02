@@ -273,6 +273,11 @@ impl SenderController {
         self.sessions.iter().filter_map(|(id, s)| s.hello.as_ref().map(|h| (*id, h.phone_name.clone()))).collect()
     }
 
+    /// The hello of each open session that said one.
+    pub fn hellos(&self) -> Vec<(SessionId, &PhoneHello)> {
+        self.sessions.iter().filter_map(|(id, s)| s.hello.as_ref().map(|h| (*id, h))).collect()
+    }
+
     /// Whether session `id` is open and said hello (its other messages
     /// are acted on only then, as in Swift `handle(_:from:)`).
     pub fn has_hello(&self, id: SessionId) -> bool {

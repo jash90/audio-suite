@@ -53,11 +53,15 @@ sent `nowPlaying`, so every play / pause from the phone became a mute.
   Each candidate can be a flat folder (`mediaremote-adapter.pl` plus
   `MediaRemoteAdapter.framework`) or an `.app` bundle.
 - **Artwork.** ImageIO turns the image into a JPEG at quality 0.7 with the
-  EXIF orientation applied. `fit_artwork` picks the size within
-  `NowPlayingInfo::MAX_ARTWORK_BYTES` (24 KiB). Open PR #8 (capability-based
-  v6 limit) only needs to change the budget passed in
-  `now_playing_macos::artwork_thumbnail`, or call `fit_artwork` a second
-  time for the large budget.
+  EXIF orientation applied. `artwork_variants` makes two copies with
+  `fit_artwork`: one within `NowPlayingInfo::LARGE_ARTWORK_BYTES` (40 KiB)
+  and one within `NowPlayingInfo::MAX_ARTWORK_BYTES` (24 KiB). The second
+  is encoded only when the first is too big. Each phone gets
+  `NowPlayingInfo::outgoing` for its budget, `NowPlayingInfo::artwork_limit`
+  of its hello. The large copy goes only to a v6 phone whose path is not
+  expensive, as in Swift `MacMediaControl.outgoing`. The ladder still
+  starts at 200 px; Swift's 600 px / quality ladder (`ArtworkThumbnail`) is
+  not ported.
 - **App name.** Launch Services looks up the bundle id and returns the app's
   file name without `.app` (for example "Music"). The result is cached per
   bundle id.
@@ -111,13 +115,18 @@ sent `nowPlaying`, so every play / pause from the phone became a mute.
    the M1 ports and are tested with the cases ported from
    `MediaControlTests.swift`.
 3. Windows and Linux have no media system yet.
-4. The larger artwork for v6 phones (PR #8) is not wired in. It needs a
-   second `fit_artwork` call and `NowPlayingInfo::outgoing` per phone.
+4. The thumbnail ladder starts at 200 px and halves (Swift's old
+   `NowPlayingMonitor.thumbnail`). Swift now starts at 600 px and tries
+   lower JPEG qualities before shrinking (`ArtworkThumbnail`), so the
+   large budget is rarely needed here yet.
 
 ## Tests
 
-- `bridge-engine` unit tests, `now_playing` (11): `fit_artwork` (halving,
-  giving up), the artwork cache, `make_info`, sending on change to every
+- `bridge-engine` unit tests, `now_playing` (14): `fit_artwork` (halving,
+  giving up), `artwork_variants` (one encode when the large copy fits the
+  compact budget), each phone getting the artwork its hello allows (v6 on
+  an inexpensive path: large; v6 on an expensive path, v5, no version:
+  compact), the artwork cache, `make_info`, sending on change to every
   phone with dedupe, a burst being deferred and flushed, the value on
   hello, `Unavailable` sending `null`, republishing when `canControl`
   changes, `media` needing a hello and carrying the play state, and

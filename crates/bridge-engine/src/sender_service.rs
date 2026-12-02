@@ -49,7 +49,7 @@ use serde::Serialize;
 
 use crate::control_server::{ControlServer, ServerEvent};
 use crate::jsonl::RollingJsonlWriter;
-use crate::now_playing::{MediaLink, MediaSystem};
+use crate::now_playing::{phone_budget, MediaLink, MediaSystem, PhoneBudget};
 use crate::receiver_path::{PathInputs, ReceiverPath};
 use crate::sender_control::{SenderCommand, SenderController, SenderIdentity, StreamReport};
 use crate::sender_core::{SenderCore, SenderSettings, SenderSource};
@@ -559,7 +559,10 @@ impl ControlRunner {
                 self.execute(commands);
             }
             if let Some(link) = self.media.as_mut() {
-                let phones: Vec<u64> = self.controller.phones().into_iter().map(|(id, _)| id).collect();
+                // Each phone's artwork budget comes from its hello (protocol
+                // version, expensive path).
+                let phones: Vec<PhoneBudget> =
+                    self.controller.hellos().into_iter().map(|(id, hello)| phone_budget(id, hello)).collect();
                 let commands = link.poll(now, unix_timestamp(), &phones);
                 self.execute(commands);
             }

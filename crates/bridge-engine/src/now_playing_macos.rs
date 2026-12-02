@@ -26,9 +26,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use bridge_proto::media::{MediaCommand, MediaRemoteAdapterStream, NowPlayingInfo};
+use bridge_proto::media::{MediaCommand, MediaRemoteAdapterStream};
 
-use crate::now_playing::{fit_artwork, ArtworkCache, MediaSystem, NowPlayingEvent, NowPlayingSample};
+use crate::now_playing::{artwork_variants, ArtworkCache, ArtworkVariants, MediaSystem, NowPlayingEvent, NowPlayingSample};
 
 const PERL: &str = "/usr/bin/perl";
 const SCRIPT: &str = "mediaremote-adapter.pl";
@@ -288,7 +288,7 @@ fn monitor_loop(paths: &AdapterPaths, events: &Sender<NowPlayingEvent>, shared: 
                     if let Some(sample) = reader.line(&line) {
                         // A healthy stream resets the backoff.
                         failures = 0;
-                        if events.send(NowPlayingEvent::Sample(sample)).is_err() {
+                        if events.send(NowPlayingEvent::Sample(Box::new(sample))).is_err() {
                             shared.stop.store(true, Ordering::SeqCst);
                         }
                     }
@@ -299,7 +299,7 @@ fn monitor_loop(paths: &AdapterPaths, events: &Sender<NowPlayingEvent>, shared: 
                 let _ = child.wait();
             }
             // Whatever it reported is no longer known.
-            let _ = events.send(NowPlayingEvent::Sample(NowPlayingSample::default()));
+            let _ = events.send(NowPlayingEvent::Sample(Box::default()));
         }
         if shared.stop.load(Ordering::SeqCst) {
             break;
@@ -337,10 +337,14 @@ impl AdapterReader {
         }
         let snapshot = self.stream.consume(line).ok()?;
         let artwork = self.artwork.get(snapshot.as_ref(), artwork_thumbnail);
+        let (artwork, compact_artwork) = match artwork {
+            Some(variants) => (Some(variants.large), variants.compact),
+            None => (None, None),
+        };
         let app = snapshot.as_ref().and_then(|s| s.bundle_identifier.as_deref()).and_then(|bundle| {
             self.app_names.entry(bundle.to_owned()).or_insert_with(|| app_name(bundle)).clone()
         });
-        Some(NowPlayingSample { snapshot, artwork, app })
+        Some(NowPlayingSample { snapshot, artwork, compact_artwork, app })
     }
 }
 
@@ -472,15 +476,16 @@ fn cf_dictionary(pairs: &[(CFTypeRef, CFTypeRef)]) -> Option<Owned> {
     })
 }
 
-/// Swift `NowPlayingMonitor.thumbnail`: a JPEG (quality 0.7) of the
-/// artwork, sized by [`fit_artwork`] within
+/// Swift `NowPlayingMonitor.thumbnail`: JPEGs (quality 0.7) of the
+/// artwork, sized by [`artwork_variants`]: within
+/// [`NowPlayingInfo::LARGE_ARTWORK_BYTES`] and within
 /// [`NowPlayingInfo::MAX_ARTWORK_BYTES`].
-pub fn artwork_thumbnail(image: &[u8]) -> Option<Vec<u8>> {
+pub fn artwork_thumbnail(image: &[u8]) -> Option<ArtworkVariants> {
     // SAFETY: valid pointer and length.
     let data = Owned::new(unsafe { CFDataCreate(std::ptr::null(), image.as_ptr(), image.len() as CFIndex) })?;
     // SAFETY: a valid CFData; no options.
     let source = Owned::new(unsafe { CGImageSourceCreateWithData(data.0, std::ptr::null()) })?;
-    fit_artwork(NowPlayingInfo::MAX_ARTWORK_BYTES, |pixels| jpeg_thumbnail(&source, pixels))
+    artwork_variants(|pixels| jpeg_thumbnail(&source, pixels))
 }
 
 fn jpeg_thumbnail(source: &Owned, pixels: u32) -> Option<Vec<u8>> {
@@ -539,6 +544,7 @@ pub fn app_name(bundle_identifier: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bridge_proto::media::NowPlayingInfo;
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("now-playing-{name}-{}", std::process::id()));
@@ -644,9 +650,12 @@ mod tests {
 
     #[test]
     fn thumbnail_is_a_jpeg_within_budget() {
-        let jpeg = artwork_thumbnail(&noise_bmp(600)).expect("a thumbnail");
-        assert_eq!(&jpeg[..3], &[0xFF, 0xD8, 0xFF]);
-        assert!(jpeg.len() <= NowPlayingInfo::MAX_ARTWORK_BYTES, "{} bytes", jpeg.len());
+        let variants = artwork_thumbnail(&noise_bmp(600)).expect("a thumbnail");
+        assert_eq!(&variants.large[..3], &[0xFF, 0xD8, 0xFF]);
+        assert!(variants.large.len() <= NowPlayingInfo::LARGE_ARTWORK_BYTES, "{} bytes", variants.large.len());
+        let compact = variants.compact.expect("a compact thumbnail");
+        assert_eq!(&compact[..3], &[0xFF, 0xD8, 0xFF]);
+        assert!(compact.len() <= NowPlayingInfo::MAX_ARTWORK_BYTES, "{} bytes", compact.len());
     }
 
     #[test]
@@ -686,6 +695,9 @@ mod tests {
                     system.send_command.is_some()
                 );
                 if let Some(artwork) = &sample.artwork {
+                    assert!(artwork.len() <= NowPlayingInfo::LARGE_ARTWORK_BYTES);
+                }
+                if let Some(artwork) = &sample.compact_artwork {
                     assert!(artwork.len() <= NowPlayingInfo::MAX_ARTWORK_BYTES);
                 }
             }
