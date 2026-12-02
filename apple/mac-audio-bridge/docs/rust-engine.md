@@ -76,6 +76,15 @@ Nothing from audio-suite is committed here.
    ```
 
    Or open the project and run the `Receiver-Rust` scheme on the phone (Debug).
+
+   The scheme's tests (`ReceiverRustTests`, hostless: no app launch, no audio
+   output) send BridgeCore-encoded datagrams over loopback to the engine and
+   call its render block into plain buffers:
+
+   ```bash
+   xcodebuild test -project MacAudioBridge.xcodeproj -scheme Receiver-Rust \
+     -destination 'platform=iOS Simulator,name=<an iPhone>' CODE_SIGNING_ALLOWED=NO
+   ```
 3. Plain `xcodegen generate` returns to the project without SuiteCore.
 
 ## A/B live test
@@ -111,10 +120,16 @@ Use the same Mac, source material, phone, headphones, room and latency mode
 
 Known differences while Rust plays. Account for them when you compare the runs:
 
-- **No source gate.** The Rust session adopts whichever Mac streams (one Mac per
-  session); the Swift arbiter's gate is bypassed.
-- **No phone microphone.** "Talk through iPhone" is not restored at launch and
-  sends nothing.
+- **The first Mac is kept for good.** The Rust session's gate locks onto the
+  first stream (source tag) it hears and SuiteCore has no call to reopen it, so
+  any other Mac is dropped (`foreignDropped`) until the app is reopened, even
+  after the first one stops. The Swift engine's gate locks the
+  same way, but `SourcesModel`'s arbiter re-sets it (the Mac the user picks,
+  reopening when that Mac leaves); with Rust the arbiter's gate is bypassed.
+  `RustPlaybackEngineTests.keepsTheFirstSenderAndDropsAnother` pins this.
+- **No phone microphone.** "Talk through iPhone" is hidden (Now and Settings),
+  never armed and not restored at launch; the stored choice is kept for the
+  Swift engine.
 - **No voice traffic class on the socket.** The Swift listener uses
   `.interactiveVoice`, which can tighten Wi-Fi delay. Rust's socket does not set it yet.
 - **Expensive path is fixed at start.** Cellular / hotspot changes reach the Mac

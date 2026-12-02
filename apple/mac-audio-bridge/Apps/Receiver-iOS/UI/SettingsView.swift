@@ -45,7 +45,8 @@ struct SettingsView: View {
                 Text("Each Mac keeps its own qualities. Over the internet (Tailscale, cellular) the Internet quality applies; the MB/h are what it costs per hour.")
             }
 
-            if FeatureFlags.phoneMicrophone {
+            // Hidden with the Rust engine, which has no mic path.
+            if FeatureFlags.phoneMicrophone, model.mic.isSupported {
                 MicrophoneSection(mic: model.mic)
             }
 

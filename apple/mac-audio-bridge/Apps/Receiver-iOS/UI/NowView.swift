@@ -15,7 +15,8 @@ struct NowView: View {
                     if let active = sources.active {
                         PlayerCard(sources: sources, source: active)
                         ConnectionCard(model: model, source: active) { tab = .details }
-                        if FeatureFlags.phoneMicrophone {
+                        // Hidden with the Rust engine, which has no mic path.
+                        if FeatureFlags.phoneMicrophone, model.mic.isSupported {
                             MicCard(mic: model.mic, macSupportsMic: sources.activeSupportsMic)
                         }
                     } else {

@@ -21,6 +21,27 @@ targets:
         # The XCFramework has arm64 device and Apple-silicon simulator
         # slices only.
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+  # Hostless tests of the Rust engine on the iOS simulator: the engine's
+  # sources are compiled into the bundle (no app launch, so no audio session
+  # and no sound): loopback datagrams in, the render block into plain buffers.
+  ReceiverRustTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - Apps/Receiver-iOS/Audio/PlaybackEngine.swift
+      - Apps/Receiver-iOS/Audio/RustPlaybackEngine.swift
+      - Apps/Receiver-iOS/Network/ReceiverAdvertisement.swift
+      - Apps/ReceiverRustTests
+    dependencies:
+      - package: BridgeCore
+      - package: SuiteCore
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) SUITECORE
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: dev.jash90.MacAudioBridge.ReceiverRustTests
 schemes:
   Receiver-Rust:
     build:
@@ -28,3 +49,7 @@ schemes:
         ReceiverRust: all
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - ReceiverRustTests
