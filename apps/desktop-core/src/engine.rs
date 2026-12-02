@@ -2,9 +2,12 @@
 //! [`crate::live::LiveEngine`] implements it over `bridge-engine`; tests use
 //! a fake, so they never open a device or a socket.
 
+use std::net::SocketAddr;
+
 use bridge_core::JitterLatencyMode;
 use bridge_engine::sender_control::LocalCommand;
-use bridge_engine::sender_service::SenderStatus;
+use bridge_engine::sender_internet::TailscaleState;
+use bridge_engine::sender_service::{SenderSelection, SenderStatus};
 use bridge_proto::quality::StreamQuality;
 
 use crate::model::{CaptureDevice, MacEntry};
@@ -19,6 +22,10 @@ pub struct SenderRequest {
     pub volume: f32,
     /// The receiver to stream to once visible (`None`: the phone decides).
     pub receiver: Option<String>,
+    /// The manual address in use: wins over every receiver.
+    pub host: Option<SocketAddr>,
+    /// Now Playing and the phone's media commands (a media system).
+    pub media_control: bool,
 }
 
 /// The sender as the engine sees it.
@@ -35,6 +42,12 @@ pub struct SenderSnapshot {
     /// The capture device stream reported an error (the receiver gets
     /// silence until the sender restarts).
     pub capture_failed: bool,
+    /// Why the sender started without the media system it was asked for
+    /// (`None`: it has one, or media control was off).
+    pub media_error: Option<String>,
+    /// The receiver choice, published as it changes (the status only once
+    /// a second).
+    pub selection: SenderSelection,
     /// Monotonic seconds when the snapshot was taken (for rates).
     pub at: f64,
 }
@@ -73,12 +86,34 @@ pub trait Engine: Send {
     fn macs(&mut self) -> Vec<MacEntry>;
 
     fn start_sender(&mut self, request: SenderRequest) -> Result<(), String>;
-    fn stop_sender(&mut self);
+    /// Stops the sender; returns its final selection (`None`: it was not
+    /// running), which includes the picks and phone Connects that came
+    /// just before the stop.
+    fn stop_sender(&mut self) -> Option<SenderSelection>;
     fn sender_command(&mut self, command: LocalCommand);
+    /// Streams to `address` over every receiver (`None`: back to the
+    /// receivers, automatic).
+    fn sender_choose_host(&mut self, address: Option<SocketAddr>);
     fn sender_snapshot(&mut self) -> Option<SenderSnapshot>;
+    /// Whether a sender runs. Cheap: builds no snapshot (the tray asks
+    /// every 750 ms).
+    fn sender_running(&mut self) -> bool;
+    /// The Now Playing picture ([`bridge_engine::sender_service::MediaStatus::artwork_key`]
+    /// names it), kept out of the snapshot.
+    fn sender_artwork(&mut self) -> Option<std::sync::Arc<Vec<u8>>>;
 
     fn start_receiver(&mut self, request: ReceiverRequest) -> Result<(), String>;
     fn stop_receiver(&mut self);
     fn set_receiver_volume(&mut self, volume: f32);
     fn receiver_snapshot(&mut self) -> Option<ReceiverSnapshot>;
+    /// Whether a receiver runs (no snapshot built).
+    fn receiver_running(&mut self) -> bool;
+
+    /// The last `tailscale status` answer. The first call starts a
+    /// background monitor (`Unknown` until its first poll); nothing polls
+    /// before the window asks.
+    fn tailscale(&mut self) -> TailscaleState;
+    /// Why media control is limited here, before a sender runs (`None`:
+    /// Now Playing and commands are expected to work).
+    fn media_note(&self) -> Option<String>;
 }

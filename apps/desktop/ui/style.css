@@ -24,13 +24,13 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { margin: 0; background: var(--bg); color: var(--text); user-select: none; -webkit-user-select: none; }
-body { display: flex; flex-direction: column; min-height: 100vh; }
+body { display: flex; flex-direction: column; height: 100vh; }
 header { padding: 12px 14px 0; }
 h1 { font-size: 14px; margin: 0 0 8px; font-weight: 600; }
 nav { display: flex; background: var(--line); border-radius: 7px; padding: 2px; }
 nav button { flex: 1; border: 0; background: transparent; color: var(--text); padding: 4px; border-radius: 5px; font: inherit; cursor: pointer; }
 nav button[aria-selected="true"] { background: var(--card); box-shadow: 0 1px 2px rgb(0 0 0 / 0.15); font-weight: 600; }
-main { flex: 1; padding: 10px 14px; overflow-y: auto; }
+main { flex: 1; min-height: 0; padding: 10px 14px; overflow-y: auto; }
 section > label, main label { display: block; margin: 10px 0 4px; color: var(--muted); font-size: 12px; }
 select, input[type="range"] { width: 100%; }
 select { font: inherit; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--text); }
@@ -62,3 +62,14 @@ button.small[aria-pressed="true"] { background: var(--bad); color: #fff; border-
 .error { margin: 0; padding: 6px 14px; background: var(--bad); color: #fff; font-size: 12px; }
 footer { display: flex; justify-content: space-between; align-items: center; padding: 8px 14px; border-top: 1px solid var(--line); }
 label.check { display: flex; gap: 6px; align-items: center; margin: 0; color: var(--text); font-size: 12px; }
+h2 { font-size: 12px; font-weight: 600; margin: 16px 0 6px; padding-top: 10px; border-top: 1px solid var(--line); }
+.card { background: var(--card); border-radius: 10px; padding: 8px 10px; }
+.card .line { display: flex; gap: 8px; align-items: center; }
+.card .line + .line { margin-top: 4px; }
+.card .line .dot { margin-top: 0; }
+input[type="text"] { flex: 1; min-width: 0; font: inherit; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--text); user-select: text; -webkit-user-select: text; }
+input[type="text"][aria-invalid="true"] { border-color: var(--bad); }
+#manual-back { margin-top: 6px; }
+.nowplaying { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
+.nowplaying img { width: 48px; height: 48px; border-radius: 6px; object-fit: cover; flex: none; }
+.nowplaying .headline, .nowplaying .detail { overflow-wrap: anywhere; }

@@ -24,8 +24,9 @@
 //! does not count as fresh evidence.
 //!
 //! Host targets (a chosen IP literal) have no failover: the address is the
-//! host on the receiver port. Host names are not resolved here (the
-//! control thread must not block on DNS).
+//! host on the receiver port ([`ReceiverService::PREFERRED_PORT`] unless
+//! [`ReceiverPath::set_host_port`] says otherwise). Host names are not
+//! resolved here (the control thread must not block on DNS).
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -84,6 +85,8 @@ pub struct ReceiverPath {
     /// Tailnet session addresses seen for this target (kept while the
     /// session is down, so the remote path does not vanish with it).
     session_tailnet: Vec<String>,
+    /// The UDP port of a host target.
+    host_port: u16,
 }
 
 impl Default for ReceiverPath {
@@ -105,6 +108,22 @@ impl ReceiverPath {
             current: None,
             local_seen_at: None,
             session_tailnet: Vec::new(),
+            host_port: ReceiverService::PREFERRED_PORT,
+        }
+    }
+
+    /// The port a host target is streamed to (`None`: the preferred
+    /// receiver port). A change while streaming to a host reconnects on the
+    /// next [`Self::update`].
+    pub fn set_host_port(&mut self, port: Option<u16>) {
+        let port = port.filter(|p| *p != 0).unwrap_or(ReceiverService::PREFERRED_PORT);
+        if port == self.host_port {
+            return;
+        }
+        self.host_port = port;
+        if matches!(self.target, Some(ReceiverTarget::Host(_))) {
+            // Seen as a new target: a fresh connection to the new port.
+            self.target = None;
         }
     }
 
@@ -260,7 +279,7 @@ impl ReceiverPath {
                     .trim_matches(|c| c == '[' || c == ']')
                     .parse::<IpAddr>()
                     .ok()
-                    .map(|ip| SocketAddr::new(ip, ReceiverService::PREFERRED_PORT)),
+                    .map(|ip| SocketAddr::new(ip, self.host_port)),
                 _ => None,
             },
         };
@@ -621,6 +640,15 @@ mod tests {
         assert_eq!(path.reconnect(Some(&host), &inputs, 6.0), Some(tailnet(RECEIVER_PORT)));
         let name = ReceiverTarget::Host("test-phone-1".into());
         assert_eq!(path.update(Some(&name), &inputs, 7.0), Some(None), "host names are not resolved");
+        // A chosen port: a host on it, a port change reconnects, `None`
+        // goes back to the receiver port.
+        path.set_host_port(Some(50_123));
+        assert_eq!(path.update(Some(&host), &inputs, 8.0), Some(Some(tailnet(50_123))));
+        assert_eq!(path.update(Some(&host), &inputs, 9.0), None, "kept while nothing changes");
+        path.set_host_port(Some(50_123));
+        assert_eq!(path.update(Some(&host), &inputs, 10.0), None, "the same port is no change");
+        path.set_host_port(None);
+        assert_eq!(path.update(Some(&host), &inputs, 11.0), Some(Some(tailnet(RECEIVER_PORT))));
         // The rig's inputs helper compiles against the same type.
         let rig = Rig::new();
         assert_eq!(rig.inputs().tailnet_addresses, book().as_slice());

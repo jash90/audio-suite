@@ -286,3 +286,39 @@ fn a_receiver_that_disappears_and_returns_is_reconnected() {
     service.stop();
     back.stop();
 }
+
+/// A chosen address (a tray's "Manual address") with the receiver's own
+/// port: streamed to at start without any Bonjour receiver, dropped and
+/// chosen again at run time.
+#[test]
+fn a_chosen_host_and_port_is_streamed_to_without_discovery() {
+    let (buffer, receiver) = start_receiver(false);
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, receiver.port()));
+    let identity =
+        SenderIdentity { source_id: "LOOPBACK-HOST".into(), name: "Loopback Sender".into(), output_device_name: None };
+    let mut config = SenderServiceConfig::new(identity);
+    config.control_port = 0;
+    config.stored_host = Some(address);
+    let (_browse_tx, browse_rx) = mpsc::channel::<BrowseEvent>();
+    let service =
+        SenderService::start(config, Box::new(ToneSource::new()), browse_rx, Arc::new(SystemClock::new())).unwrap();
+
+    wait_for("streaming to the address", || service.status().streaming_to.as_deref() == Some("127.0.0.1"));
+    let status = service.status();
+    assert!(status.host_target);
+    assert_eq!(status.endpoint, Some(address), "the chosen port, not the preferred one");
+    assert_eq!(status.media, None, "started without a media system");
+    let before = buffer.stats().received;
+    wait_for("audio at the receiver", || buffer.stats().received > before + 100);
+
+    // Back to the receivers: none visible, so nothing streams.
+    service.choose_host(None);
+    wait_for("stopped", || service.status().streaming_to.is_none());
+    assert!(!service.status().host_target);
+    // Chosen again at run time.
+    service.choose_host(Some(address));
+    wait_for("streaming again", || service.status().host_target && service.status().endpoint == Some(address));
+
+    service.stop();
+    receiver.stop();
+}

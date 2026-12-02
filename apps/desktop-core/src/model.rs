@@ -1,8 +1,10 @@
 //! What the window shows: plain serializable views built by
 //! [`crate::app::AppCore::state`].
 
+
 use bridge_core::JitterLatencyMode;
-use bridge_proto::quality::StreamQuality;
+use bridge_engine::sender_internet::TailscaleState;
+use bridge_proto::quality::{StreamPath, StreamQuality};
 use serde::Serialize;
 
 use crate::settings::Settings;
@@ -82,15 +84,68 @@ pub struct ReceiverView {
     pub note: Option<String>,
 }
 
+/// Internet mode on the Send tab (Swift: the Tailscale status line, the
+/// stream path and the "Manual address").
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InternetView {
+    /// `on`, `notRunning`, `notInstalled` or `unknown` (not polled yet, or
+    /// the CLI gave no answer).
+    pub tailscale: String,
+    pub tailscale_label: String,
+    /// Where the audio goes while streaming: `lan`, `tailnet` or
+    /// `internet` (`None`: not streaming).
+    pub path: Option<String>,
+    pub path_label: Option<String>,
+    /// The stream goes to the manual address.
+    pub manual_in_use: bool,
+    /// The saved manual address (`ip:port`).
+    pub manual_address: Option<String>,
+    /// The manual address is chosen (it wins over the receivers).
+    pub use_manual_address: bool,
+}
+
+/// What plays on this computer, as the phone sees it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NowPlayingView {
+    pub title: String,
+    pub artist: Option<String>,
+    pub app: Option<String>,
+    pub playing: bool,
+    /// Changes with the picture; the window fetches it with
+    /// [`crate::app::AppCore::artwork`] (kept out of the 1 Hz state).
+    pub artwork_key: Option<String>,
+}
+
+/// Media control on the Send tab.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaView {
+    /// The setting (applies to the next start; a running sender restarts).
+    pub enabled: bool,
+    /// The phone's play / pause / next / previous reach this computer's
+    /// player right now (`None`: not sending).
+    pub forwarding: Option<bool>,
+    pub note: Option<String>,
+    pub now_playing: Option<NowPlayingView>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiState {
     pub sender: SenderView,
+    pub internet: InternetView,
+    pub media: MediaView,
     pub receiver: ReceiverView,
     pub settings: Settings,
     pub capture_devices: Vec<CaptureDevice>,
     pub qualities: Vec<Choice>,
     pub latencies: Vec<Choice>,
+    /// Why the settings could not be written (`None`: saved). The change
+    /// is in use anyway; the window shows this on its error line until a
+    /// write succeeds.
+    pub save_error: Option<String>,
 }
 
 pub fn quality_choices() -> Vec<Choice> {
@@ -129,5 +184,103 @@ pub fn rate(previous: Option<(u64, f64)>, current: (u64, f64)) -> f64 {
     match previous {
         Some((count, at)) if current.1 > at && current.0 >= count => (current.0 - count) as f64 / (current.1 - at),
         _ => 0.0,
+    }
+}
+
+/// The Tailscale state as the Send tab shows it: `(state, label)`. Mapped
+/// one by one: `Unknown` and `ProbeFailed` say nothing about Tailscale (the
+/// engine still tries the tailnet then), so they are never "on".
+pub fn tailscale_view(state: &TailscaleState) -> (&'static str, String) {
+    match state {
+        TailscaleState::Running => ("on", "Tailscale is on: the phone can be reached over the Internet.".into()),
+        TailscaleState::NotRunning(reason) => {
+            let reason = reason.trim();
+            let detail = if reason.is_empty() { String::new() } else { format!(" ({reason})") };
+            ("notRunning", format!("Tailscale is not running{detail}: Wi-Fi only."))
+        }
+        TailscaleState::NotInstalled => ("notInstalled", "Tailscale is not installed: Wi-Fi only.".into()),
+        TailscaleState::Unknown => ("unknown", "Checking Tailscale ...".into()),
+        TailscaleState::ProbeFailed => ("unknown", "Tailscale did not answer; trying again.".into()),
+    }
+}
+
+/// `(kind, label)` of the path a stream takes.
+pub fn path_view(path: StreamPath, manual: bool) -> (&'static str, String) {
+    let (kind, label) = match path {
+        StreamPath::Local => ("lan", "Wi-Fi (LAN)"),
+        StreamPath::TailscaleDirect => ("tailnet", "Tailscale, direct"),
+        StreamPath::TailscaleRelay => ("tailnet", "Tailscale, relayed"),
+        StreamPath::Tailscale => ("tailnet", "Tailscale"),
+        StreamPath::Internet => ("internet", "Internet"),
+    };
+    let label = if manual { format!("Manual address, {label}") } else { label.to_owned() };
+    (kind, label)
+}
+
+pub use bridge_engine::now_playing::artwork_key;
+
+/// A `data:` URL for a JPEG (the window's CSP allows `data:` images).
+pub fn jpeg_data_url(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(23 + bytes.len().div_ceil(3) * 4);
+    out.push_str("data:image/jpeg;base64,");
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], chunk.get(1).copied().unwrap_or(0), chunk.get(2).copied().unwrap_or(0)];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_urls_are_standard_padded_base64() {
+        let url = |bytes: &[u8]| jpeg_data_url(bytes).trim_start_matches("data:image/jpeg;base64,").to_owned();
+        assert_eq!(url(b""), "");
+        assert_eq!(url(b"f"), "Zg==");
+        assert_eq!(url(b"fo"), "Zm8=");
+        assert_eq!(url(b"foo"), "Zm9v");
+        assert_eq!(url(b"foobar"), "Zm9vYmFy");
+        assert_eq!(url(&[0xFF, 0xD8, 0xFF, 0xE0]), "/9j/4A==");
+        assert!(jpeg_data_url(b"x").starts_with("data:image/jpeg;base64,"));
+    }
+
+    #[test]
+    fn every_tailscale_state_has_its_own_label() {
+        assert_eq!(tailscale_view(&TailscaleState::Running).0, "on");
+        let (state, label) = tailscale_view(&TailscaleState::NotRunning("Stopped".into()));
+        assert_eq!(state, "notRunning");
+        assert!(label.contains("(Stopped)"), "{label}");
+        assert_eq!(tailscale_view(&TailscaleState::NotRunning(" ".into())).1, "Tailscale is not running: Wi-Fi only.");
+        assert_eq!(tailscale_view(&TailscaleState::NotInstalled).0, "notInstalled");
+        // Neither is an answer about Tailscale: never shown as "on".
+        assert_eq!(tailscale_view(&TailscaleState::Unknown).0, "unknown");
+        assert_eq!(tailscale_view(&TailscaleState::ProbeFailed).0, "unknown");
+        assert_ne!(tailscale_view(&TailscaleState::Unknown).1, tailscale_view(&TailscaleState::ProbeFailed).1);
+    }
+
+    #[test]
+    fn paths_map_to_lan_tailnet_or_internet() {
+        assert_eq!(path_view(StreamPath::Local, false), ("lan", "Wi-Fi (LAN)".into()));
+        assert_eq!(path_view(StreamPath::TailscaleDirect, false).0, "tailnet");
+        assert_eq!(path_view(StreamPath::TailscaleRelay, false).0, "tailnet");
+        assert_eq!(path_view(StreamPath::Tailscale, false).0, "tailnet");
+        assert_eq!(path_view(StreamPath::Internet, false).0, "internet");
+        assert_eq!(path_view(StreamPath::TailscaleRelay, true).1, "Manual address, Tailscale, relayed");
+    }
+
+    #[test]
+    fn the_artwork_key_follows_the_bytes() {
+        assert_eq!(artwork_key(b"abc"), artwork_key(b"abc"));
+        assert_ne!(artwork_key(b"abc"), artwork_key(b"abd"));
     }
 }

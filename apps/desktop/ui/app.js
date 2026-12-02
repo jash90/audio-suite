@@ -11,18 +11,51 @@ let selectedMac = null;
 let pollTimer = null;
 // While a slider is dragged, a poll must not move it back.
 let dragging = null;
+// The artwork key shown (the picture is fetched only when it changes).
+let artworkKey = null;
 
-function showError(message) {
+// One hide timer at a time; a sticky message (the save error) has none.
+let errorTimer = null;
+function showError(message, sticky = false) {
   const box = $("error");
+  clearTimeout(errorTimer);
+  errorTimer = null;
   box.textContent = message;
   box.hidden = !message;
-  if (message) setTimeout(() => { if (box.textContent === message) box.hidden = true; }, 6000);
+  if (message && !sticky) {
+    errorTimer = setTimeout(() => { if (box.textContent === message) box.hidden = true; }, 6000);
+  }
+}
+
+// A command that worked clears its error from the line. The save error
+// stays until a write succeeds (render shows it) and replaces an older
+// command error at once.
+function clearError() {
+  const saveError = state?.saveError ?? "";
+  if ($("error").textContent !== saveError) showError(saveError, Boolean(saveError));
+}
+
+// The settings write failure from the Rust side stays on the error line
+// (no auto-hide) until a write succeeds. A command's own error keeps its
+// 6 s; the save error comes back after it. Not rewritten while shown, so
+// the alert is not announced again on every poll.
+let shownSaveError = null;
+function renderSaveError(saveError) {
+  const box = $("error");
+  if (saveError) {
+    const showing = !box.hidden && box.textContent === saveError;
+    const free = box.hidden || box.textContent === shownSaveError;
+    if (!showing && free) showError(saveError, true);
+  } else if (shownSaveError && !box.hidden && box.textContent === shownSaveError) {
+    showError("");
+  }
+  shownSaveError = saveError ?? null;
 }
 
 async function call(command, args = {}) {
   try {
     render(await invoke(command, args));
-    showError("");
+    clearError();
   } catch (error) {
     showError(String(error));
   }
@@ -79,6 +112,12 @@ function renderSender(s, settings, devices) {
     receivers.push({ label: `${s.selectedReceiver} (not visible)`, value: s.selectedReceiver });
   }
   fillSelect($("receiver"), receivers, s.selectedReceiver ?? "");
+  // What the engine does: while it streams, only a target that is the
+  // manual address (a phone's Connect picks its own receiver instead).
+  const i = state.internet;
+  const manual = i.manualInUse || (i.useManualAddress && !s.streamingTo);
+  $("receiver-hint").textContent = manual ? `The manual address ${i.manualAddress} is used instead.` : "";
+  $("receiver-hint").hidden = !manual;
   fillSelect($("quality"), state.qualities, s.quality);
   setSlider($("send-volume"), $("send-volume-value"), s.volume, "send");
 
@@ -117,6 +156,85 @@ function renderSender(s, settings, devices) {
   $("stat-data").textContent = `${fmt(s.sessionMegabytes, 1)} MB · ≈ ${fmt(s.megabytesPerHour)} MB/h`;
   $("send-warning").textContent = s.warning ?? "";
   $("send-warning").hidden = !s.warning;
+}
+
+function renderInternet(i) {
+  const dots = { on: "ok", notRunning: "warn" };
+  $("ts-dot").className = `dot ${dots[i.tailscale] ?? ""}`;
+  $("ts-label").textContent = i.tailscaleLabel;
+  $("path-line").hidden = !i.pathLabel;
+  $("path-label").textContent = i.pathLabel ?? "";
+
+  const input = $("manual-address");
+  // A poll must not overwrite what is being typed.
+  if (document.activeElement !== input && !input.dataset.dirty) input.value = i.manualAddress ?? "";
+  $("manual-tag").textContent = i.manualInUse ? "in use" : i.useManualAddress ? "chosen" : "";
+  $("manual-back").hidden = !i.useManualAddress;
+}
+
+// Shows the saved address again and forgets what was typed (Escape, Back,
+// or leaving the field without Use).
+function resetManualAddress() {
+  const input = $("manual-address");
+  delete input.dataset.dirty;
+  input.removeAttribute("aria-invalid");
+  input.value = state?.internet.manualAddress ?? "";
+}
+
+async function useManualAddress() {
+  const input = $("manual-address");
+  const typed = input.value;
+  try {
+    render(await invoke("use_manual_address", { address: typed }));
+    delete input.dataset.dirty;
+    input.removeAttribute("aria-invalid");
+    input.value = state.internet.manualAddress ?? "";
+    clearError();
+  } catch (error) {
+    // Not when the field was reset meanwhile (it shows the saved address).
+    if (input.value === typed) input.setAttribute("aria-invalid", "true");
+    showError(String(error));
+  }
+}
+
+async function showArtwork(key) {
+  const image = $("artwork");
+  if (key === artworkKey) return;
+  artworkKey = key;
+  if (!key) {
+    image.hidden = true;
+    image.removeAttribute("src");
+    return;
+  }
+  try {
+    const url = await invoke("get_artwork", { key });
+    if (artworkKey !== key) return;
+    image.hidden = !url;
+    if (url) image.src = url;
+  } catch {
+    image.hidden = true;
+    // Retry on the next poll, unless a newer picture was asked for meanwhile.
+    if (artworkKey === key) artworkKey = null;
+  }
+}
+
+function renderMedia(m, running) {
+  $("media-control").checked = m.enabled;
+  const playing = m.nowPlaying;
+  $("now-playing").hidden = !playing;
+  if (playing) {
+    $("np-title").textContent = playing.title || "Untitled";
+    const by = [playing.artist, playing.app].filter(Boolean).join(" · ");
+    $("np-detail").textContent = `${by}${by ? " · " : ""}${playing.playing ? "playing" : "paused"}`;
+  }
+  showArtwork(playing?.artworkKey ?? null);
+  let text;
+  if (!m.enabled) text = m.note;
+  else if (!running) text = "On: once sending, the phone shows what plays here and its play / pause / next / previous control this Mac's player.";
+  else if (m.forwarding) text = "The phone's play / pause / next / previous reach this Mac's player.";
+  else text = "The phone's play / pause mute this Mac instead.";
+  if (m.enabled && m.note) text = `${text} ${m.note}`;
+  $("media-state").textContent = text ?? "";
 }
 
 function renderReceiver(r) {
@@ -185,8 +303,11 @@ function renderReceiver(r) {
 function render(next) {
   state = next;
   renderSender(next.sender, next.settings, next.captureDevices);
+  renderInternet(next.internet);
+  renderMedia(next.media, next.sender.running);
   renderReceiver(next.receiver);
   $("login").checked = next.settings.launchAtLogin;
+  renderSaveError(next.saveError);
 }
 
 async function refresh() {
@@ -237,6 +358,34 @@ $("device").addEventListener("change", (e) => call("set_capture_device", { devic
 $("receiver").addEventListener("change", (e) => call("select_receiver", { receiver: e.target.value || null }));
 $("quality").addEventListener("change", (e) => call("set_quality", { quality: e.target.value }));
 $("mute").addEventListener("click", () => call("set_sender_muted", { muted: !state?.sender.muted }));
+$("manual-address").addEventListener("input", (e) => {
+  e.target.dataset.dirty = "1";
+  e.target.removeAttribute("aria-invalid");
+});
+$("manual-address").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") useManualAddress();
+  else if (e.key === "Escape") resetManualAddress();
+});
+$("manual-address").addEventListener("blur", (e) => {
+  // Not when the whole window lost focus (typing resumes on return), nor
+  // when focus moves to Use, which applies what was typed.
+  if (!document.hasFocus() || e.relatedTarget === $("manual-use")) return;
+  if (e.target.dataset.dirty) resetManualAddress();
+});
+// A click on Use keeps the focus in the field (WebKit does not focus
+// buttons on click), so the blur above cannot reset the text first.
+$("manual-use").addEventListener("mousedown", (e) => e.preventDefault());
+$("manual-use").addEventListener("click", useManualAddress);
+// Focus that reached Use from the field (keyboard) and moves on elsewhere.
+$("manual-use").addEventListener("blur", (e) => {
+  if (!document.hasFocus() || e.relatedTarget === $("manual-address")) return;
+  if ($("manual-address").dataset.dirty) resetManualAddress();
+});
+$("manual-back").addEventListener("click", () => {
+  resetManualAddress();
+  call("use_receivers");
+});
+$("media-control").addEventListener("change", (e) => call("set_media_control", { enabled: e.target.checked }));
 
 function slider(id, name, command) {
   const input = $(id);

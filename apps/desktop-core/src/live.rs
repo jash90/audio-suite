@@ -8,10 +8,17 @@
 //! receiver's control events and the snapshots (every 100 ms).
 //!
 //! Nothing opens before it is asked for: discovery starts with the first
-//! [`Engine::macs`] call (the window opening), the sender and receiver with
-//! their start commands.
+//! [`Engine::macs`] call (the window opening), the Tailscale monitor with
+//! the first [`Engine::tailscale`] call, the sender and receiver with their
+//! start commands.
+//!
+//! The sender runs like `suite send`: with the Tailscale probe (Internet
+//! mode: own tailnet addresses, direct / relayed paths) and, unless turned
+//! off, the platform's media system (Now Playing, the phone's media
+//! commands).
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -20,9 +27,12 @@ use std::time::{Duration, Instant};
 
 use audio_io::{AudioSource, Clock, CpalSink, CpalSource, StreamCounters, SystemClock};
 use bridge_core::{spsc_ring, JitterBuffer, JitterBufferConfig};
+use bridge_engine::now_playing::platform_media_system;
 use bridge_engine::sender_control::{LocalCommand, SenderIdentity};
 use bridge_engine::sender_core::{RingSource, SenderSource};
-use bridge_engine::sender_service::{SenderService, SenderServiceConfig};
+use bridge_engine::sender_internet::TailscaleState;
+use bridge_engine::sender_service::{SenderSelection, SenderService, SenderServiceConfig};
+use bridge_engine::tailscale_monitor::{CliTailscaleProbe, TailscaleMonitor};
 use bridge_engine::{
     receiver_hello, ControlClient, ControlClientConfig, ControlEvent, ControlTarget, OpusPlayoutDecoder,
     PlayoutOptions, ReceiverPlayout, UdpReceiver, UdpReceiverConfig,
@@ -104,8 +114,8 @@ impl Engine for LiveEngine {
         self.call(move |w| w.start_sender(request)).unwrap_or_else(|| Err("engine stopped".into()))
     }
 
-    fn stop_sender(&mut self) {
-        self.call(|w| w.stop_sender());
+    fn stop_sender(&mut self) -> Option<SenderSelection> {
+        self.call(|w| w.stop_sender()).flatten()
     }
 
     fn sender_command(&mut self, command: LocalCommand) {
@@ -116,8 +126,28 @@ impl Engine for LiveEngine {
         });
     }
 
+    fn sender_choose_host(&mut self, address: Option<SocketAddr>) {
+        self.call(move |w| {
+            if let Some(sender) = &w.sender {
+                sender.service.choose_host(address);
+            }
+        });
+    }
+
     fn sender_snapshot(&mut self) -> Option<SenderSnapshot> {
         self.call(|w| w.sender_snapshot()).flatten()
+    }
+
+    fn sender_running(&mut self) -> bool {
+        self.call(|w| w.sender.is_some()).unwrap_or(false)
+    }
+
+    fn sender_artwork(&mut self) -> Option<std::sync::Arc<Vec<u8>>> {
+        self.call(|w| w.sender.as_ref().and_then(|s| s.service.artwork())).flatten()
+    }
+
+    fn receiver_running(&mut self) -> bool {
+        self.call(|w| w.receiver.is_some()).unwrap_or(false)
     }
 
     fn start_receiver(&mut self, request: ReceiverRequest) -> Result<(), String> {
@@ -139,6 +169,46 @@ impl Engine for LiveEngine {
     fn receiver_snapshot(&mut self) -> Option<ReceiverSnapshot> {
         self.call(|w| w.receiver.as_ref().map(ReceiverSession::snapshot)).flatten()
     }
+
+    fn tailscale(&mut self) -> TailscaleState {
+        // Never polls inside the job (a poll can take seconds): the monitor
+        // polls on its own thread, the pump keeps its last answer.
+        self.call(|w| {
+            w.ensure_tailscale();
+            w.tailscale_state.clone()
+        })
+        .unwrap_or_default()
+    }
+
+    fn media_note(&self) -> Option<String> {
+        media_note()
+    }
+}
+
+/// Why media control is limited on this computer (`None`: Now Playing and
+/// commands are expected to work).
+fn media_note() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        bridge_engine::now_playing_macos::AdapterPaths::find().is_none().then(|| {
+            format!(
+                "Now Playing needs mediaremote-adapter (from an installed Mac Audio Bridge, next to this app, or at ${}).",
+                bridge_engine::now_playing_macos::ADAPTER_ENV
+            )
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Some("Media control is not available on this platform yet.".to_owned())
+    }
+}
+
+/// An engine error as a line for the window: capitalised, with a full stop.
+fn sentence(error: &str) -> String {
+    let error = error.trim().trim_end_matches('.');
+    let mut chars = error.chars();
+    let Some(first) = chars.next() else { return String::new() };
+    format!("{}{}.", first.to_uppercase(), chars.as_str())
 }
 
 /// Inputs, then outputs (captured as a loopback); a device that is both
@@ -175,6 +245,10 @@ struct Worker {
     source_id: Option<String>,
     sender: Option<SenderSession>,
     receiver: Option<ReceiverSession>,
+    /// Polls `tailscale status` for the window (the sender service has
+    /// its own monitor for its path decisions).
+    tailscale: Option<TailscaleMonitor>,
+    tailscale_state: TailscaleState,
 }
 
 impl Worker {
@@ -187,6 +261,14 @@ impl Worker {
             source_id: None,
             sender: None,
             receiver: None,
+            tailscale: None,
+            tailscale_state: TailscaleState::Unknown,
+        }
+    }
+
+    fn ensure_tailscale(&mut self) {
+        if self.tailscale.is_none() {
+            self.tailscale = TailscaleMonitor::start(Arc::new(CliTailscaleProbe::new())).ok();
         }
     }
 
@@ -241,6 +323,12 @@ impl Worker {
 
     /// Discovery events, the receiver's control events, the capture check.
     fn pump(&mut self) {
+        if let Some((state, _)) = self.tailscale.as_ref().and_then(TailscaleMonitor::latest) {
+            // A failed poll keeps the last answer (as `InternetMode` does).
+            if state.is_definite() || matches!(self.tailscale_state, TailscaleState::Unknown | TailscaleState::ProbeFailed) {
+                self.tailscale_state = state;
+            }
+        }
         let discovery = self.discovery.as_ref();
         for browser in [&mut self.macs, &mut self.receivers].into_iter().flatten() {
             if browser.started.elapsed() > REBROWSE_INTERVAL {
@@ -292,8 +380,19 @@ impl Worker {
         config.quality = request.quality;
         config.volume = request.volume;
         config.stored_receiver = request.receiver;
+        config.stored_host = request.host;
+        // Internet mode, as `suite send`: own tailnet addresses and direct /
+        // relayed paths (read-only `tailscale status`).
+        config.tailscale_probe = Some(Arc::new(CliTailscaleProbe::new()));
+        // Without a media system (turned off, or none here) the phone's
+        // play / pause mutes instead.
+        let (media, media_error) = match request.media_control.then(platform_media_system) {
+            Some(Ok(system)) => (Some(system), None),
+            Some(Err(error)) => (None, Some(sentence(&error))),
+            None => (None, None),
+        };
         let source = capture.source.take().expect("a fresh capture has its source");
-        let service = SenderService::start(config, source, browse_rx, Arc::clone(&self.clock))
+        let service = SenderService::start_with_media(config, source, browse_rx, Arc::clone(&self.clock), media)
             .map_err(|e| format!("sender: {e}"))?;
         let advertisement = discovery
             .advertise(Advertisement {
@@ -310,14 +409,12 @@ impl Worker {
         if registered != name {
             service.set_name(registered);
         }
-        self.sender = Some(SenderSession { service, capture, advertisement, browse });
+        self.sender = Some(SenderSession { service, capture, advertisement, browse, media_error });
         Ok(())
     }
 
-    fn stop_sender(&mut self) {
-        if let Some(session) = self.sender.take() {
-            session.stop();
-        }
+    fn stop_sender(&mut self) -> Option<SenderSelection> {
+        self.sender.take().map(SenderSession::stop)
     }
 
     fn sender_snapshot(&self) -> Option<SenderSnapshot> {
@@ -332,6 +429,8 @@ impl Worker {
                 .device
                 .as_ref()
                 .is_some_and(|(_, counters)| counters.errors.load(Ordering::Relaxed) > 0),
+            media_error: session.media_error.clone(),
+            selection: session.service.selection(),
             at: self.clock.now(),
         })
     }
@@ -401,15 +500,18 @@ struct SenderSession {
     capture: Capture,
     advertisement: Box<dyn AdvertisementHandle>,
     browse: Sender<BrowseEvent>,
+    /// Why the media system asked for did not start.
+    media_error: Option<String>,
 }
 
 impl SenderSession {
-    fn stop(mut self) {
+    fn stop(mut self) -> SenderSelection {
         drop(self.advertisement);
-        self.service.stop();
+        let selection = self.service.stop();
         if let Some((mut device, _)) = self.capture.device.take() {
             device.stop();
         }
+        selection
     }
 }
 
@@ -559,5 +661,20 @@ impl ReceiverSession {
         drop(self.advertisement);
         self.playout.stop();
         self.receiver.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sentence;
+
+    #[test]
+    fn an_engine_error_reads_as_a_sentence() {
+        assert_eq!(
+            sentence("media control unavailable: mediaremote-adapter not found"),
+            "Media control unavailable: mediaremote-adapter not found."
+        );
+        assert_eq!(sentence("Already a sentence."), "Already a sentence.");
+        assert_eq!(sentence("  "), "");
     }
 }
