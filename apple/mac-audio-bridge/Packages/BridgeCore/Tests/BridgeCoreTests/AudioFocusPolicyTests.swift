@@ -361,5 +361,160 @@ struct AudioFocusPolicyTests {
         let f18 = policy.startFailed()
         #expect(!f18)
     }
-}
 
+    // MARK: - Background retry of a failed system resume
+
+    /// Yielded, then a `.shouldResume` resume whose start failed.
+    private func failedSystemResume() -> AudioFocusPolicy {
+        var policy = yielded()
+        _ = policy.interruptionEnded(shouldResume: true)
+        policy.startFailed()
+        return policy
+    }
+
+    @Test("Background retries are paced like the watchdog: 1, 2, 4, 8, 16, then 30 s")
+    func retryDelays() {
+        let delays = (1...7).map { AudioFocusPolicy.retryDelay(attempt: $0) }
+        #expect(delays == [1, 2, 4, 8, 16, 30, 30])
+    }
+
+    @Test("A failed system resume in the background retries with growing delays until a start succeeds")
+    func failedSystemResumeRetriesInBackground() {
+        var policy = failedSystemResume()
+        #expect(policy.retryPending)
+        #expect(policy.state == .yielded)
+        // The first check schedules the attempt 1 s later.
+        let b1 = policy.backgroundRetryCheck(now: 100, appActive: false, otherAudioPlaying: false)
+        #expect(!b1)
+        let b2 = policy.backgroundRetryCheck(now: 100.5, appActive: false, otherAudioPlaying: false)
+        #expect(!b2)
+        let b3 = policy.backgroundRetryCheck(now: 101, appActive: false, otherAudioPlaying: false)
+        #expect(b3)
+        #expect(policy.allowsAutomaticStart)
+        // Fails again: the next one waits 2 s.
+        let b4 = policy.startFailed()
+        #expect(b4)
+        #expect(policy.failedResumeRetries == 2)
+        let b5 = policy.backgroundRetryCheck(now: 102, appActive: false, otherAudioPlaying: false)
+        #expect(!b5)
+        let b6 = policy.backgroundRetryCheck(now: 103, appActive: false, otherAudioPlaying: false)
+        #expect(!b6)
+        let b7 = policy.backgroundRetryCheck(now: 104, appActive: false, otherAudioPlaying: false)
+        #expect(b7)
+        // Succeeds: the series ends.
+        policy.startSucceeded()
+        #expect(!policy.retryPending)
+        #expect(policy.state == .owned)
+        let b8 = policy.backgroundRetryCheck(now: 200, appActive: false, otherAudioPlaying: false)
+        #expect(!b8)
+    }
+
+    @Test("Another app seen playing ends the retry series (it keeps the session)")
+    func otherAudioEndsRetries() {
+        var policy = failedSystemResume()
+        let b9 = policy.backgroundRetryCheck(now: 0, appActive: false, otherAudioPlaying: false)
+        #expect(!b9)
+        let b10 = policy.backgroundRetryCheck(now: 1, appActive: false, otherAudioPlaying: true)
+        #expect(!b10)
+        #expect(!policy.retryPending)
+        let b11 = policy.backgroundRetryCheck(now: 60, appActive: false, otherAudioPlaying: false)
+        #expect(!b11)
+        #expect(!policy.allowsAutomaticStart)
+    }
+
+    @Test("Any user command while yielded ends the retry series")
+    func userCommandEndsRetries() {
+        for command in MediaCommand.allCases {
+            var policy = failedSystemResume()
+            _ = policy.media(command)
+            #expect(!policy.retryPending)
+        }
+        var policy = failedSystemResume()
+        policy.userRequestedPlayback()
+        #expect(!policy.retryPending)
+        // The user's own resume failing does not start a series either.
+        policy.startFailed()
+        #expect(!policy.retryPending)
+        let b12 = policy.backgroundRetryCheck(now: 60, appActive: false, otherAudioPlaying: false)
+        #expect(!b12)
+    }
+
+    @Test("A call postpones a background retry; in the foreground the quiet-period check has it")
+    func retryWaitsForCallAndForeground() {
+        var policy = failedSystemResume()
+        let b13 = policy.backgroundRetryCheck(now: 0, appActive: false, otherAudioPlaying: false)
+        #expect(!b13)
+        let b14 = policy.backgroundRetryCheck(
+            now: 5, appActive: false, otherAudioPlaying: false, callInProgress: true)
+        #expect(!b14)
+        #expect(policy.retryPending)
+        let b15 = policy.backgroundRetryCheck(now: 6, appActive: true, otherAudioPlaying: false)
+        #expect(!b15)
+        let b16 = policy.backgroundRetryCheck(now: 7, appActive: false, otherAudioPlaying: false)
+        #expect(b16)
+    }
+
+    @Test("A new interruption ends the retry series")
+    func interruptionEndsRetries() {
+        var policy = failedSystemResume()
+        policy.interruptionBegan()
+        #expect(!policy.retryPending)
+    }
+
+    @Test("Only a system resume starts the series; a failed foreground resume continues one")
+    func automaticFailureDoesNotStartRetries() {
+        var policy = yielded()
+        let b17 = policy.appBecameActive(otherAudioPlaying: false)
+        #expect(b17)
+        policy.startFailed()
+        #expect(!policy.retryPending)
+        var series = failedSystemResume()
+        let b18 = series.appBecameActive(otherAudioPlaying: false)
+        #expect(b18)
+        series.startFailed()
+        #expect(series.failedResumeRetries == 2)
+    }
+
+    // MARK: - Microphone re-arm after a failed resume
+
+    @Test("A failed resume that dropped the mic re-arms it once resumed, in the foreground, with no call")
+    func captureRearmAfterResume() {
+        var policy = yielded()
+        policy.userRequestedPlayback()
+        policy.startFailed(captureDropped: true)
+        #expect(policy.captureRearmPending)
+        // Yielded, or the resume not yet confirmed: not yet.
+        let b19 = policy.takeCaptureRearm(appActive: true, callInProgress: false)
+        #expect(!b19)
+        policy.userRequestedPlayback()
+        let b20 = policy.takeCaptureRearm(appActive: true, callInProgress: false)
+        #expect(!b20)
+        policy.startSucceeded()
+        // In the background or during a call: it waits.
+        let b21 = policy.takeCaptureRearm(appActive: false, callInProgress: false)
+        #expect(!b21)
+        let b22 = policy.takeCaptureRearm(appActive: true, callInProgress: true)
+        #expect(!b22)
+        let b23 = policy.takeCaptureRearm(appActive: true, callInProgress: false)
+        #expect(b23)
+        // Handed out once.
+        let b24 = policy.takeCaptureRearm(appActive: true, callInProgress: false)
+        #expect(!b24)
+    }
+
+    @Test("No re-arm after a failed resume without the mic, or once the user changed the mic setting")
+    func noCaptureRearm() {
+        var policy = yielded()
+        policy.userRequestedPlayback()
+        policy.startFailed()
+        #expect(!policy.captureRearmPending)
+        var changed = yielded()
+        changed.userRequestedPlayback()
+        changed.startFailed(captureDropped: true)
+        changed.captureSettingChangedByUser()
+        changed.userRequestedPlayback()
+        changed.startSucceeded()
+        let b25 = changed.takeCaptureRearm(appActive: true, callInProgress: false)
+        #expect(!b25)
+    }
+}

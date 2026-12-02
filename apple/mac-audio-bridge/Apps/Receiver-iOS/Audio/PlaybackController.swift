@@ -44,7 +44,9 @@ enum AudioSystemEvent: Sendable {
 /// or in-app Resume (`resumeLocalPlayback`), when the app becomes active
 /// while no other app is playing, or — while the app stays in the
 /// foreground — when the other app's audio stops (the secondary-audio hint,
-/// best effort; a 1 Hz `isOtherAudioPlaying` re-check). `onYieldedChanged`
+/// best effort; a 1 Hz `isOtherAudioPlaying` re-check). A `.shouldResume`
+/// resume that fails is retried in the background, paced 1 … 30 s, until it
+/// works, the user acts or another app is seen playing. `onYieldedChanged`
 /// reports the state so the UI offers Resume and the lock screen shows the
 /// receiver paused.
 ///
@@ -119,6 +121,10 @@ final class PlaybackController {
     private(set) var captureSuspended = false
     /// Called when capture is dropped for that reason.
     var onCaptureSuspended: (() -> Void)?
+    /// Called when a capture dropped by a failed resume may start again: the
+    /// resume has since succeeded, the app is in the foreground and no call
+    /// is up (`AudioFocusPolicy.takeCaptureRearm`).
+    var onCaptureRearm: (() -> Void)?
     /// Voice processing of the running engine, and the last start's input
     /// rate (nil = no capture).
     var voiceProcessingActive: Bool { output.voiceProcessingActive }
@@ -209,6 +215,7 @@ final class PlaybackController {
             return enabled
         }
         captureSuspended = false
+        focus.captureSettingChangedByUser()
         if isYielded, enabled, UIApplication.shared.applicationState == .active,
             !AVAudioSession.sharedInstance().isOtherAudioPlaying, !callInProgress
         {
@@ -419,8 +426,9 @@ final class PlaybackController {
         // Settled once, on the final result (a capture start that fails
         // retries without the mic first).
         let activationsBefore = output.sessionActivations
+        let captureBefore = output.captureEnabled
         if let error = attemptStart(reason: reason) {
-            if focus.startFailed() {
+            if focus.startFailed(captureDropped: captureBefore && !output.captureEnabled) {
                 revertFailedResume(
                     reason: reason, error: error,
                     activatedSession: output.sessionActivations != activationsBefore)
@@ -514,6 +522,13 @@ final class PlaybackController {
             checkOtherAudio(now: now)
             return
         }
+        if focus.captureRearmPending, pendingRecovery == nil,
+            focus.takeCaptureRearm(
+                appActive: UIApplication.shared.applicationState == .active, callInProgress: callInProgress)
+        {
+            logger.notice("resumed after a failed resume that dropped the microphone: re-arming it")
+            onCaptureRearm?()
+        }
 
         let verdict = watchdog.evaluate(
             now: now, received: stats.received, played: stats.played, renderCalls: renderCalls)
@@ -529,11 +544,23 @@ final class PlaybackController {
 
     /// Yielded: once a second, while the app is in the foreground, whether
     /// the other app's audio stopped (a PiP video closed or paused after the
-    /// app became active) — resumes after the policy's quiet period.
+    /// app became active) — resumes after the policy's quiet period. In the
+    /// background, the paced retry of a failed system resume.
     private func checkOtherAudio(now: TimeInterval) {
         guard now - lastOtherAudioCheck >= 1 else { return }
         lastOtherAudioCheck = now
         let appActive = UIApplication.shared.applicationState == .active
+        if !appActive, focus.retryPending,
+            focus.backgroundRetryCheck(
+                now: now, appActive: false,
+                otherAudioPlaying: AVAudioSession.sharedInstance().isOtherAudioPlaying,
+                callInProgress: callInProgress)
+        {
+            logger.notice(
+                "retrying a failed resume in the background (attempt \(self.focus.failedResumeRetries + 1))")
+            resume(reason: "retry after failed resume")
+            return
+        }
         // Queried only in the foreground: the background answer is unused.
         let otherAudioPlaying = appActive && AVAudioSession.sharedInstance().isOtherAudioPlaying
         let callUp = appActive && callInProgress

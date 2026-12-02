@@ -18,6 +18,17 @@ import Foundation
 ///   system's secondary-audio hint ended, or nothing else played for
 ///   `foregroundQuietPeriod`).
 ///
+/// A resume the system asked for (`.shouldResume`) that fails — the other
+/// app kept the session — is retried while the app is in the background,
+/// paced like the playback watchdog (1, 2, 4 … 30 s), until a start
+/// succeeds, the user acts, a new interruption begins, or another app is
+/// seen playing (`backgroundRetryCheck`). In the foreground the quiet-period
+/// re-check (`foregroundCheck`) takes over.
+///
+/// A failed resume that had to drop the microphone (the capture start failed
+/// first) leaves a re-arm pending; it is handed back once the audio is owned
+/// again, in the foreground and with no call up (`takeCaptureRearm`).
+///
 /// While yielded, the lock screen shows the receiver as paused
 /// (`isPlayingForNowPlaying(macIsPlaying:yielded:)`), so the first tap there is Play, which resumes
 /// here.
@@ -45,6 +56,16 @@ public struct AudioFocusPolicy: Sendable, Equatable {
         }
     }
 
+    /// What moved the receiver from yielded to owned, for the retry rule.
+    private enum ResumeTrigger: Sendable, Equatable {
+        /// `.shouldResume`, or a background retry of one.
+        case system
+        /// Foreground return, the secondary-audio hint, the quiet period.
+        case automatic
+        /// Play / toggle, the in-app Resume, arming the microphone.
+        case user
+    }
+
     public private(set) var state: State = .owned {
         didSet {
             guard state != oldValue else { return }
@@ -54,17 +75,34 @@ public struct AudioFocusPolicy: Sendable, Equatable {
             resumeUnconfirmed = state == .owned
         }
     }
+    private var resumeTrigger: ResumeTrigger = .automatic
     /// The policy took the audio back (yielded → owned) and the engine start
     /// that should follow has not succeeded yet.
     public private(set) var resumeUnconfirmed = false
     /// While yielded and in the foreground: since when no other app plays.
     private var otherAudioQuietSince: TimeInterval?
+    /// Failed resumes in the background retry series (0: no retry pending).
+    public private(set) var failedResumeRetries = 0
+    /// When the next background retry is due (set on the first check after
+    /// a failure, so the policy needs no clock in `startFailed`).
+    private var retryAt: TimeInterval?
+    /// A failed resume dropped the microphone: re-arm it once owned again.
+    public private(set) var captureRearmPending = false
 
     /// How long no other app must play, while the receiver is yielded and in
     /// the foreground, before it takes the audio back on its own: 2 s, so a
     /// video's brief gap (buffering, the switch to the next item) does not
     /// pause it.
     public static let foregroundQuietPeriod: TimeInterval = 2
+
+    /// Delay before background retry `attempt` (1-based): 1, 2, 4, 8, 16,
+    /// then 30 s — the playback watchdog's restart backoff.
+    public static func retryDelay(attempt: Int) -> TimeInterval {
+        min(pow(2, Double(max(attempt, 1) - 1)), 30)
+    }
+
+    /// Whether a background retry is pending.
+    public var retryPending: Bool { failedResumeRetries > 0 }
 
     public init() {}
 
@@ -78,9 +116,11 @@ public struct AudioFocusPolicy: Sendable, Equatable {
     /// Resume away and the lock screen to playing for a moment.
     public var showsYielded: Bool { state == .yielded || resumeUnconfirmed }
 
-    /// The engine started: a pending resume is confirmed.
+    /// The engine started: a pending resume is confirmed and any background
+    /// retry series ends.
     public mutating func startSucceeded() {
         resumeUnconfirmed = false
+        cancelRetry()
     }
 
     /// The engine start failed. After a resume (unconfirmed) the receiver
@@ -91,11 +131,69 @@ public struct AudioFocusPolicy: Sendable, Equatable {
     /// Returns whether it reverted to yielded. A failed start while the
     /// audio was already confirmed as owned changes nothing (the watchdog
     /// retries it).
+    ///
+    /// A failed system resume (`.shouldResume`, or a retry of one) starts or
+    /// continues the background retry series. `captureDropped`: the start
+    /// had to give up the microphone, so a re-arm is left pending.
     @discardableResult
-    public mutating func startFailed() -> Bool {
+    public mutating func startFailed(captureDropped: Bool = false) -> Bool {
         guard resumeUnconfirmed else { return false }
+        if resumeTrigger == .system || retryPending {
+            failedResumeRetries += 1
+            retryAt = nil
+        }
+        if captureDropped { captureRearmPending = true }
         state = .yielded
         return true
+    }
+
+    /// Background retry of a failed system resume (`now`: a monotonic clock
+    /// in seconds, ticked about once a second). Returns whether to restart
+    /// playback now. Only in the background (`appActive` false; the
+    /// foreground has `foregroundCheck`). The first check after a failure
+    /// schedules the attempt `retryDelay` later; another app seen playing
+    /// ends the series (it keeps the session), a call postpones it.
+    public mutating func backgroundRetryCheck(
+        now: TimeInterval, appActive: Bool, otherAudioPlaying: Bool, callInProgress: Bool = false
+    ) -> Bool {
+        guard state == .yielded, retryPending, !appActive else { return false }
+        guard !otherAudioPlaying else {
+            cancelRetry()
+            return false
+        }
+        guard let due = retryAt else {
+            retryAt = now + Self.retryDelay(attempt: failedResumeRetries)
+            return false
+        }
+        guard now >= due, !callInProgress else { return false }
+        retryAt = nil
+        take(.system)
+        return true
+    }
+
+    /// The pending microphone re-arm, handed out once: the audio is owned
+    /// and confirmed, the app is in the foreground (recording cannot start
+    /// in the background) and no call is up.
+    public mutating func takeCaptureRearm(appActive: Bool, callInProgress: Bool) -> Bool {
+        guard captureRearmPending, state == .owned, !resumeUnconfirmed, appActive, !callInProgress
+        else { return false }
+        captureRearmPending = false
+        return true
+    }
+
+    /// The user turned the microphone off (or on themselves): no re-arm.
+    public mutating func captureSettingChangedByUser() {
+        captureRearmPending = false
+    }
+
+    private mutating func cancelRetry() {
+        failedResumeRetries = 0
+        retryAt = nil
+    }
+
+    private mutating func take(_ trigger: ResumeTrigger) {
+        resumeTrigger = trigger
+        state = .owned
     }
 
     /// An interruption began: another session took the audio. (The
@@ -104,6 +202,7 @@ public struct AudioFocusPolicy: Sendable, Equatable {
     public mutating func interruptionBegan() {
         state = .yielded
         otherAudioQuietSince = nil
+        cancelRetry()
     }
 
     /// An interruption ended; returns whether to restart playback now. Only
@@ -112,7 +211,7 @@ public struct AudioFocusPolicy: Sendable, Equatable {
     /// session would pause it.
     public mutating func interruptionEnded(shouldResume: Bool) -> Bool {
         guard shouldResume else { return false }
-        state = .owned
+        take(.system)
         return true
     }
 
@@ -124,7 +223,7 @@ public struct AudioFocusPolicy: Sendable, Equatable {
     public mutating func appBecameActive(otherAudioPlaying: Bool, callInProgress: Bool = false) -> Bool {
         guard state == .yielded else { return true }
         guard !otherAudioPlaying, !callInProgress else { return false }
-        state = .owned
+        take(.automatic)
         return true
     }
 
@@ -138,7 +237,7 @@ public struct AudioFocusPolicy: Sendable, Equatable {
         appActive: Bool, otherAudioPlaying: Bool, callInProgress: Bool = false
     ) -> Bool {
         guard state == .yielded, appActive, !otherAudioPlaying, !callInProgress else { return false }
-        state = .owned
+        take(.automatic)
         return true
     }
 
@@ -162,7 +261,7 @@ public struct AudioFocusPolicy: Sendable, Equatable {
             return false
         }
         guard now - since >= Self.foregroundQuietPeriod else { return false }
-        state = .owned
+        take(.automatic)
         return true
     }
 
@@ -172,7 +271,8 @@ public struct AudioFocusPolicy: Sendable, Equatable {
     @discardableResult
     public mutating func userRequestedPlayback() -> Bool {
         guard state == .yielded else { return false }
-        state = .owned
+        cancelRetry()
+        take(.user)
         return true
     }
 
@@ -191,17 +291,20 @@ public struct AudioFocusPolicy: Sendable, Equatable {
     /// play / toggle are the user asking to hear the Mac again: resume
     /// locally; `play` still goes to the Mac (idempotent), a toggle is
     /// consumed — forwarding it would pause a Mac that never stopped. Pause,
-    /// next and previous change nothing locally.
+    /// next and previous change nothing locally. Any command while yielded
+    /// ends a background retry series (the user is now in charge).
     public mutating func media(_ command: MediaCommand) -> MediaDecision {
         guard state == .yielded else {
             return MediaDecision(resumeLocally: false, forward: command)
         }
+        // The user acted: any background retry series ends.
+        cancelRetry()
         switch command {
         case .play:
-            state = .owned
+            take(.user)
             return MediaDecision(resumeLocally: true, forward: .play)
         case .togglePlayPause:
-            state = .owned
+            take(.user)
             return MediaDecision(resumeLocally: true, forward: nil)
         case .pause, .nextTrack, .previousTrack:
             return MediaDecision(resumeLocally: false, forward: command)

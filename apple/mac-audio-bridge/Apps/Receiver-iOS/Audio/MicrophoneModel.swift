@@ -65,6 +65,9 @@ final class MicrophoneModel: ObservableObject {
         playback.onCaptureSuspended = { [weak self] in
             self?.captureSuspended()
         }
+        playback.onCaptureRearm = { [weak self] in
+            self?.restartSuspendedCapture()
+        }
     }
 
     var isArmed: Bool {
@@ -86,6 +89,12 @@ final class MicrophoneModel: ObservableObject {
     /// The app came to the foreground: a capture dropped in the background
     /// starts again.
     func appBecameActive() {
+        restartSuspendedCapture()
+    }
+
+    /// A capture that was dropped (background start, or a failed resume)
+    /// starts again, if the user left the microphone on.
+    private func restartSuspendedCapture() {
         guard UserDefaults.standard.bool(forKey: Self.armedKey) else { return }
         if case .unavailable = phase, problem == Self.foregroundProblem {
             Task { await setArmed(true) }
