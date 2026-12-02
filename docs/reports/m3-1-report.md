@@ -1,5 +1,7 @@
 # M3.1 report: macOS sender (steps 3.1 and 3.4)
 
+> The Swift mac-audio-bridge code now lives in this repository under `apple/mac-audio-bridge`, and `compat-check.sh` builds the Swift side from there; the `$MAC_AUDIO_BRIDGE` / sibling-checkout lookup described below no longer exists.
+
 Branch `m3-macos-sender` from main `3d67947`. The sections up to "Commits" describe the code as of `acda71a`; the
 live-test sections at the end and "Self-review" describe the code changes made after it.
 Status: **built and tested locally; the 30-min iPhone live test is open**: a 14-min run on 2026-12-01 found an

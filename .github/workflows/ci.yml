@@ -70,6 +70,13 @@ jobs:
         working-directory: apple/mac-audio-bridge
     steps:
       - uses: actions/checkout@v4
+      # The Receiver uses iOS 26 APIs (Liquid Glass), which need an Xcode 26
+      # SDK; the image's default Xcode is older. Newest Xcode 26 installed.
+      - name: Select Xcode 26
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          [[ -d "$xcode" ]] || { echo "no Xcode 26 on this image"; exit 1; }
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
       - run: xcodebuild -version && swift --version
       - name: BridgeCore tests
         working-directory: apple/mac-audio-bridge/Packages/BridgeCore

@@ -22,7 +22,9 @@ handoff (both clean-room), for macOS, Windows, Linux, iOS and Android.
   `BridgeCore` Swift package. The Rust crates are a wire-compatible port of
   `BridgeCore` (checked by `scripts/compat-check.sh`), and the Rust sender
   (`apps/desktop`) speaks the same wire protocol to the iOS receiver (live
-  test status in `docs/reports`). Third-party code it vendors keeps its own licence files in
+  test status in `docs/reports`). Its own code is licensed like the rest of
+  this repository, MIT OR Apache-2.0 (see [License](#license)). Third-party
+  code it vendors keeps its own licence files in
   `apple/mac-audio-bridge/ThirdParty` (libASPL: MIT, mediaremote-adapter:
   BSD-3-Clause, libopus: BSD).
 - [`apple/SuiteCore`](apple/SuiteCore): the Swift package around the

@@ -5,8 +5,9 @@
 .claude/
 docs/briefs/
 
-# Xcode user state anywhere under apple/ (apple/mac-audio-bridge/.gitignore
-# also ignores its xcodegen-generated project and build output).
+# Xcode user state and DerivedData, anywhere in the repository (for the Swift
+# trees under apple/; apple/mac-audio-bridge/.gitignore also ignores its
+# xcodegen-generated project and build output).
 xcuserdata/
 *.xcuserstate
 DerivedData/
