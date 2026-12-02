@@ -1,0 +1,120 @@
+# M5 report: macOS tray app (Tauri 2), v1
+
+Branch `m5-macos-tray`, stacked on `m3-macos-sender` (PR #6).
+Decision 2026-12-02 (user: "all apps in Rust where possible"): the Tauri 2
+desktop app, planned for Windows and Linux, now covers macOS too. Only
+macOS is in scope here. Windows and Linux are paused, but nothing in the
+code is macOS-only except the activation policy and `Info.plist`.
+
+## What was built
+
+| Part | Where | What |
+|---|---|---|
+| Engine accessor (separate commit) | `crates/bridge-engine` `sender_control.rs`, `sender_service.rs` | `LocalCommand` (volume, mute, quality, receiver pick) and `SenderService::command`. The commands are validated like the phone's: volume is clamped, and only LAN qualities are accepted. Phones get the new status. Picking a receiver by name lifts a phone's pause, like the Swift "Resume streaming"; "automatic" does not lift it. The control thread's `run()` takes one more channel. `SenderStatus` gains `session_bytes` and `megabytes_per_hour`. 2 new tests. |
+| App core | `apps/desktop-core` (`suite-desktop-core`) | No Tauri. `AppCore` holds the commands the UI calls, as plain functions over three traits: `Engine` (the facade), `SettingsStore` and `LoginItem`. `model` holds the serializable views. `settings` holds the JSON settings, written to a temporary file and then renamed. `live::LiveEngine` is the real engine. |
+| Live engine | `apps/desktop-core/src/live.rs` | Uses the same calls as `suite send --device` and `suite receive --source`. cpal streams are not `Send`, so one worker thread owns every session, and the handle passes jobs to it. mDNS browsing starts only when the window first asks for the Mac list. The capture, sockets and advertisements open only on Start / Play. Identity is shared with the CLI (the same `sender.conf` / `receiver.conf`, through a `#[path]` include of `apps/cli/src/identity.rs`). |
+| Tray shell | `apps/desktop` (`suite-desktop`, binary `audio-suite`) | Tauri 2.13: tray icon (template image, drawn for this repo), popover-style window (no decorations, always on top, placed under the icon, hides on blur), Accessory activation policy plus `LSUIElement` in `Info.plist` (no Dock icon), tray menu (Open, Stop sending and receiving, Quit), autostart plugin (LaunchAgent; the app calls `enable`/`disable` only when the toggle changes; off by default). Each `#[tauri::command(async)]` only locks `AppCore` and forwards. The commands run off the main thread, so opening a device never freezes the tray. The tray's Stop and Quit also take the core lock on a thread of their own (Quit exits only after the shutdown), so a slow start cannot freeze the menu. |
+| UI | `apps/desktop/ui` | Plain HTML/CSS/JS, no bundler or node (`withGlobalTauri`). Two tabs (Send, Receive) and a footer (Launch at login, Quit). Follows light and dark mode. The UI polls `get_state` once a second, and only while the window is shown. |
+
+### Send tab
+- Status card: "Not sending", "Sending as <name>" (waiting, with a hint), or "Streaming to <receiver>" with the device and whether audio is playing. The dot is green when the link is alive or idle, amber while connecting or waiting, and red on no response.
+- Send from: Default input, Inputs, then Outputs ("what plays there", captured as a loopback). The Mac Audio Bridge output is marked "recommended". Changing the device restarts a running sender and keeps its mute. A saved device that is not connected stays in the list as "<name> (not available)"; Start is refused with an error (no fall back to the default input, the saved pick is kept). The device list is cached in the core and enumerated again when the window opens and on every Start that names a device (no device-change notification is wired yet), not on every poll.
+- Start / Stop.
+- Stream to: Automatic (the phone decides), or a visible receiver. The pick is kept even when that receiver is not visible.
+- Quality: Opus 192/128/96, PCM (LAN choices).
+- Volume slider and Mute. Mute lasts for the session only, as on the phone.
+- Stats while sending: connected phones, link state, packets/s, kB/s, MB this session, ≈ MB/h.
+- Warnings: the capture device failed; another sender holds the control port (`suite send` or Mac Audio Bridge running, see Gaps); datagrams refused.
+
+### Receive tab
+- Macs on the network. This computer's own sender is tagged "this Mac" (TXT `id` equals our source id).
+- Play here / Stop / "Play <other> instead". This starts a receiver that follows the default output, advertises `_macaudiobridge._udp`, opens the control connection once the Mac is seen, and sends `connect` after the first status (as `suite receive --source`). Stop sends `disconnect`.
+- Status: connecting, connected (waiting, or the Mac streams elsewhere), or playing, with the output device, the end-to-end latency in ms and "no audio arriving".
+- Latency (Low / Balanced / Safe). The jitter buffer is sized at start, so a change restarts a running receiver. Volume.
+
+### Settings
+Stored in `~/Library/Application Support/audio-suite/desktop.json`:
+- capture device, quality, send volume, receiver pick;
+- the last Mac, receive volume, latency;
+- launch at login.
+
+A missing, broken or hand-edited file falls back to sane values, and nothing is written until a setting changes.
+
+## Screenshots (description)
+Taken from a debug build in dark mode, with `AUDIO_SUITE_OPEN_WINDOW=1` (this opens the window at launch without taking the focus; it exists for UI checks like this one). The screenshots are not committed: they show this machine's names.
+- **Menu bar:** the five-bar template icon sits among the other status items, tinted like them. It disappears when the app quits. The process runs as `UIElement`, with no Dock icon (checked with `lsappinfo`). Before the window opens, it has no network sockets (checked with `lsof -i`).
+- **Send tab (idle):**
+  - a grey dot with "Not sending / Pick what to send, then Start";
+  - "Send from: Default input", a blue "Start sending" button;
+  - "Stream to: Automatic (the phone decides)", "Quality: Opus 192 kbit/s";
+  - the Volume 100% slider with Mute (disabled while idle);
+  - footer: "Launch at login" (unchecked) and Quit.
+- **Receive tab:**
+  - "Not playing";
+  - "Macs on the network" lists the Mac running the live `suite send`, tagged "this Mac" (found by mDNS within about 3 s);
+  - "Play here" stays disabled until a Mac is picked;
+  - Latency Balanced, Volume 100%.
+
+The first screenshot showed the stats block while idle (CSS `display: grid` beat the `hidden` attribute). This is fixed: `[hidden] { display: none !important; }`.
+Not exercised: Start sending and Play here (no audio, no streaming), and the launch-at-login toggle (it would write a LaunchAgent).
+
+## Tests and gates
+- `cargo test --workspace`: 577 passed, 0 failed. New tests:
+  - `suite-desktop-core`: 17 (14 for the command layer against a fake engine, memory settings store and fake login item; 3 for settings: file round trip, broken or partial file, launch at login off by default);
+  - `bridge-engine`: 2 (local commands; a local pick resumes after a phone's pause, "automatic" does not).
+- `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings.
+- `scripts/check-targets.sh`: OK. The Android workspace line now excludes `suite-desktop` and `suite-desktop-core`, as it already excluded `suite-cli`.
+- Command-layer tests cover:
+  - nothing starts, saves or touches the login item at launch;
+  - settings feed the start requests and are saved;
+  - live changes reach a running sender only;
+  - bad values are refused and change nothing;
+  - a failed start leaves the sender stopped;
+  - a device change restarts only a running sender;
+  - the rates and warnings in the sender view;
+  - receiver start, volume and Mac switch;
+  - a latency change restarts the receiver once and only on a real change;
+  - launch at login goes through the login item, and a refusal keeps the old value;
+  - shutdown stops both sides.
+- `Cargo.lock`: only additions (Tauri and its dependencies). No locked version of an existing crate changed.
+- Smoke launch (debug binary; quit by its PID; the live `suite send` kept running):
+  - the menu-bar icon appeared, no Dock icon;
+  - an AX press on the status item hid the open window, and a second press showed it again, placed under the icon;
+  - the Send and Receive tabs rendered.
+- Not run: `cargo tauri build` (bundle, `Info.plist` merge with `LSUIElement` and the usage strings), the tray menu (Open / Stop / Quit), and hide-on-blur. Also unknown: whether the window takes the key focus after a real click on the icon. When the AX press opened it, the frontmost app did not change, so a click elsewhere may not hide it until the icon is clicked again.
+
+## Gaps
+- **Not live-tested.** Following the task rules, no audio was played and no stream was started from the app. The receiver socket (UDP 49000) and the sender's control port (TCP 49001) were never bound during development.
+- **The app sender and `suite send` must not run together.** They share `sender.conf`, so both advertise the same source id. The app warns when the preferred control port is taken, but it cannot stop the other process.
+- The receiver always follows the default output; there is no output device picker yet. It refuses no device, because the default never resolves to the bridge's virtual device (audio-io falls back to a real output).
+- No Internet mode or manual address (Swift "Manual address", Tailscale peers). The engine is LAN-only (M3 3.6).
+- No media keys, Now Playing or microphone section (M3 3.7, other agents' branches).
+- The popover is a plain undecorated window, not an `NSPopover`: it has no arrow and no vibrancy (that would need `macOSPrivateApi` or a native plugin).
+- The tray icon does not change while streaming. The status shows only in the window.
+- The UI layer (HTML/JS) has no automated tests. Only the Rust state and command layer is tested.
+- There is no signed bundle. `cargo tauri build` would make an unsigned `.app`, which needs a right-click → Open the first time. The System Audio Recording and Local Network permissions are granted per binary, so a `cargo run` build and a bundle each ask once.
+- Windows and Linux: not built. Tauri on Linux needs webkit2gtk, so `scripts/check-targets.sh` excludes both desktop crates from the Android workspace check (documented there). The desktop crates are host-only, like `suite-cli`.
+- CI: the `core` job on Windows and Linux runs `cargo test`/`clippy` with `--exclude suite-desktop` (no `icon.ico`, no gtk/webkit2gtk packages there); `suite-desktop-core` is still built and tested on all three OSes, and the Tauri shell on macOS-15.
+
+## How to build and run
+```sh
+# From the repository root (debug build; the UI is embedded from apps/desktop/ui).
+cargo run -p suite-desktop
+# or build once and start the binary:
+cargo build -p suite-desktop && target/debug/audio-suite
+# A bundle (.app with LSUIElement and the usage strings) needs the Tauri CLI:
+cd apps/desktop && cargo tauri build --bundles app
+```
+The app shows a menu-bar icon (five level bars) and no Dock icon. A left click opens the window. A right click opens the menu (Open, Stop Sending and Receiving, Quit).
+
+## Live-test steps for the user
+1. Stop the running `suite send` first, because both use the same source id and control port. Then start the app: `cargo run -p suite-desktop`.
+2. Click the menu-bar icon. The window opens under it, and Receive → Macs fills within a few seconds.
+3. Sender: Send → Send from "iPhone (Mac Audio Bridge)", then Start sending. Allow System Audio Recording when asked, and Local Network if asked. Play something to that output.
+4. On the iPhone, open Mac Audio Bridge and pick this Mac, then press Connect, or pick the phone under "Stream to". Expect "Streaming to <phone>", a green dot, the phone listed, and about 400 packets/s.
+5. Change Quality (Opus 128, then PCM), drag Volume, and press Mute. The phone should follow each change within a second, and its own controls should move the app's values.
+6. Phone → Disconnect: the app shows "Sending as …" (paused). Pick the phone under "Stream to" again: streaming resumes.
+7. Stop sending: the phone loses this Mac within a few seconds.
+8. Receiver (needs another Mac that sends): Receive → pick that Mac → Play here. Expect "Playing <Mac>", the output device and a latency in ms. Change Latency to Low: the receiver restarts, and audio comes back within about 2 s. Stop sends `disconnect`.
+9. Footer → Launch at login on: a LaunchAgent appears in `~/Library/LaunchAgents`. Turn it off again: the agent is removed.
+10. Quit (footer, menu, or Cmd+Q in the menu): the menu-bar icon goes away, and the phone sees the Mac disappear.

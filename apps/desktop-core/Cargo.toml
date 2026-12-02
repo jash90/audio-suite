@@ -1,0 +1,17 @@
+[package]
+name = "suite-desktop-core"
+version = "0.1.0"
+description = "State, settings and engine facade of the desktop tray app (no Tauri)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bridge-core = { path = "../../crates/bridge-core" }
+bridge-proto = { path = "../../crates/bridge-proto" }
+bridge-engine = { path = "../../crates/bridge-engine" }
+audio-io = { path = "../../crates/audio-io", features = ["cpal"] }
+discovery = { path = "../../crates/discovery", features = ["mdns"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

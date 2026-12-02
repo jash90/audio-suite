@@ -1,0 +1,30 @@
+[package]
+name = "suite-desktop"
+version = "0.1.0"
+description = "Audio Suite tray app (Tauri 2): send this computer's audio, play a Mac here."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "audio-suite"
+path = "src/main.rs"
+# The state and command layer is tested in suite-desktop-core; this shell
+# only wires it to Tauri (and would otherwise build Tauri a second time
+# in the test profile).
+test = false
+doctest = false
+bench = false
+
+[features]
+# Set by `cargo tauri build` for a bundle: serve the UI from the app.
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+suite-desktop-core = { path = "../desktop-core" }
+tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
+tauri-plugin-autostart = "2"
