@@ -1,5 +1,5 @@
 //! Protocol layer of the audio bridge, ported 1:1 from the Swift
-//! `BridgeCore` package (mac-audio-bridge, `Packages/BridgeCore` @ 396835c).
+//! `BridgeCore` package (mac-audio-bridge, `Packages/BridgeCore` @ 03b8216).
 //!
 //! - `keepalive`: the receiver's 16-byte "MABK" liveness datagram.
 //! - `mic`: the phone → Mac mic datagram (version 5), mic packer, demand, resampler and frame reader.

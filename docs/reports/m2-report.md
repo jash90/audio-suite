@@ -117,7 +117,7 @@ Supervision through the new path is covered by:
 - The browse delivered the new service at once, so this run did not need the 10 s re-query.
 
 ## Latency against iOS (Balanced)
-- iOS numbers come from the code at mac-audio-bridge 7fa376c, not a measurement.
+- iOS numbers come from the code at mac-audio-bridge 6a854b2, not a measurement.
   - Jitter target: largest delay of the last 45 s + 10 ms, clamped to 30–300 ms (`JitterBuffer.swift`, `.balanced`).
   - Device term: `outputLatency + ioBufferDuration`, with a 5 ms buffer requested (`AudioOutput.swift`, `ReceiverModel.swift`).
 - The Rust jitter buffer replays Swift's playout decisions bit-exact (`swift_playout.rs`). For the same packet arrivals, the jitter term is therefore equal by construction.

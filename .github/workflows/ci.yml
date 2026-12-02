@@ -55,7 +55,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ${{ vars.MAC_AUDIO_BRIDGE_REPOSITORY || 'jash90/mac-audio-bridge' }}
-          ref: 396835cac9482094ccec619c83b05f2821a9bc0b
+          ref: 03b821650cc78b2ea8dab5c9c9160f0db4148205
           path: mac-audio-bridge
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2

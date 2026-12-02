@@ -9,7 +9,7 @@ Branch `m1-bridge-proto`, HEAD `f5ad9aa` (local, not pushed).
 - `scripts/check-targets.sh`: OK; the iOS `bridge-opus` step is skipped (no Xcode), not green
 - `cargo fuzz run control_frames`, 600 s: 11.4M runs, 0 crashes, 0 artifacts
 
-## Swift tests -> Rust (BridgeCore @7fa376c)
+## Swift tests -> Rust (BridgeCore @6a854b2)
 | Swift file | Swift tests | Rust counterpart |
 |---|---|---|
 | ControlProtocolTests | 11 | control_protocol.rs (21) |

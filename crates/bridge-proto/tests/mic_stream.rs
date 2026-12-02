@@ -1,5 +1,5 @@
 //! Port of `MicStreamTests.swift` (mac-audio-bridge `Packages/BridgeCore` @
-//! 7fa376c), without the control-message tests (they live with the control
+//! 6a854b2), without the control-message tests (they live with the control
 //! protocol) and without the Opus codec: the two network simulations run the
 //! real packer, jitter buffer and reader with fixed-size payloads (Opus CBR
 //! makes every frame 50 B / 40 B) and a stub decoder. Plus golden byte
