@@ -13,6 +13,7 @@ pub mod engine;
 pub mod live;
 pub mod model;
 pub mod settings;
+pub mod tray;
 
 #[path = "../../cli/src/identity.rs"]
 mod identity;
