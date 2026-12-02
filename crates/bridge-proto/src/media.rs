@@ -81,8 +81,8 @@ impl NowPlayingInfo {
     /// `MAX_FRAME_BYTES`.
     pub const MAX_ARTWORK_BYTES: usize = 24 * 1024;
     /// Artwork for a phone at [`ControlProtocol::LARGE_ARTWORK_VERSION`] or
-    /// later on an inexpensive path. Base64 (≈ 54.6 KiB, plus about 1.6 % for
-    /// the escaped `/`) still leaves ≈ 9 KiB of the 64 KiB frame;
+    /// later on an inexpensive path. Base64 (≈ 53.3 KiB, plus about 1.6 % for
+    /// the escaped `/`) still leaves ≈ 9.8 KiB of the 64 KiB frame;
     /// [`NowPlayingInfo::outgoing`] checks the real frame anyway.
     pub const LARGE_ARTWORK_BYTES: usize = 40 * 1024;
 
