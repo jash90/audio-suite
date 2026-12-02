@@ -21,7 +21,7 @@ use send::SendOptions;
 const USAGE_HEAD: &str = "usage:
   suite list [--devices] [--seconds S]
       Macs (_macaudiosrc._tcp) and receivers (_macaudiobridge._udp) on the
-      network, or the output devices (* = default).
+      network, or the output and input devices (* = default).
   suite receive [--name N] [--device D] [--latency low|balanced|safe] [--expensive]
                 [--source <Mac name | host:port>] [--log-dir DIR] [--volume 0..1]
       Play a Mac's audio here. Without --source the first Mac found gets a

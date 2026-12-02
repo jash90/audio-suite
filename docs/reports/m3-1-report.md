@@ -1,8 +1,10 @@
 # M3.1 report: macOS sender (steps 3.1 and 3.4)
 
-Branch `m3-macos-sender` from main `3d67947`, code HEAD `acda71a`; later commits change only this report (local, not pushed).
+Branch `m3-macos-sender` from main `3d67947`. The sections up to "Commits" describe the code as of `acda71a`; the
+live-test sections at the end and "Self-review" describe the code changes made after it.
 Status: **built and tested locally; the 30-min iPhone live test is open**: a 14-min run on 2026-12-01 found an
-endpoint flap, fixed since (see "Live test 2026-12-01" at the end, after the procedure).
+endpoint flap, and a 30-min run on 2026-12-02 heard cuts from zero frames inserted after pipeline stalls; both are
+fixed (see the live-test sections at the end, after the procedure), and the 30-min run has to be repeated.
 Steps 3.2 (Windows WASAPI loopback) and 3.3 (Linux PipeWire monitor) are paused.
 
 ## Gates (on 0c6160d, code as of acda71a, clean tree, `CARGO_TARGET_DIR=~/Projects/audio-suite-wt/.target-m3`)
@@ -33,7 +35,7 @@ Steps 3.2 (Windows WASAPI loopback) and 3.3 (Linux PipeWire monitor) are paused.
   Keepalives and mic datagrams from the target count as liveness; `ReceiverLiveness` runs every 500 ms and
   re-resolves the target on `Reconnect`.
 - **Service** (`sender_service`): a pipeline thread on a 2.5 ms absolute-deadline tick (user-interactive QoS on
-  macOS) and a control thread (server events, browse, liveness, a 1 Hz pass, `sender-stats.jsonl`).
+  macOS at `acda71a`; the Mach time-constraint policy since the 2026-12-02 fix) and a control thread (server events, browse, liveness, a 1 Hz pass, `sender-stats.jsonl`).
   The UDP target is chosen by `receiver_endpoint` (changed after the live test, see below): LAN before tailnet,
   within a kind the control-session IP before the browsed `_macaudiobridge._udp` addresses; picked once per
   target and kept until the liveness check says Reconnect, which moves to the next address that has not timed out. The port is the browsed one (49000
@@ -49,7 +51,7 @@ Steps 3.2 (Windows WASAPI loopback) and 3.3 (Linux PipeWire monitor) are paused.
   the stats.
   A test runs a whole session over `fe80::1%lo0`; with the scope dropped, it fails (no audio arrives).
 - **Discovery**: on Apple, advertising waits up to 2 s for the daemon's reply and reports the registered name, so a
-  conflict rename ("MacBook Pro (4)") reaches `status.name`.
+  conflict rename ("Name (2)") reaches `status.name`.
   The first version of this change dropped the registration right after creating it. The local check found the
   bug; it is fixed in d0972b3.
 - **CLI**: `suite send [--device D | --tone] [--quality opus192|opus128|opus96|pcm] [--name N] [--receiver R]
@@ -99,7 +101,7 @@ None of the tests depends on wall-clock rates:
 `suite send --tone --quality opus128` and `suite receive --source 127.0.0.1:<port> --volume 0.03`, 36 s streaming,
 debug build, on a loaded Mac with Mac Audio Bridge (Swift) running on 49001.
 - The sender fell back to an ephemeral control port. The receiver connected by address, sent connect, and the
-  sender streamed to "Loopcheck Rx 2DT9" at 127.0.0.1:49000 with the link `alive` (keepalive 0–19 ms old).
+  sender streamed to a test receiver at 127.0.0.1:49000 with the link `alive` (keepalive 0–19 ms old).
 - Receiver: 7002 received, 6990 played, 0 lost, 0 late, 0 duplicates, 2 one-frame underruns, 8 concealed,
   0 device xruns.
 - Sender: 182–209 frames/s (one-second windows), 0 zero frames, maximum pipeline tick gap 42.7 ms (load),
@@ -357,3 +359,18 @@ rule: it only ever sends what the tap delivered, so a stall costs it latency, no
 - The 30-minute iPhone run on this build, compared against `maxTickBodyMs` and the Swift sender. Without it, the
   unit tests prove only that zero frames are no longer inserted. They do not prove the pacing is now as steady as
   Swift's.
+
+## Self-review (2026-12-02)
+A self-review of the whole branch, fixed in this branch:
+- The control listener's writes time out after 1 s. Before, a phone that stayed connected but stopped reading could
+  block the control thread once the socket's send buffer filled (status, liveness and Ctrl-C all stalled). The write
+  also no longer holds the sessions lock, so a slow phone does not stall the other sessions' readers.
+  A unit test fills the buffer of a peer that never reads.
+- A capture failure now reaches the phones as `status.problem`, and, as with Swift's `failureMessage`, the stream
+  goes on. The first status of a new run no longer carries the previous run's data rate.
+- `suite list --devices` lists input devices too (the capture error message points there).
+- `SenderService::start` no longer leaves the pipeline thread running when it fails after spawning it, and a failed
+  reader-thread spawn closes its session.
+- Documented differences from Swift: `audioPlaying` only while streaming, "This computer" in the receiver problem.
+- Comments that no longer matched the code were corrected.
+

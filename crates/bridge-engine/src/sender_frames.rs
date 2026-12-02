@@ -248,7 +248,7 @@ impl SourceClock {
     }
 
     /// The source delivered samples at `now`; `frames` were sent this run
-    /// before them.
+    /// up to and including them.
     pub fn source_delivered(&mut self, now: f64, frames: u64) {
         self.last_data = Some(now);
         self.anchor_time = now;

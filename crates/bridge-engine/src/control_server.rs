@@ -8,7 +8,9 @@
 //! Each session reads length-prefixed `ControlProtocol` frames: a fatal
 //! framing error or a protocol-version mismatch closes it, a malformed frame
 //! is skipped. TCP keepalive idle 2 s, interval 1 s, 3 probes, no delay
-//! (Swift `makeListener`).
+//! (Swift `makeListener`). A write that the peer does not take within
+//! [`WRITE_TIMEOUT`] closes the session, so a phone that stopped reading
+//! cannot stall the caller of [`ControlServer::send`].
 //!
 //! Events arrive on a channel; `send` and `close` may be called from any
 //! thread. Advertising (`_macaudiosrc._tcp`) is the owner's job, with the
@@ -32,6 +34,9 @@ use crate::sender_control::SessionId;
 
 /// How often the threads look at the stop flag.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// A write that cannot finish this soon (the phone stopped reading and the
+/// send buffer is full) closes the session instead of stalling the caller.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[allow(clippy::large_enum_variant)] // Short-lived, one per message.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,7 +51,8 @@ pub enum ServerEvent {
     Closed(SessionId),
 }
 
-type Sessions = Arc<Mutex<HashMap<SessionId, TcpStream>>>;
+/// Each session's writer half, shared so a write can run outside the lock.
+type Sessions = Arc<Mutex<HashMap<SessionId, Arc<TcpStream>>>>;
 
 pub struct ControlServer {
     port: u16,
@@ -55,7 +61,7 @@ pub struct ControlServer {
     accept_thread: Option<JoinHandle<()>>,
 }
 
-fn lock(sessions: &Sessions) -> std::sync::MutexGuard<'_, HashMap<SessionId, TcpStream>> {
+fn lock(sessions: &Sessions) -> std::sync::MutexGuard<'_, HashMap<SessionId, Arc<TcpStream>>> {
     sessions.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -85,6 +91,7 @@ fn configure(stream: &TcpStream) -> io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(POLL_INTERVAL))?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let keepalive = TcpKeepalive::new().with_time(Duration::from_secs(2));
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     let keepalive = keepalive.with_interval(Duration::from_secs(1)).with_retries(3);
@@ -116,16 +123,18 @@ impl ControlServer {
         self.port
     }
 
-    /// Sends one framed message; a failed write closes the session (its
-    /// reader reports `Closed`).
+    /// Sends one framed message; a failed write, or one that does not finish
+    /// within [`WRITE_TIMEOUT`], closes the session (its reader reports
+    /// `Closed`). Sends to one session must not overlap: the control thread
+    /// is the only caller.
     pub fn send(&self, id: SessionId, message: &ControlMessage) {
         let frame = message.frame();
-        let mut sessions = lock(&self.sessions);
-        if let Some(stream) = sessions.get_mut(&id) {
-            if stream.write_all(&frame).is_err() {
-                let _ = stream.shutdown(Shutdown::Both);
-                sessions.remove(&id);
-            }
+        // Written without the lock, so a slow peer stalls only this call,
+        // not the session readers or `close`.
+        let Some(stream) = lock(&self.sessions).get(&id).cloned() else { return };
+        if (&*stream).write_all(&frame).is_err() {
+            let _ = stream.shutdown(Shutdown::Both);
+            lock(&self.sessions).remove(&id);
         }
     }
 
@@ -169,16 +178,23 @@ fn accept_loop(listener: &TcpListener, stop: &Arc<AtomicBool>, sessions: &Sessio
                 }
                 let Ok(writer) = configure(&stream).and_then(|_| stream.try_clone()) else { continue };
                 let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-                lock(sessions).insert(id, writer);
+                lock(sessions).insert(id, Arc::new(writer));
                 if events.send(ServerEvent::Opened(id, peer)).is_err() {
                     break;
                 }
-                let (stop, sessions, events) = (Arc::clone(stop), Arc::clone(sessions), events.clone());
-                if let Ok(thread) = std::thread::Builder::new()
+                let (stop, session_map, session_events) = (Arc::clone(stop), Arc::clone(sessions), events.clone());
+                match std::thread::Builder::new()
                     .name(format!("control-session-{id}"))
-                    .spawn(move || session_loop(id, stream, &stop, &sessions, &events))
+                    .spawn(move || session_loop(id, stream, &stop, &session_map, &session_events))
                 {
-                    readers.push(thread);
+                    Ok(thread) => readers.push(thread),
+                    Err(_) => {
+                        // No reader: close the session now.
+                        if let Some(writer) = lock(sessions).remove(&id) {
+                            let _ = writer.shutdown(Shutdown::Both);
+                        }
+                        let _ = events.send(ServerEvent::Closed(id));
+                    }
                 }
                 readers.retain(|t| !t.is_finished());
             }
@@ -236,4 +252,37 @@ fn session_loop(
         let _ = stream.shutdown(Shutdown::Both);
     }
     let _ = events.send(ServerEvent::Closed(id));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bridge_proto::control::SourceStatus;
+    use std::time::Instant;
+
+    fn next_event(events: &Receiver<ServerEvent>) -> ServerEvent {
+        events.recv_timeout(Duration::from_secs(10)).expect("a server event")
+    }
+
+    /// A phone that is connected but no longer reads: once its send buffer
+    /// is full, `send` gives up after the write timeout and closes the
+    /// session instead of blocking the control thread for good.
+    #[test]
+    fn a_peer_that_stops_reading_is_closed_instead_of_blocking_send() {
+        let (server, events) = ControlServer::start(0).unwrap();
+        let _peer = TcpStream::connect((Ipv4Addr::LOCALHOST, server.port())).unwrap();
+        let ServerEvent::Opened(id, _) = next_event(&events) else { panic!("expected Opened") };
+        let message = ControlMessage::Status(SourceStatus { name: "x".repeat(4_000), ..SourceStatus::default() });
+        let started = Instant::now();
+        // Up to 64 MB, far more than any socket buffer holds.
+        for _ in 0..16_000 {
+            server.send(id, &message);
+            if !lock(&server.sessions).contains_key(&id) {
+                break;
+            }
+        }
+        assert!(!lock(&server.sessions).contains_key(&id), "the session is still open");
+        assert!(started.elapsed() < Duration::from_secs(20), "took {:?}", started.elapsed());
+        while next_event(&events) != ServerEvent::Closed(id) {}
+    }
 }

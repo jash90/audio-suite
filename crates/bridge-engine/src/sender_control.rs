@@ -24,6 +24,11 @@
 //!   Playing (macOS MediaRemote, Windows GSMTC, Linux MPRIS).
 //! - LAN profile only: TODO(M3 3.6) Internet mode. `setInternetQuality` is
 //!   stored and reported, as the Mac does while on the LAN profile.
+//! - `audioPlaying` is reported only while streaming: between runs the
+//!   capture is drained, not measured (the Mac asks Core Audio whether its
+//!   virtual device is running).
+//! - The "cannot see this iPhone's receiver" problem says "This computer"
+//!   where the Mac says "The Mac".
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -84,7 +89,8 @@ pub struct SenderController {
     internet_quality: InternetQuality,
     /// The target being streamed to (`None`: not streaming).
     active_target: Option<ReceiverTarget>,
-    /// A problem to show on the phone (capture failed, …).
+    /// A problem to show on the phone (capture failed, …). Like Swift's
+    /// `failureMessage` it does not stop streaming.
     problem: Option<String>,
     report: StreamReport,
 }
@@ -196,8 +202,7 @@ impl SenderController {
         self.report = report;
     }
 
-    /// Sets the volume / quality from the command line before any phone
-    /// connects.
+    /// Sets the volume from the command line before any phone connects.
     pub fn set_local_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 1.0);
     }
@@ -319,8 +324,13 @@ impl SenderController {
     /// Swift `evaluate`: the streaming decision, then the status reports.
     fn evaluate(&mut self, now: f64) -> Vec<SenderCommand> {
         self.selection.tick(now);
-        let should_stream = !self.released_hold && self.problem.is_none();
-        self.active_target = if should_stream { self.selection.target().cloned() } else { None };
+        let target = if self.released_hold { None } else { self.selection.target().cloned() };
+        if self.active_target.is_none() && target.is_some() {
+            // A new run: the previous run's data usage is not this one's
+            // (Swift resets the meter before the first status of a run).
+            self.report = StreamReport::default();
+        }
+        self.active_target = target;
         self.remote_state_changed(false, now)
     }
 
@@ -502,10 +512,12 @@ mod tests {
         // Same quality again: nothing to send.
         assert!(c.handle(1, ControlMessage::SetQuality(StreamQuality::Pcm), 0.4).is_empty());
         // Internet qualities are not LAN choices.
-        let wan_only = StreamQuality::ALL.iter().find(|q| !StreamQuality::LAN_CHOICES.contains(q)).copied();
-        if let Some(q) = wan_only {
-            assert!(c.handle(1, ControlMessage::SetQuality(q), 0.5).is_empty());
-        }
+        let wan_only = StreamQuality::ALL
+            .into_iter()
+            .find(|q| !StreamQuality::LAN_CHOICES.contains(q))
+            .expect("a quality outside the LAN choices");
+        assert!(c.handle(1, ControlMessage::SetQuality(wan_only), 0.5).is_empty());
+        assert_eq!(c.quality(), StreamQuality::Pcm);
         let s = statuses(&c.handle(1, ControlMessage::SetInternetQuality(InternetQuality::Saver), 0.6));
         assert_eq!(s[0].1.internet_quality, Some(InternetQuality::Saver));
     }
@@ -579,14 +591,31 @@ mod tests {
     }
 
     #[test]
-    fn a_problem_stops_streaming_and_is_reported() {
+    fn a_problem_is_reported_and_streaming_goes_on() {
         let mut c = controller();
         c.session_opened(1, peer());
         c.handle(1, hello("P1", "iPhone A"), 0.0);
         c.receivers_changed(&["iPhone A".into()], 0.0);
         assert!(c.stream_target().is_some());
         let s = statuses(&c.set_problem(Some("Capture failed".into()), 1.0));
-        assert_eq!(c.stream_target(), None);
         assert_eq!(s[0].1.problem.as_deref(), Some("Capture failed"));
+        assert!(s[0].1.streaming_to_you, "a problem does not stop the stream (Swift failureMessage)");
+        let s = statuses(&c.set_problem(None, 2.0));
+        assert_eq!(s[0].1.problem, None);
+    }
+
+    #[test]
+    fn a_new_run_does_not_report_the_previous_runs_data_rate() {
+        let mut c = controller();
+        c.session_opened(1, peer());
+        c.handle(1, hello("P1", "iPhone A"), 0.0);
+        c.receivers_changed(&["iPhone A".into()], 0.0);
+        c.set_report(StreamReport { audio_playing: true, session_bytes: 5_000_000, megabytes_per_hour: 340.0 });
+        c.handle(1, ControlMessage::Disconnect, 1.0);
+        let s = statuses(&c.handle(1, ControlMessage::Connect, 2.0));
+        assert!(s[0].1.streaming_to_you);
+        assert_eq!(s[0].1.megabytes_per_hour, Some(0.0));
+        assert_eq!(s[0].1.session_bytes, Some(0));
+        assert!(!s[0].1.audio_playing);
     }
 }

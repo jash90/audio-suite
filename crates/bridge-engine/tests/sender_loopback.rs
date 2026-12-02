@@ -245,6 +245,14 @@ fn the_service_streams_to_a_receiver_that_connects_and_follows_its_commands() {
     wait_for("PCM audio at the receiver", || buffer.stats().received > before + 100);
     wait_for("keepalives counted", || service.status().keepalive_age.is_some());
 
+    // A capture failure reaches the phone; the stream goes on.
+    service.set_problem(Some("Capture failed".into()));
+    let status = wait_for_status(&events, "problem", |s| s.problem.is_some());
+    assert_eq!(status.problem.as_deref(), Some("Capture failed"));
+    assert!(status.streaming_to_you);
+    service.set_problem(None);
+    wait_for_status(&events, "problem cleared", |s| s.problem.is_none());
+
     client.disconnect().unwrap();
     let status = wait_for_status(&events, "stopped", |s| !s.streaming_to_you);
     assert_eq!(status.problem, None);

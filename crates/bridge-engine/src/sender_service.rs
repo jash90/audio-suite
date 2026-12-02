@@ -192,6 +192,14 @@ fn message_event(message: &ControlMessage) -> Option<(&'static str, Option<serde
     Some((message.type_name(), value))
 }
 
+/// What the owner asks of the control thread.
+enum ServiceRequest {
+    /// The name Bonjour registered.
+    SetName(String),
+    /// A problem to show on the phone (`None`: cleared).
+    SetProblem(Option<String>),
+}
+
 /// What the control thread tells the pipeline thread.
 struct PipelineControl {
     settings: Mutex<SenderSettings>,
@@ -235,7 +243,7 @@ pub struct SenderService {
     control_port: u16,
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<SenderStatus>>,
-    names: std::sync::mpsc::Sender<String>,
+    requests: std::sync::mpsc::Sender<ServiceRequest>,
     threads: Vec<JoinHandle<()>>,
 }
 
@@ -262,7 +270,12 @@ impl SenderService {
         let report = Arc::new(Mutex::new(PipelineReport::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Mutex::new(SenderStatus::default()));
-        let (names_tx, names_rx) = std::sync::mpsc::channel();
+        let (requests_tx, requests_rx) = std::sync::mpsc::channel();
+        let writer = |path: &Option<PathBuf>| -> io::Result<Option<RollingJsonlWriter>> {
+            path.as_ref().map(|p| RollingJsonlWriter::new(p, RollingJsonlWriter::DEFAULT_MAX_BYTES)).transpose()
+        };
+        let stats = writer(&config.stats_path)?;
+        let event_log = writer(&config.events_path)?;
 
         let pipeline_thread = {
             let (pipeline, report, udp, clock) =
@@ -276,16 +289,11 @@ impl SenderService {
             let mut controller =
                 SenderController::new(config.identity.clone(), config.stored_receiver.as_deref(), config.quality, clock.now());
             controller.set_local_volume(config.volume);
-            let writer = |path: &Option<PathBuf>| -> io::Result<Option<RollingJsonlWriter>> {
-                path.as_ref().map(|p| RollingJsonlWriter::new(p, RollingJsonlWriter::DEFAULT_MAX_BYTES)).transpose()
-            };
-            let stats = writer(&config.stats_path)?;
-            let event_log = writer(&config.events_path)?;
             let mut runner = ControlRunner {
                 controller,
                 server,
                 udp,
-                pipeline,
+                pipeline: Arc::clone(&pipeline),
                 report,
                 clock,
                 stats,
@@ -295,11 +303,20 @@ impl SenderService {
                 usage: DataUsageMeter::default(),
                 last_stream: None,
             };
-            std::thread::Builder::new()
+            let spawned = std::thread::Builder::new()
                 .name("sender-control".into())
-                .spawn(move || runner.run(&events, &browse, &names_rx, &stop, &status))?
+                .spawn(move || runner.run(&events, &browse, &requests_rx, &stop, &status));
+            match spawned {
+                Ok(thread) => thread,
+                Err(e) => {
+                    // Only the control thread stops the pipeline thread.
+                    pipeline.stop.store(true, Ordering::SeqCst);
+                    let _ = pipeline_thread.join();
+                    return Err(e);
+                }
+            }
         };
-        Ok(Self { control_port, stop, status, names: names_tx, threads: vec![control_thread, pipeline_thread] })
+        Ok(Self { control_port, stop, status, requests: requests_tx, threads: vec![control_thread, pipeline_thread] })
     }
 
     pub fn control_port(&self) -> u16 {
@@ -308,7 +325,13 @@ impl SenderService {
 
     /// The name Bonjour registered (it may rename on a conflict).
     pub fn set_name(&self, name: String) {
-        let _ = self.names.send(name);
+        let _ = self.requests.send(ServiceRequest::SetName(name));
+    }
+
+    /// A problem to show on every phone's status (capture failed, …);
+    /// `None` clears it. Streaming goes on, as in Swift.
+    pub fn set_problem(&self, problem: Option<String>) {
+        let _ = self.requests.send(ServiceRequest::SetProblem(problem));
     }
 
     pub fn status(&self) -> SenderStatus {
@@ -425,7 +448,7 @@ impl ControlRunner {
         &mut self,
         events: &Receiver<ServerEvent>,
         browse: &Receiver<BrowseEvent>,
-        names: &Receiver<String>,
+        requests: &Receiver<ServiceRequest>,
         stop: &AtomicBool,
         status: &Mutex<SenderStatus>,
     ) {
@@ -435,8 +458,11 @@ impl ControlRunner {
         let mut previous_frames = (0, 0);
         while !stop.load(Ordering::SeqCst) {
             let now = self.clock.now();
-            while let Ok(name) = names.try_recv() {
-                let commands = self.controller.set_name(name, now);
+            while let Ok(request) = requests.try_recv() {
+                let commands = match request {
+                    ServiceRequest::SetName(name) => self.controller.set_name(name, now),
+                    ServiceRequest::SetProblem(problem) => self.controller.set_problem(problem, now),
+                };
                 self.execute(commands);
             }
             let mut receivers_changed = false;
@@ -461,7 +487,7 @@ impl ControlRunner {
                 };
                 self.execute(commands);
             }
-            self.apply_state(now);
+            self.apply_state();
             if now >= next_liveness {
                 next_liveness = now + LIVENESS_INTERVAL;
                 let timeout = bridge_core::StreamProfile::Lan.liveness_timeout();
@@ -546,7 +572,7 @@ impl ControlRunner {
     }
 
     /// Carries the controller's state to the pipeline and the socket.
-    fn apply_state(&mut self, _now: f64) {
+    fn apply_state(&mut self) {
         let target = self.controller.stream_target().cloned();
         {
             let mut settings = lock(&self.pipeline.settings);

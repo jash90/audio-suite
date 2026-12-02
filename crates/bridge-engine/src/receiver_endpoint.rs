@@ -27,7 +27,8 @@ pub struct ReceiverEndpoint {
     /// The stream target the address belongs to.
     target: Option<ReceiverTarget>,
     /// The address the UDP sender is pointed at.
-    current: Option<SocketAddr>,    /// Addresses of this target that timed out (liveness Reconnect).
+    current: Option<SocketAddr>,
+    /// Addresses of this target that timed out (liveness Reconnect).
     failed: Vec<SocketAddr>,
 }
 

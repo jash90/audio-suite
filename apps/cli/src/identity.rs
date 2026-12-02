@@ -1,6 +1,7 @@
-//! The receiver's persistent identity: the 4-character service-name suffix
-//! and the receiver id sent in `hello`, kept in a small `key=value` file in
-//! the OS config directory, and the default device name (the host name).
+//! Persistent identities, kept in small `key=value` files in the OS config
+//! directory: the receiver's 4-character service-name suffix and the
+//! receiver id sent in `hello`, and the sender's source id. Also the default
+//! device name (the computer name).
 
 use std::collections::hash_map::RandomState;
 use std::fs;

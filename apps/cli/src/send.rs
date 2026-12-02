@@ -19,6 +19,8 @@ use discovery::{Advertisement, Discovery, MdnsDiscovery, RECEIVER_SERVICE_TYPE, 
 use crate::identity::{device_name, load_or_create_source_id};
 
 const STATUS_INTERVAL: Duration = Duration::from_secs(5);
+/// What the phone shows when the capture device fails.
+const CAPTURE_FAILED: &str = "Audio capture on this computer failed; restart suite send";
 /// mdns-sd on macOS can miss a service at the start of a browse; browsing
 /// again now and then picks it up (resolved events repeat harmlessly).
 const REBROWSE_INTERVAL: Duration = Duration::from_secs(30);
@@ -195,6 +197,7 @@ pub fn run(options: SendOptions) -> Result<(), String> {
             if errors != last_errors {
                 last_errors = errors;
                 println!("capture: the device stream failed; the receiver gets silence (restart `suite send`)");
+                service.set_problem(Some(CAPTURE_FAILED.to_owned()));
             }
         }
         if last_status.elapsed() >= STATUS_INTERVAL {

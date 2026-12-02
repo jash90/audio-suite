@@ -51,6 +51,7 @@ pub fn with_port(scope_from: SocketAddr, port: u16) -> SocketAddr {
         SocketAddr::V4(v4) => SocketAddr::from((*v4.ip(), port)),
     }
 }
+
 /// DSCP 46 (expedited forwarding) in the TOS byte.
 const TOS_EXPEDITED_FORWARDING: u32 = 46 << 2;
 
@@ -349,8 +350,9 @@ impl Drop for UdpSender {
     }
 }
 
-/// Runs user-interactive like Swift's `UDPSender` queue: it shares the
-/// link lock with the pipeline thread's `send`.
+/// Runs user-interactive like Swift's `UDPSender` queue. It takes the link
+/// lock for every datagram; the pipeline thread only ever `try_lock`s it
+/// ([`UdpSender::refresh`]), so a preempted receive thread cannot stall it.
 fn receive_loop(socket: &UdpSocket, shared: &Shared) {
     crate::thread_qos::raise_to_user_interactive();
     let mut buffer = [0u8; 2048];
@@ -383,6 +385,7 @@ fn receive_loop(socket: &UdpSocket, shared: &Shared) {
 mod tests {
     use super::{canonical, with_port, TargetCache, UdpSender};
     use audio_io::SystemClock;
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
     use std::sync::Arc;
 
     #[test]
@@ -411,7 +414,6 @@ mod tests {
         sender.refresh(&mut cache);
         assert_eq!(cache.target(), None);
     }
-    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 
     #[test]
     fn link_local_scope_survives_and_mapped_v4_is_unmapped() {
