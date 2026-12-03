@@ -132,7 +132,7 @@ pub fn fallback_sections(snapshot: &Snapshot, feed: &ActivityFeed) -> Vec<Fallba
             Area::Send,
             Status::Info,
             format!("Stats log: {}", if send.stats_log { "on" } else { "off" }),
-            "Writes sender-stats.jsonl and sender-events.jsonl in the log folder; read at the next start.",
+            crate::core::view_model::STATS_LOG_HINT,
         )
         .action(if send.stats_log { "Turn off" } else { "Turn on" }, Command::SetStatsLog(!send.stats_log)),
     );

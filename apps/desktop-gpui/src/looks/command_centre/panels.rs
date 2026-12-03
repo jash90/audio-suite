@@ -464,7 +464,7 @@ impl CommandCentre {
                     .accessibility_label("Write the stream's stats log (from the next start)")
                     .on_click(move |checked, _, cx| run_command(&model_stats, Command::SetStatsLog(*checked), cx)),
             )
-            .child(muted("sender-stats.jsonl and sender-events.jsonl in the log folder. Read at the next start.", t))
+            .child(muted(crate::core::view_model::STATS_LOG_HINT, t))
             .child(heading("Link", t))
             .children(send.stats.iter().map(|s| div().flex().py(px(2.)).child(div().w(px(90.)).child(muted(s.label, t))).child(s.value.clone())))
             .when(send.stats.is_empty(), |d| d.child(muted("Shows while sending.", t)))

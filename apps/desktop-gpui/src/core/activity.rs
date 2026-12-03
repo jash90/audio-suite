@@ -409,7 +409,11 @@ fn diff(previous: Option<&Snapshot>, next: &Snapshot) -> Vec<Draft> {
     let receiver_before = &previous.ui.receiver;
     if receiver.running != receiver_before.running {
         let mac = receiver.mac.clone().or_else(|| receiver_before.mac.clone()).unwrap_or_else(|| "a Mac".into());
-        out.push(if receiver.running {
+        out.push(if receiver.running && receiver.receiving {
+            // Already playing at the first poll: no "connecting" line to
+            // stay open for good.
+            draft(Status::Ok, Area::Receive, format!("Playing {mac} here"), "Listen").key("receiver")
+        } else if receiver.running {
             draft(Status::Progress, Area::Receive, format!("Connecting to {mac}"), "Listen").key("receiver")
         } else {
             draft(Status::Off, Area::Receive, format!("Stopped playing {mac}"), "Listen").key("receiver")
@@ -495,6 +499,15 @@ mod tests {
         s.ui.receiver.mac = Some("Test Mac (2)".into());
         feed.observe(None, &s, 0.0);
         assert!(feed.events().iter().any(|e| e.title == "Connecting to Test Mac (2)"));
+
+        // Already playing: one closed-out line, never an open "Connecting".
+        let mut feed = ActivityFeed::new();
+        s.ui.receiver.receiving = true;
+        feed.observe(None, &s, 0.0);
+        let lines: Vec<_> = feed.events().iter().filter(|e| e.key == Some("receiver")).collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!((lines[0].title.as_str(), lines[0].status), ("Playing Test Mac (2) here", Status::Ok));
+        assert_eq!(feed.open_count(Status::Progress), 0);
     }
 
     #[test]

@@ -54,6 +54,9 @@ pub trait LoginItem: Send {
     }
 }
 
+/// A frame count that has not moved for this long reads as no capture.
+const TAP_STALE_SECONDS: f64 = 2.5;
+
 pub struct AppCore<E, S, L> {
     engine: E,
     store: S,
@@ -585,6 +588,12 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
                 self.frames_per_second = rate(self.last_frames, frames);
             }
             self.last_frames = Some(frames);
+        }
+        // A counter that stopped (the capture closed, or failed) is not a
+        // rate: the status refreshes every second, so a count that has not
+        // moved for a few seconds means nothing is captured.
+        if self.last_frames.is_some_and(|(_, at)| snapshot.at - at > TAP_STALE_SECONDS) {
+            self.frames_per_second = 0.0;
         }
         let warning = if snapshot.capture_failed && self.follow_running {
             // Each stream has its own counters: the next one clears it.

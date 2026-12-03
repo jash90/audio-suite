@@ -1324,6 +1324,15 @@ fn the_tap_rate_follows_the_frame_count() {
     snapshot.at = 11.5;
     core.engine.sender = Some(snapshot.clone());
     assert_eq!(core.state().sender.tap_frames_per_second, 48_000.0);
+    // The count stops (the capture closed or failed): no rate any more.
+    snapshot.at = 14.5;
+    core.engine.sender = Some(snapshot.clone());
+    assert_eq!(core.state().sender.tap_frames_per_second, 0.0, "a stopped counter is not a rate");
+    // (The rate is over the time since the count last moved: 4.5 s here.)
+    snapshot.status.frames = 96_000 + 216_000;
+    snapshot.at = 15.5;
+    core.engine.sender = Some(snapshot.clone());
+    assert_eq!(core.state().sender.tap_frames_per_second, 48_000.0, "it moves again");
     core.stop_sender();
     assert_eq!(core.state().sender.tap_frames_per_second, 0.0, "not sending: no rate");
 }

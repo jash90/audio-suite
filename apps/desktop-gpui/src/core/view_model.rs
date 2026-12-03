@@ -92,6 +92,11 @@ impl Snapshot {
     }
 }
 
+/// Where the stats log goes and when a change takes effect (shown by every
+/// look next to the switch).
+pub const STATS_LOG_HINT: &str = "Writes sender-stats.jsonl and sender-events.jsonl in ~/Library/Application Support/audio-suite/logs. \
+It is read when the sender starts: in manual mode at the next Start sending, in automatic mode when the app starts.";
+
 /// "Looking for receivers" / "1 receiver found" / "3 receivers found".
 pub fn receivers_label(count: usize) -> String {
     match count {
