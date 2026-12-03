@@ -275,9 +275,14 @@ fn both_sides_claiming_one_device_end_with_one_owner() {
     pair(&b, &a);
     // A pulls while B pushes the same keyboard.
     let pull = a.node.start_handoff(HIGH, KB, Plan::Take).unwrap();
-    let push = b.node.start_handoff(LOW, KB, Plan::Give).unwrap();
+    // On a loaded host A's request may already run on B: then B's own
+    // start is refused locally, which is a valid end too.
     let pulled = a.node.wait_handoff(pull, WAIT).unwrap().state;
-    let pushed = b.node.wait_handoff(push, WAIT).unwrap().state;
+    let pushed = match b.node.start_handoff(LOW, KB, Plan::Give) {
+        Ok(push) => b.node.wait_handoff(push, WAIT).unwrap().state,
+        Err(e) if e.contains("already being moved") || e.contains("not connected here") => HandoffState::Done(Outcome::Refused(Reason::Busy)),
+        Err(e) => panic!("{e}"),
+    };
     let moved = [&pulled, &pushed].iter().filter(|s| ***s == HandoffState::Done(Outcome::Moved)).count();
     assert!(moved <= 1, "{pulled:?} {pushed:?}");
     // Whatever the timing, the keyboard ends on exactly one computer, and
@@ -300,6 +305,7 @@ fn forgetting_a_peer_closes_its_session() {
     pair(&b, &a);
     a.node.forget(HIGH).unwrap();
     assert!(a.node.snapshot().peers.is_empty() && a.store.peers().unwrap().is_empty());
+    assert!(a.node.snapshot().handoffs.iter().all(|h| h.state.is_over()));
     eventually("B sees the session go", || !online(&b, LOW));
     a.node.shutdown();
     b.node.shutdown();
@@ -366,5 +372,19 @@ fn an_unknown_computer_gets_no_session() {
     assert!(stranger.node.connect_over(LOW, Box::new(to_a)).is_err());
     assert!(a.node.snapshot().peers.iter().all(|p| p.id != PeerId([0x30; 16])));
     stranger.node.shutdown();
+    a.node.shutdown();
+}
+
+#[test]
+fn forgetting_a_peer_ends_a_move_waiting_for_it() {
+    let a = side(LOW, "Laptop", vec![keyboard(false)]);
+    let b = side(HIGH, "Desk", vec![keyboard(true)]);
+    pair(&b, &a);
+    b.node.shutdown();
+    eventually("A notices", || !online(&a, HIGH));
+    a.node.set_addresses(HIGH, vec![SocketAddr::from(([127, 0, 0, 1], 1))]);
+    let id = a.node.start_handoff(HIGH, KB, Plan::Take).unwrap();
+    a.node.forget(HIGH).unwrap();
+    assert_eq!(a.node.wait_handoff(id, WAIT).unwrap().state, HandoffState::Failed("the computer was forgotten".into()));
     a.node.shutdown();
 }

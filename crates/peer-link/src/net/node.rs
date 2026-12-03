@@ -301,10 +301,16 @@ impl Node {
     /// computer keeps its record until it forgets this one too).
     pub fn forget(&self, peer: PeerId) -> Result<(), String> {
         self.inner.cfg.store.remove_peer(peer).map_err(|e| e.to_string())?;
-        if let Some(mut slot) = self.inner.lock().peers.remove(&peer) {
+        let mut state = self.inner.lock();
+        if let Some(mut slot) = state.peers.remove(&peer) {
             if let Some(session) = slot.current.take() {
                 let _ = session.tx.send(Command::Close);
             }
+        }
+        // Queued moves never reach a session now; running ones still
+        // report their real end through the closing session.
+        for h in state.handoffs.iter_mut().filter(|h| h.peer == peer && !h.state.is_over()) {
+            h.state = HandoffState::Failed("the computer was forgotten".into());
         }
         Ok(())
     }

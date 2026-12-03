@@ -240,8 +240,14 @@ Branch `m8-2-peer-link`, from `main` at `254de7a`.
   source, app or documentation of other device-switching tools (including
   any GPL-licensed project); no web searches at all. A `ls docs` during
   orientation listed the file name `feature-matrix.md`; nothing of its
-  content was shown. Every search was limited to `crates/`, `apps/` and
-  `scripts/`.
+  content was shown. Recursive searches were limited to `crates/`, `apps/`
+  and `scripts/`; in `docs/`, only named files were read or grepped
+  (`m8-spec.md`, `reports/m8-1-report.md`, `architecture.md`,
+  `clean-room.md`).
+- One incidental contact, recorded for completeness: a `grep -rn … .` over
+  the repository root was typed once; the shell rejected the command
+  (a glob in `--include` matched nothing) before grep ran, so nothing was
+  searched or shown.
 - The protocol is unchanged (version 1, no new messages); everything new is
   local behaviour of one computer.
 

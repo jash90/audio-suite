@@ -11,10 +11,10 @@ loopback. Nothing ran against the real keychain, real Bluetooth devices or
 a second Mac; the live test needs the user.**
 
 ## Gates (clean tree, this branch)
-- `cargo test --workspace`: 742 passed, 0 failed.
+- `cargo test --workspace`: 743 passed, 0 failed.
   - `peer-link` (features `net`, `test-support`; the 6 macOS adapter tests
-    of M8.1 need `macos` and are not in this count): 106 (72 in M8.1 on
-    the same features). New: supervisor 10, node 13 (loopback TCP and in-memory transport), the
+    of M8.1 need `macos` and are not in this count): 107 (72 in M8.1 on
+    the same features). New: supervisor 10, node 14 (loopback TCP and in-memory transport), the
     8 CLI loopback flows moved here from `apps/cli`, transport 1, claims 1,
     shared pairing window 1.
   - `suite-desktop-core`: 11 new in `peers` (view mapping 7, panel 4,
@@ -93,6 +93,11 @@ HID devices. Only one `peer-link` endpoint per Mac: the app and
    regular copy first). In "Devices", turn on "Move Bluetooth devices between
    my Macs" on both. Expect: a Bluetooth permission prompt (allow), possibly
    a keychain prompt if `suite peer` created the identity before (allow).
+   If no Bluetooth prompt appears and the device list stays empty or shows
+   a Bluetooth error, check the signing: `Entitlements.plist` (hardened
+   runtime, not sandboxed) has no Bluetooth entitlement; the assumption,
+   not verified here, is that `com.apple.security.device.bluetooth` is
+   needed only for sandboxed apps.
 2. **Pairing (L1).** Mac A: "Pair a Mac" shows a code. Mac B: type a wrong
    code, press Pair → error; Mac A shows "Pairing failed" and the code is
    gone. Mac A: "Pair a Mac" again; Mac B types the new code → both show the
