@@ -456,17 +456,23 @@ impl CommandCentre {
             .when(send.stats.is_empty(), |d| d.child(muted("Shows while sending.", t)))
             .child(heading("Talk through iPhone", t))
             .child(match &send.mic {
-                Some((status, text)) => div()
-                    .id("mic")
-                    .role(Role::Status)
-                    .aria_label(SharedString::from(text.clone()))
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(status_glyph(*status, t, 11.))
-                    .child(text.clone())
-                    .into_any_element(),
+                Some(mic) => {
+                    let label = match &mic.note {
+                        Some(note) => format!("{}. {note}", mic.text),
+                        None => mic.text.clone(),
+                    };
+                    div()
+                        .id("mic")
+                        .role(Role::Status)
+                        .aria_label(SharedString::from(label))
+                        .test_support()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().flex().items_center().gap(px(8.)).child(status_glyph(mic.status, t, 11.)).child(mic.text.clone()))
+                        .children(mic.note.clone().map(|n| muted(n, t)))
+                        .into_any_element()
+                }
                 None => muted("Shows while sending: the phone's mic reaches calls on this Mac as \"iPhone Mic\".", t),
             })
             .into_any_element()

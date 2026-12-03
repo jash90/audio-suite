@@ -119,8 +119,12 @@ pub fn fallback_sections(snapshot: &Snapshot, feed: &ActivityFeed) -> Vec<Fallba
         )
         .action(if send.media_control { "Turn off" } else { "Turn on" }, Command::SetMediaControl(!send.media_control)),
     );
-    if let Some((status, text)) = &send.mic {
-        rows.push(row("mic", Area::Send, *status, "Talk through iPhone", text.clone()));
+    if let Some(mic) = &send.mic {
+        let detail = match &mic.note {
+            Some(note) => format!("{} · {note}", mic.text),
+            None => mic.text.clone(),
+        };
+        rows.push(row("mic", Area::Send, mic.status, "Talk through iPhone", detail));
     }
     if !send.stats.is_empty() {
         let line = send.stats.iter().map(|s| format!("{} {}", s.label, s.value)).collect::<Vec<_>>().join(" · ");

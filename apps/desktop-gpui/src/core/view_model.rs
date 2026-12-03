@@ -94,6 +94,16 @@ pub struct OptionVm {
     pub command: Command,
 }
 
+/// The phone mic ("Talk through iPhone").
+#[derive(Clone, Debug, PartialEq)]
+pub struct MicVm {
+    pub status: Status,
+    /// "Mic: off", "Mic: <phone> sending", ...
+    pub text: String,
+    /// Why the mic does not reach calls (a failed feed, a missing driver).
+    pub note: Option<String>,
+}
+
 /// Automatic mode: the sender follows the Mac's default output.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutomaticVm {
@@ -148,10 +158,9 @@ pub struct SendVm {
     pub can_mute: bool,
     pub media_control: bool,
     pub media_note: Option<String>,
-    /// "Talk through iPhone": the phone mic's status line ("Mic: off",
-    /// "Mic: <phone> sending", ...) and its tone; `None` without a mic
-    /// system (no sender, or not macOS).
-    pub mic: Option<(Status, String)>,
+    /// "Talk through iPhone"; `None` without a mic system (no sender, or
+    /// not macOS).
+    pub mic: Option<MicVm>,
     pub stats: Vec<StatLine>,
     /// Shown when the settings file could not be written.
     pub save_error: Option<String>,
@@ -317,7 +326,7 @@ pub fn send_vm(snapshot: &Snapshot) -> SendVm {
                 "error" => Status::Problem,
                 _ => Status::Off,
             };
-            (status, ui.mic.text.clone())
+            MicVm { status, text: ui.mic.text.clone(), note: ui.mic.note.clone() }
         }),
         stats,
         save_error: ui.save_error.clone(),
@@ -528,9 +537,13 @@ pub mod tests {
         s.ui.mic.available = true;
         s.ui.mic.text = "Mic: Test Phone sending".into();
         s.ui.mic.tone = "live".into();
-        assert_eq!(send_vm(&s).mic, Some((Status::Ok, "Mic: Test Phone sending".into())));
+        let mic = send_vm(&s).mic.unwrap();
+        assert_eq!((mic.status, mic.text.as_str(), mic.note), (Status::Ok, "Mic: Test Phone sending", None));
         s.ui.mic.tone = "error".into();
-        assert_eq!(send_vm(&s).mic.unwrap().0, Status::Problem);
+        s.ui.mic.note = Some("The mic feed failed.".into());
+        let mic = send_vm(&s).mic.unwrap();
+        assert_eq!(mic.status, Status::Problem);
+        assert_eq!(mic.note.as_deref(), Some("The mic feed failed."), "the failure reason is kept");
     }
 
     #[test]
