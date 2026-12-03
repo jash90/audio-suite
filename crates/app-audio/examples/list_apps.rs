@@ -19,8 +19,11 @@ fn main() {
     };
     println!("{} process objects, default output {:?}", snapshot.processes.len(), snapshot.default_output);
     for device in &snapshot.devices {
-        let refused = if device.refusal().is_some() { "  (refused: has inputs or unreadable)" } else { "" };
-        println!("device {:>4} {:>8.0} Hz  {}{refused}", device.id, device.sample_rate, device.name);
+        let refused = if device.refusal().is_some() { "  (refused)" } else { "" };
+        println!(
+            "device {:>4} {:>8.0} Hz  inputs {:?}  {}{refused}",
+            device.id, device.sample_rate, device.input_streams, device.name
+        );
     }
     for (key, app) in group_apps(&snapshot, std::process::id() as i32) {
         let output = choose_output(&app, &snapshot).map(|d| d.name.as_str()).unwrap_or("-");

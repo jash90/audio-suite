@@ -167,7 +167,7 @@ status, so it is inferred:
 
 ## Gates (on the pushed commit)
 
-- `cargo test --workspace --no-fail-fast` (after merging main at 02610b8): 756 passed, 0 failed (after the review fixes). `app-audio` adds 47 unit tests,
+- `cargo test --workspace --no-fail-fast` (after merging main at bc52fda): 775 passed, 0 failed (after the review fixes). `app-audio` adds 47 unit tests,
   plus the harness-less `no_alloc` binary, which passes.
 - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings.
 - `scripts/check-targets.sh`: exit 0. `app-audio` is now in the pure-crate line, so it is checked
@@ -185,7 +185,9 @@ status, so it is inferred:
   `a_tap_is_dropped_when_its_output_gains_a_microphone` fail.
 - Manual smoke, read-only: `cargo run -p app-audio --example list_apps` enumerated 47 process
   objects, their bundle ids, names and output devices. No tap was created and nothing was
-  played. Tap creation, IO and the permission prompt are left to the live test.
+  played. After the review fixes it reads the device's own input streams: the default output
+  (an output-only virtual device) reported `Some(0)`, so it is accepted.
+  Tap creation, IO and the permission prompt are left to the live test.
 
 ## Live-test steps (with the user)
 
