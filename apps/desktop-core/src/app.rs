@@ -157,6 +157,13 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         mic_level_view(self.engine.sender_mic_level())
     }
 
+    /// `[left, right]` output peaks since the last call (0...1), for a
+    /// level meter. No snapshot built: a meter polls it several times a
+    /// second while the window shows it.
+    pub fn send_level(&mut self) -> [f32; 2] {
+        self.engine.sender_send_level()
+    }
+
     /// Whether the sender and the receiver are running, as `(sending,
     /// receiving)`. Cheap: no discovery, no device scan, no rate bookkeeping
     /// (the tray polls this while the window may never open).

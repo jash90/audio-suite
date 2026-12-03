@@ -63,7 +63,7 @@ use crate::sender_output::{OutputLink, OutputState};
 use crate::sender_mic::{MicReport, MicRunner, MicSystemSource};
 use crate::sender_control::{LocalCommand, SenderCommand, SenderController, SenderIdentity, StreamReport};
 use crate::sender_core::{SenderCore, SenderSettings, SenderSource};
-use crate::sender_frames::SenderFramer;
+use crate::sender_frames::{FrameLevel, SenderFramer};
 use crate::stats::unix_timestamp;
 use crate::tailscale_monitor::{TailscaleMonitor, TailscaleProbe};
 use crate::thread_qos;
@@ -402,6 +402,8 @@ pub struct SenderService {
     threads: Vec<JoinHandle<()>>,
     /// The mic's published report and its engine (`None`: no mic system).
     mic: Option<(Arc<Mutex<MicReport>>, Arc<MicEngine>)>,
+    /// The output peaks the framer raises ([`Self::send_level`]).
+    level: Arc<FrameLevel>,
 }
 
 impl SenderService {
@@ -448,6 +450,7 @@ impl SenderService {
         });
         let mic_handles = mic.as_ref().map(|runner| (runner.report(), runner.engine()));
         let framer = SenderFramer::new(&config.identity.source_id);
+        let level = framer.level();
         let core = SenderCore::new(source, framer);
         let pipeline = Arc::new(PipelineControl {
             settings: Mutex::new(SenderSettings { gain: config.volume, ..Default::default() }),
@@ -537,6 +540,7 @@ impl SenderService {
             requests: requests_tx,
             threads: vec![control_thread, pipeline_thread],
             mic: mic_handles,
+            level,
         })
     }
 
@@ -549,6 +553,12 @@ impl SenderService {
     /// meter polled several times a second.
     pub fn mic_level(&self) -> f32 {
         self.mic.as_ref().map_or(0.0, |(_, engine)| engine.level())
+    }
+
+    /// `[left, right]` peaks of what went out since the last call (after
+    /// the gain, 0 ..= 1). Cheap: for a meter polled several times a second.
+    pub fn send_level(&self) -> [f32; 2] {
+        self.level.take()
     }
 
     pub fn control_port(&self) -> u16 {

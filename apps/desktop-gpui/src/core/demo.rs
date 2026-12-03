@@ -169,6 +169,19 @@ impl Engine for DemoEngine {
         self.sender.is_some()
     }
 
+    /// A moving stand-in level while the demo phone listens (no audio is
+    /// played or captured): two slow waves, scaled by the volume.
+    fn sender_send_level(&mut self) -> [f32; 2] {
+        let Some(sender) = self.sender.as_ref() else { return [0.0; 2] };
+        let since = sender.streaming_since.elapsed().as_secs_f64();
+        if !sender.streaming() || !self.phone_answers || since < self.connect_after || sender.muted {
+            return [0.0; 2];
+        }
+        let t = sender.started.elapsed().as_secs_f32();
+        let wave = |phase: f32| 0.55 + 0.25 * (t * 1.7 + phase).sin() + 0.12 * (t * 9.3 + 2.0 * phase).sin();
+        [wave(0.0), wave(1.3)].map(|v| (v * sender.volume).clamp(0.0, 1.0))
+    }
+
     fn sender_artwork(&mut self) -> Option<Arc<Vec<u8>>> {
         None
     }
@@ -280,6 +293,18 @@ pub type DemoBackend = CoreBackend<DemoEngine, MemoryStore, NoLoginItem>;
 pub fn backend(installed: Option<&'static str>, automatic: bool) -> DemoBackend {
     let driver = DemoDriver::new(installed);
     let engine = DemoEngine::with_driver(driver.flag());
+    let settings = Settings { follow_output: automatic, ..Settings::default() };
+    let mut core = AppCore::new(engine, MemoryStore::with(settings), NoLoginItem);
+    core.launch();
+    CoreBackend::new(core, Box::new(driver))
+}
+
+/// [`backend`] with the demo engine tuned first (a phone that answers at
+/// once, or never), for tests and screenshots of a given state.
+pub fn backend_with(installed: Option<&'static str>, automatic: bool, tune: impl FnOnce(&mut DemoEngine)) -> DemoBackend {
+    let driver = DemoDriver::new(installed);
+    let mut engine = DemoEngine::with_driver(driver.flag());
+    tune(&mut engine);
     let settings = Settings { follow_output: automatic, ..Settings::default() };
     let mut core = AppCore::new(engine, MemoryStore::with(settings), NoLoginItem);
     core.launch();

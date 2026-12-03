@@ -19,6 +19,9 @@
 //!
 //! Deterministic: time is passed in (`now`, seconds on a monotonic clock).
 
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
 use bridge_core::{source_tag, AudioFormat, AudioPacket, AudioPacketFlags, RedundancyPacker, StreamProfile};
 use bridge_proto::quality::StreamEncoding;
 
@@ -27,6 +30,29 @@ use crate::stream_encoder::{StreamFrameEncoder, FRAME_SAMPLE_COUNT};
 /// Peak below this (about -80 dBFS) counts as silence (Swift
 /// `AudibilityTracker.threshold`).
 pub const AUDIBLE_THRESHOLD: f32 = 1e-4;
+
+/// The peak of what went out (after the gain) per channel, for a level
+/// meter. The pipeline thread raises it frame by frame without a lock; a
+/// reader takes the peak since its last read.
+#[derive(Debug, Default)]
+pub struct FrameLevel {
+    left: AtomicU32,
+    right: AtomicU32,
+}
+
+impl FrameLevel {
+    /// Raises the held peaks to `left` / `right` (0 ..= 1). Non-negative
+    /// `f32`s order like their bits, so an integer max is a float max.
+    pub fn record(&self, left: f32, right: f32) {
+        self.left.fetch_max(left.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.right.fetch_max(right.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// `[left, right]` peaks since the last call (0 ..= 1), and resets them.
+    pub fn take(&self) -> [f32; 2] {
+        [f32::from_bits(self.left.swap(0, Ordering::Relaxed)), f32::from_bits(self.right.swap(0, Ordering::Relaxed))]
+    }
+}
 
 /// What one frame pass produced, for the stats line and the status.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -62,6 +88,8 @@ pub struct SenderFramer {
     /// The last frame with audible samples (before the gain) was frame
     /// number `last_audible_frame` (counted in `counters.frames`).
     last_audible_frame: Option<u64>,
+    /// The output peaks for a meter ([`Self::level`]).
+    level: Arc<FrameLevel>,
 }
 
 impl SenderFramer {
@@ -86,6 +114,7 @@ impl SenderFramer {
             zeros: vec![0.0; FRAME_SAMPLE_COUNT],
             counters: FrameCounters::default(),
             last_audible_frame: None,
+            level: Arc::default(),
         }
     }
 
@@ -109,6 +138,12 @@ impl SenderFramer {
 
     pub fn counters(&self) -> FrameCounters {
         self.counters
+    }
+
+    /// The meter peaks every frame raises; share it before the framer
+    /// moves to the pipeline thread.
+    pub fn level(&self) -> Arc<FrameLevel> {
+        Arc::clone(&self.level)
     }
 
     /// Samples waiting for a whole frame (interleaved).
@@ -183,9 +218,18 @@ impl SenderFramer {
         sink: &mut dyn FnMut(&[u8]),
     ) {
         let flags = if self.pending_discontinuity { AudioPacketFlags::DISCONTINUITY } else { AudioPacketFlags::NONE };
-        if frame.iter().any(|s| s.abs() > AUDIBLE_THRESHOLD) {
+        // Interleaved stereo: even samples are left, odd ones right.
+        let (mut left, mut right) = (0f32, 0f32);
+        for pair in frame.chunks_exact(2) {
+            left = left.max(pair[0].abs());
+            right = right.max(pair[1].abs());
+        }
+        if left.max(right) > AUDIBLE_THRESHOLD {
             self.last_audible_frame = Some(self.counters.frames);
         }
+        // What the phone hears: after the gain (mute is a zero gain).
+        let gain = gain.max(0.0);
+        self.level.record(left * gain, right * gain);
         let (sequence, sample_time) = (self.next_sequence, self.next_sample_time);
         let Self { encoder, packer, counters, .. } = self;
         encoder.encode(frame, gain, encoding, flags, sequence, sample_time, &mut |packet: AudioPacket| {
@@ -324,6 +368,26 @@ mod tests {
         assert_eq!(i16::from_le_bytes([packet.payload[0], packet.payload[1]]), (0.25f32 * 32767.0) as i16);
         // Audibility is judged before the gain.
         assert!(framer.audible_within(1));
+    }
+
+    #[test]
+    fn the_level_holds_each_channels_peak_after_the_gain_until_read() {
+        let mut framer = SenderFramer::with_start(1, 0, 0);
+        let level = framer.level();
+        assert_eq!(level.take(), [0.0, 0.0]);
+        let mut frame = vec![0.0; FRAME_SAMPLE_COUNT];
+        frame[0] = -0.8;
+        frame[3] = 0.4;
+        let pcm = StreamEncoding::lan(StreamQuality::Pcm);
+        framer.push(&frame, 0.5, pcm, StreamProfile::Lan, &mut |_| {});
+        framer.push(&vec![0.1; FRAME_SAMPLE_COUNT], 0.5, pcm, StreamProfile::Lan, &mut |_| {});
+        assert_eq!(level.take(), [0.4, 0.2], "the highest peak since the last read, per channel");
+        assert_eq!(level.take(), [0.0, 0.0], "a read resets it");
+        framer.push(&vec![0.9; FRAME_SAMPLE_COUNT], 0.0, pcm, StreamProfile::Lan, &mut |_| {});
+        assert_eq!(level.take(), [0.0, 0.0], "muted: nothing goes out");
+        assert!(framer.audible_within(1), "audibility is still judged before the gain");
+        level.record(3.0, -1.0);
+        assert_eq!(level.take(), [1.0, 0.0], "clamped to 0 ..= 1");
     }
 
     #[test]

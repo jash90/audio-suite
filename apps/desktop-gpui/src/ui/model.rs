@@ -16,6 +16,7 @@ use crate::core::activity::ActivityFeed;
 use crate::core::backend::Backend;
 use crate::core::command::{palette_entries, Command, PaletteEntry, Target};
 use crate::core::look_id::{LookId, WindowSettings, WindowSettingsStore};
+use crate::core::telemetry::History;
 use crate::core::tray_model::{tray_from_activity, tray_from_snapshot, TrayVm};
 use crate::core::view_model::Snapshot;
 
@@ -47,6 +48,8 @@ pub struct AppModel {
     pending: usize,
     window_open: bool,
     poll: Option<Task<()>>,
+    /// The stream numbers of the last seconds, for timelines.
+    history: History,
 }
 
 impl EventEmitter<ModelEvent> for AppModel {}
@@ -66,7 +69,14 @@ impl AppModel {
             pending: 0,
             window_open: false,
             poll: None,
+            history: History::default(),
         }
+    }
+
+    /// The backend, for a form that reads more often than the poll (the
+    /// mic meter), off the main thread.
+    pub fn backend(&self) -> Arc<dyn Backend> {
+        self.backend.clone()
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -87,6 +97,16 @@ impl AppModel {
 
     pub fn busy(&self) -> bool {
         self.pending > 0
+    }
+
+    /// The last seconds of stream numbers (one point per snapshot).
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    /// The window is open: meters and timelines may poll.
+    pub fn window_open(&self) -> bool {
+        self.window_open
     }
 
     /// What the menu-bar icon shows.
@@ -170,6 +190,7 @@ impl AppModel {
         let at = self.now();
         let previous = self.loaded.then_some(&self.snapshot);
         self.feed.observe(previous, &next, at);
+        self.history.push(at, &next);
         self.activity = next.activity();
         self.snapshot = next;
         self.loaded = true;
@@ -288,6 +309,16 @@ mod tests {
             assert_eq!(m.feed().events()[0].title, "Sending started");
             assert!(m.tray().stop_enabled);
         });
+    }
+
+    #[gpui::test]
+    fn snapshots_feed_the_history(cx: &mut TestAppContext) {
+        let model = demo_model(cx);
+        model.update(cx, |m, cx| m.refresh(cx));
+        cx.run_until_parked();
+        let point = model.read_with(cx, |m, _| *m.history().latest().expect("a point per snapshot"));
+        assert!(!point.sending, "nothing sent yet");
+        assert!(!model.read_with(cx, |m, _| m.window_open()));
     }
 
     #[gpui::test]
