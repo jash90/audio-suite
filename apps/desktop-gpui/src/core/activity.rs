@@ -38,7 +38,7 @@ pub struct ActivityFeed {
 }
 
 /// What an event looks like before it gets an id and a time.
-struct Draft {
+pub(crate) struct Draft {
     key: Option<&'static str>,
     status: Status,
     title: String,
@@ -48,20 +48,20 @@ struct Draft {
     secondary: Option<(String, Command)>,
 }
 
-fn draft(status: Status, area: Area, title: impl Into<String>, detail: impl Into<String>) -> Draft {
+pub(crate) fn draft(status: Status, area: Area, title: impl Into<String>, detail: impl Into<String>) -> Draft {
     Draft { key: None, status, title: title.into(), detail: detail.into(), area, primary: None, secondary: None }
 }
 
 impl Draft {
-    fn key(mut self, key: &'static str) -> Self {
+    pub(crate) fn key(mut self, key: &'static str) -> Self {
         self.key = Some(key);
         self
     }
-    fn primary(mut self, label: &str, command: Command) -> Self {
+    pub(crate) fn primary(mut self, label: &str, command: Command) -> Self {
         self.primary = Some((label.to_owned(), command));
         self
     }
-    fn secondary(mut self, label: &str, command: Command) -> Self {
+    pub(crate) fn secondary(mut self, label: &str, command: Command) -> Self {
         self.secondary = Some((label.to_owned(), command));
         self
     }
@@ -130,7 +130,7 @@ impl ActivityFeed {
         }
     }
 
-    fn push(&mut self, draft: Draft, at: f64) {
+    pub(crate) fn push(&mut self, draft: Draft, at: f64) {
         if let Some(key) = draft.key {
             self.events.retain(|e| e.key != Some(key));
         }
@@ -154,8 +154,13 @@ impl ActivityFeed {
     }
 
     /// Removes the condition `key` (it ended without an event of its own).
-    fn clear(&mut self, key: &'static str) {
+    pub(crate) fn clear(&mut self, key: &'static str) {
         self.events.retain(|e| e.key != Some(key));
+    }
+
+    /// The condition `key` is in the feed.
+    pub(crate) fn has_key(&self, key: &'static str) -> bool {
+        self.events.iter().any(|e| e.key == Some(key))
     }
 
     /// A command that failed, with the core's reason.
@@ -164,7 +169,9 @@ impl ActivityFeed {
             crate::core::command::CommandKind::InstallDriver | crate::core::command::CommandKind::RemoveDriver => {
                 Area::Settings
             }
-            _ => Area::Send,
+            _ => crate::core::listen::area_of(command)
+                .or_else(|| crate::core::network::area_of(command))
+                .unwrap_or(Area::Send),
         };
         self.push(
             draft(Status::Problem, area, format!("{} did not work", command.title()), error.to_owned())
@@ -192,6 +199,27 @@ impl ActivityFeed {
         if !released(next) {
             self.clear("follow-released");
         }
+        crate::core::listen::observe(self, previous, next, at);
+        crate::core::network::observe(self, previous, next, at);
+        permission_observe(self, next, at);
+    }
+}
+
+/// A privacy permission in the way: one line while it lasts.
+fn permission_observe(feed: &mut ActivityFeed, next: &Snapshot, at: f64) {
+    match crate::core::permission::permission_vm(next) {
+        Some(p) => {
+            let shown = feed.events.iter().any(|e| e.key == Some("permission") && e.title == p.title);
+            if !shown {
+                feed.push(
+                    draft(Status::Problem, Area::Send, p.title, p.detail)
+                        .key("permission")
+                        .primary(crate::core::permission::OPEN_SETTINGS, p.command),
+                    at,
+                );
+            }
+        }
+        None => feed.clear("permission"),
     }
 }
 

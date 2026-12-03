@@ -104,6 +104,11 @@ pub fn display(keys: &str) -> String {
         .join(" ")
 }
 
+/// A key without modifiers that types a character in a text field.
+pub fn types_text(keys: &str) -> bool {
+    keys == "space" || keys.chars().count() == 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,6 +119,12 @@ mod tests {
         for b in &KEYMAP {
             assert!(seen.insert((b.keys, b.scope)), "{} bound twice in {:?}", b.keys, b.scope);
         }
+    }
+
+    #[test]
+    fn keys_that_type_are_told_apart() {
+        assert!(types_text("j") && types_text("space") && types_text("/"));
+        assert!(!types_text("enter") && !types_text("down") && !types_text("cmd-k") && !types_text("escape"));
     }
 
     #[test]

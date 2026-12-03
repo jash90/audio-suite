@@ -2,8 +2,10 @@
 //! and ⌘K; a sidebar of areas with problem counts; the area's list; an
 //! inspector for the selection; a status bar with the live numbers.
 //! Keyboard first: J/K move, Space peeks, ↩ runs the primary action, ⌥↩
-//! the secondary, E marks done, ⌘1…⌘7 switch areas.
+//! the secondary, E marks done, ⌘1…⌘7 switch areas. Listen and Network
+//! show the shared forms (`ui::forms`); J/K and ↩ go to their lists.
 
+mod areas;
 mod panels;
 
 use gpui::{div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, FocusHandle, Role, SharedString, Subscription, Window};
@@ -17,9 +19,13 @@ use crate::core::activity::ActivityFeed;
 use crate::core::command::{Area, Command};
 use crate::core::keymap::{display, shortcut_for};
 use crate::core::look_id::LookId;
+use crate::core::permission::{permission_vm, PermissionVm};
 use crate::core::status::Status;
 use crate::core::view_model::{driver_vm_for, send_vm, status_bar_vm, DriverVm, SendVm, StatusBarVm};
 use crate::looks::{Look, LookView};
+use crate::ui::forms::listen::ListenForm;
+use crate::ui::forms::mic_meter::MicMeter;
+use crate::ui::forms::network::NetworkForm;
 use crate::ui::model::{AppModel, ModelEvent};
 use crate::ui::theme::{hsla, tokens, Tokens};
 use crate::ui::widgets::{run_command, status_glyph};
@@ -50,6 +56,7 @@ pub(crate) struct Frame {
     pub driver: DriverVm,
     pub bar: StatusBarVm,
     pub feed: ActivityFeed,
+    pub permission: Option<PermissionVm>,
     pub loaded: bool,
     pub busy: bool,
 }
@@ -67,6 +74,9 @@ pub struct CommandCentre {
     pub(crate) query: String,
     pub(crate) volume: Entity<SliderState>,
     volume_dragging: bool,
+    pub(crate) listen_form: Entity<ListenForm>,
+    pub(crate) network_form: Entity<NetworkForm>,
+    pub(crate) mic_meter: Entity<MicMeter>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -75,6 +85,9 @@ impl CommandCentre {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
         let start = f32::from(send_vm(model.read(cx).snapshot()).volume_percent);
         let volume = cx.new(|_| SliderState::new().min(0.).max(100.).step(1.).default_value(start));
+        let listen_form = cx.new(|cx| ListenForm::new(model.clone(), window, cx));
+        let network_form = cx.new(|cx| NetworkForm::new(model.clone(), window, cx));
+        let mic_meter = cx.new(|cx| MicMeter::new(model.clone(), cx));
         let subscriptions = vec![
             cx.observe_in(&model, window, Self::on_model_changed),
             cx.subscribe_in(&model, window, Self::on_intent),
@@ -105,6 +118,9 @@ impl CommandCentre {
             query: String::new(),
             volume,
             volume_dragging: false,
+            listen_form,
+            network_form,
+            mic_meter,
             _subscriptions: subscriptions,
         }
     }
@@ -151,8 +167,13 @@ impl CommandCentre {
             let m = model.read(cx);
             (m.feed().clone(), send_vm(m.snapshot()))
         };
+        if self.forward_to_form(command, window, cx) {
+            cx.notify();
+            return;
+        }
         match command {
             Command::Navigate(area) => {
+                self.clear_form_rows(cx);
                 self.area = *area;
                 self.peek = false;
                 window.focus(&self.list_focus, cx);
@@ -205,6 +226,7 @@ impl CommandCentre {
                 } else {
                     self.selected_event = None;
                     self.selected_device = None;
+                    self.clear_form_rows(cx);
                 }
                 window.focus(&self.list_focus, cx);
             }
@@ -221,6 +243,7 @@ impl CommandCentre {
             driver: driver_vm_for(m.snapshot()),
             bar: status_bar_vm(m.snapshot()),
             feed: m.feed().clone(),
+            permission: permission_vm(m.snapshot()),
             loaded: m.loaded(),
             busy: m.busy(),
         }

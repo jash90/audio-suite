@@ -16,17 +16,17 @@ use crate::ui::model::AppModel;
 use crate::ui::shell::Shell;
 use crate::ui::widgets::row_label;
 
-struct Opened {
-    window: AnyWindowHandle,
-    shell: Entity<Shell>,
-    model: Entity<AppModel>,
+pub(crate) struct Opened {
+    pub(crate) window: AnyWindowHandle,
+    pub(crate) shell: Entity<Shell>,
+    pub(crate) model: Entity<AppModel>,
 }
 
-fn open(cx: &mut TestAppContext, look: LookId) -> Opened {
+pub(crate) fn open(cx: &mut TestAppContext, look: LookId) -> Opened {
     open_with(cx, look, false)
 }
 
-fn open_with(cx: &mut TestAppContext, look: LookId, automatic: bool) -> Opened {
+pub(crate) fn open_with(cx: &mut TestAppContext, look: LookId, automatic: bool) -> Opened {
     cx.update(crate::ui::app::init);
     let backend = Arc::new(crate::core::demo::backend(Some("1.0"), automatic));
     let model = cx.new(|_| AppModel::new(backend, WindowSettingsStore::memory()));
@@ -44,12 +44,12 @@ fn open_with(cx: &mut TestAppContext, look: LookId, automatic: bool) -> Opened {
     Opened { window, shell, model }
 }
 
-fn run(cx: &mut TestAppContext, model: &Entity<AppModel>, command: Command) {
+pub(crate) fn run(cx: &mut TestAppContext, model: &Entity<AppModel>, command: Command) {
     model.update(cx, |m, cx| m.run(command, cx));
     cx.run_until_parked();
 }
 
-fn label(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<String> {
+pub(crate) fn label(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<String> {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.try_find(id.to_owned()).and_then(|e| e.label().map(str::to_owned))
@@ -57,7 +57,7 @@ fn label(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<S
     .unwrap()
 }
 
-fn exists(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
+pub(crate) fn exists(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.try_find(id.to_owned()).is_some()

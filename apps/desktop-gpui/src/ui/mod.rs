@@ -2,9 +2,11 @@
 //! window shell that hosts a look ([`shell`]), the ⌘K palette
 //! ([`palette`]), the key bindings ([`keys`]), the theme tokens
 //! ([`theme`]), shared elements and the list fallback ([`widgets`]), the
-//! menu-bar icon ([`tray`]) and the app lifecycle ([`app`]).
+//! menu-bar icon ([`tray`]), the app lifecycle ([`app`]) and each area's
+//! controls as look-independent forms ([`forms`]).
 
 pub mod app;
+pub mod forms;
 pub mod keys;
 pub mod model;
 pub mod palette;

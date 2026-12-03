@@ -65,6 +65,7 @@ mod tests {
             ("plain_list.rs", include_str!("plain_list.rs")),
             ("command_centre/mod.rs", include_str!("command_centre/mod.rs")),
             ("command_centre/panels.rs", include_str!("command_centre/panels.rs")),
+            ("command_centre/areas.rs", include_str!("command_centre/areas.rs")),
         ];
         let forbidden = ["suite_desktop", "_core::", "bridge_"];
         // Built at run time so this test's own source does not match.

@@ -7,7 +7,7 @@ use crate::core::activity::ActivityFeed;
 use crate::core::command::{Area, Command};
 use crate::core::keymap::{display, shortcut_for};
 use crate::core::status::Status;
-use crate::core::view_model::{driver_vm, send_vm, status_bar_vm, Snapshot};
+use crate::core::view_model::{driver_vm, send_vm, Snapshot};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FallbackRow {
@@ -28,19 +28,19 @@ pub struct FallbackSection {
     pub rows: Vec<FallbackRow>,
 }
 
-fn row(id: impl Into<String>, area: Area, status: Status, title: impl Into<String>, detail: impl Into<String>) -> FallbackRow {
+pub(crate) fn row(id: impl Into<String>, area: Area, status: Status, title: impl Into<String>, detail: impl Into<String>) -> FallbackRow {
     FallbackRow { id: id.into(), area, status, title: title.into(), detail: detail.into(), actions: Vec::new() }
 }
 
 impl FallbackRow {
-    fn action(mut self, label: impl Into<String>, command: Command) -> Self {
+    pub(crate) fn action(mut self, label: impl Into<String>, command: Command) -> Self {
         self.actions.push((label.into(), command));
         self
     }
 }
 
 /// "Change… ⌘K": a pick list the plain list leaves to the palette.
-fn change_in_palette() -> (String, Command) {
+pub(crate) fn change_in_palette() -> (String, Command) {
     let keys = shortcut_for(&Command::OpenPalette).map(display).unwrap_or_default();
     (format!("Change… {keys}").trim_end().to_owned(), Command::OpenPalette)
 }
@@ -72,6 +72,12 @@ pub fn fallback_sections(snapshot: &Snapshot, feed: &ActivityFeed) -> Vec<Fallba
         let r = row("send", Area::Send, send.status, send.headline.clone(), detail);
         if send.toggle_enabled { r.action(send.toggle_label.clone(), send.toggle_command.clone()) } else { r }
     }];
+    if let Some(p) = crate::core::permission::permission_vm(snapshot) {
+        rows.push(
+            row("permission", Area::Send, Status::Problem, p.title, p.detail)
+                .action(crate::core::permission::OPEN_SETTINGS, p.command),
+        );
+    }
     if let Some(auto) = &send.automatic {
         let mut r = row("automatic", Area::Send, Status::Info, auto.output_line.clone(), auto.note.clone().unwrap_or_default());
         if auto.can_resume {
@@ -136,16 +142,9 @@ pub fn fallback_sections(snapshot: &Snapshot, feed: &ActivityFeed) -> Vec<Fallba
     let mut driver_row = row("driver", Area::Settings, driver.status, driver.headline, driver.detail);
     driver_row.actions.extend(driver.primary);
     driver_row.actions.extend(driver.secondary);
-    let bar = status_bar_vm(snapshot);
-    let network = bar.items.iter().find(|i| i.label == "Network").map(|i| i.value.clone()).unwrap_or_default();
-    sections.push(FallbackSection {
-        id: "system",
-        title: "This Mac",
-        rows: vec![
-            driver_row,
-            row("network", Area::Network, Status::Info, format!("Network: {network}"), Area::Network.subtitle()),
-        ],
-    });
+    sections.push(crate::core::listen::fallback_section(snapshot));
+    sections.push(crate::core::network::fallback_section(snapshot));
+    sections.push(FallbackSection { id: "system", title: "This Mac", rows: vec![driver_row] });
 
     let recent: Vec<FallbackRow> = feed
         .events()
