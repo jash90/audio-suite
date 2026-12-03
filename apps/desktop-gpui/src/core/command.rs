@@ -267,6 +267,12 @@ impl Command {
         }
     }
 
+    /// Asks first: the driver actions open an administrator prompt and
+    /// restart Core Audio.
+    pub fn needs_confirmation(&self) -> bool {
+        matches!(self, Command::InstallDriver | Command::RemoveDriver)
+    }
+
     /// A short name for feedback lines ("Start sending failed: ...").
     pub fn title(&self) -> String {
         match self {
@@ -500,22 +506,33 @@ mod tests {
     use crate::core::view_model::tests::rich_snapshot;
 
     #[test]
-    fn every_command_kind_is_reachable_from_the_palette_or_a_key() {
+    fn every_command_kind_is_reachable_in_every_look() {
         // State-dependent entries: look at a running and a stopped sender.
         let running = rich_snapshot();
         let mut stopped = running.clone();
         stopped.ui.sender.running = false;
-        let mut entries = palette_entries(&running, LookId::CommandCentre);
-        entries.extend(palette_entries(&stopped, LookId::PlainList));
-        for kind in CommandKind::ALL {
-            let in_palette = entries.iter().any(|e| e.command.kind() == kind);
-            let on_key = KEYMAP.iter().any(|binding| binding.command.kind() == kind);
-            let in_tray = crate::core::tray_model::MENU.iter().any(|item| item.command.kind() == kind);
-            if kind.key_only() {
-                assert!(on_key, "{kind:?} is key-only but has no key");
-            } else {
-                // ToggleSending is ⌘↩; the palette offers it as Start or Stop.
-                assert!(in_palette || in_tray || on_key, "{kind:?} cannot be reached without a look's button");
+        for look in LookId::ALL {
+            let mut entries = palette_entries(&running, look);
+            entries.extend(palette_entries(&stopped, look));
+            for kind in CommandKind::ALL {
+                let in_palette = entries.iter().any(|e| e.command.kind() == kind);
+                let on_key = KEYMAP.iter().any(|binding| binding.command.kind() == kind);
+                let in_tray = crate::core::tray_model::MENU.iter().any(|item| item.command.kind() == kind);
+                if kind.key_only() {
+                    assert!(on_key, "{kind:?} is key-only but has no key");
+                } else {
+                    // ToggleSending is on ⌘↩; the palette offers it as Start or Stop.
+                    assert!(in_palette || in_tray || on_key, "{kind:?} is unreachable in {look:?} without a look's button");
+                }
+            }
+            // A look never needs its own buttons: the palette alone runs
+            // every command a look could show (all but the list keys, the
+            // tray's window commands and ⌘↩'s toggle).
+            for kind in CommandKind::ALL {
+                let tray_or_toggle = matches!(kind, CommandKind::ShowWindow | CommandKind::ToggleSending);
+                if !kind.key_only() && !tray_or_toggle {
+                    assert!(entries.iter().any(|e| e.command.kind() == kind), "{kind:?} missing from the palette in {look:?}");
+                }
             }
         }
     }

@@ -141,3 +141,170 @@ pub fn contrast(a: u32, b: u32) -> f64 {
     let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
     (hi + 0.05) / (lo + 0.05)
 }
+
+impl Tokens {
+    /// The standard palette (the P3 command centre's): warm greys, one
+    /// teal accent, status colours that keep 3:1 against their background.
+    pub const fn standard(dark: bool) -> Tokens {
+        if dark {
+            Tokens {
+                dark: true,
+                window: 0x17181aff,
+                side: 0x121315ff,
+                inspector: 0x1a1b1eff,
+                surface: 0x1f2023ff,
+                field: 0x222428ff,
+                text: 0xececeeff,
+                muted_text: 0xa2a6adff,
+                line: 0xffffff16,
+                line_strong: 0xffffff2b,
+                hover: 0xffffff0d,
+                selection: 0x1c3a43ff,
+                accent: 0x4cc3e6ff,
+                accent_text: 0x72d1eeff,
+                on_accent: 0x052029ff,
+                focus: 0x5fd0f0ff,
+                danger: 0xff8d78ff,
+                track: 0xffffff1a,
+                switch_off: 0x6b7079ff,
+                banner_bad: 0x35201bff,
+                banner_warn: 0x33291aff,
+                status_ok: 0x3ccf98ff,
+                status_warn: 0xf2b13cff,
+                status_bad: 0xff7b5fff,
+                status_off: 0x9a9aa3ff,
+                status_run: 0x63b4f2ff,
+                status_info: 0x63b4f2ff,
+                status_ink: 0x1a1a1cff,
+            }
+        } else {
+            Tokens {
+                dark: false,
+                window: 0xfbfbfaff,
+                side: 0xf1f1eeff,
+                inspector: 0xf6f6f4ff,
+                surface: 0xffffffff,
+                field: 0xffffffff,
+                text: 0x1b1c1eff,
+                muted_text: 0x585c62ff,
+                line: 0x14161a1c,
+                line_strong: 0x14161a33,
+                hover: 0x14161a0d,
+                selection: 0xd8eaefff,
+                accent: 0x0b6a81ff,
+                accent_text: 0x0a6178ff,
+                on_accent: 0xffffffff,
+                focus: 0x0b6a81ff,
+                danger: 0xb42318ff,
+                track: 0x14161a1a,
+                switch_off: 0x8b8f97ff,
+                banner_bad: 0xfcefecff,
+                banner_warn: 0xfbf3e6ff,
+                status_ok: 0x00805aff,
+                status_warn: 0xa65800ff,
+                status_bad: 0xc2321bff,
+                status_off: 0x6e6e76ff,
+                status_run: 0x0866b3ff,
+                status_info: 0x0866b3ff,
+                status_ink: 0xffffffff,
+            }
+        }
+    }
+}
+
+/// The tokens the window draws with now (set by [`apply`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ActiveTokens(pub Tokens);
+
+impl gpui::Global for ActiveTokens {}
+
+/// The current tokens; the standard light ones before anything was applied.
+pub fn tokens(cx: &gpui::App) -> Tokens {
+    cx.try_global::<ActiveTokens>().map_or(Tokens::standard(false), |t| t.0)
+}
+
+/// Switches gpui-component to the tokens' mode, then writes the colours
+/// over the stock theme (after the mode change, which reloads colours).
+pub fn apply(tokens: Tokens, cx: &mut gpui::App) {
+    use gpui_kit::component::{Theme, ThemeMode};
+    let mode = if tokens.dark { ThemeMode::Dark } else { ThemeMode::Light };
+    Theme::change(mode, None, cx);
+    Theme::update(cx, |theme| {
+        tokens.apply(&mut theme.colors);
+        theme.radius = gpui::px(6.);
+    });
+    cx.set_global(ActiveTokens(tokens));
+}
+
+/// The window is dark (system appearance).
+pub fn is_dark(appearance: gpui::WindowAppearance) -> bool {
+    matches!(appearance, gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Composites a translucent colour over an opaque background.
+    fn over(color: u32, background: u32) -> u32 {
+        let alpha = f64::from(color & 0xff) / 255.0;
+        let mix = |shift: u32| {
+            let fg = f64::from((color >> shift) & 0xff);
+            let bg = f64::from((background >> shift) & 0xff);
+            ((fg * alpha + bg * (1.0 - alpha)).round() as u32) << shift
+        };
+        mix(24) | mix(16) | mix(8) | 0xff
+    }
+
+    #[test]
+    fn text_keeps_aa_contrast_on_every_panel() {
+        for dark in [false, true] {
+            let t = Tokens::standard(dark);
+            for panel in [t.window, t.side, t.inspector, t.surface, t.selection] {
+                assert!(contrast(t.text, panel) >= 7.0, "text on {panel:08x} (dark {dark})");
+                assert!(contrast(t.muted_text, panel) >= 4.5, "muted text on {panel:08x} (dark {dark})");
+            }
+            assert!(contrast(t.on_accent, t.accent) >= 4.5, "button label (dark {dark})");
+            assert!(contrast(t.accent_text, t.window) >= 4.5, "links (dark {dark})");
+        }
+    }
+
+    #[test]
+    fn status_colours_and_focus_are_visible() {
+        for dark in [false, true] {
+            let t = Tokens::standard(dark);
+            for status in Status::ALL {
+                let colour = t.status(status);
+                assert!(contrast(colour, t.window) >= 3.0, "{status:?} glyph (dark {dark})");
+                assert!(contrast(colour, t.side) >= 3.0, "{status:?} glyph on the sidebar (dark {dark})");
+            }
+            assert!(contrast(t.status_ink, t.status_ok) >= 3.0, "check mark ink (dark {dark})");
+            assert!(contrast(t.focus, t.window) >= 3.0, "focus ring (dark {dark})");
+            assert!(contrast(over(t.line_strong, t.window), t.window) > 1.2, "strong lines show (dark {dark})");
+        }
+    }
+
+    #[test]
+    fn tokens_land_in_the_component_theme() {
+        let t = Tokens::standard(true);
+        let mut colors = ThemeColor::default();
+        t.apply(&mut colors);
+        assert_eq!(colors.background, hsla(t.window));
+        assert_eq!(colors.primary, hsla(t.accent));
+        assert_eq!(colors.primary_foreground, hsla(t.on_accent));
+        assert_eq!(colors.ring, hsla(t.focus));
+        assert_eq!(colors.danger, hsla(t.danger));
+        assert_eq!(colors.sidebar, hsla(t.side));
+        assert_eq!(colors.list_active, hsla(t.selection));
+    }
+
+    #[test]
+    fn status_maps_one_to_one_except_progress_and_info() {
+        let t = Tokens::standard(false);
+        assert_eq!(t.status(Status::Problem), t.status_bad);
+        assert_eq!(t.status(Status::Attention), t.status_warn);
+        assert_eq!(t.status(Status::Ok), t.status_ok);
+        assert_eq!(t.status(Status::Off), t.status_off);
+        assert_ne!(t.status(Status::Problem), t.status(Status::Attention));
+    }
+}

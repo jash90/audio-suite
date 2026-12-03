@@ -8,6 +8,7 @@ pub mod activity;
 pub mod backend;
 pub mod command;
 pub mod demo;
+pub mod fallback;
 pub mod keymap;
 pub mod look_id;
 pub mod status;
