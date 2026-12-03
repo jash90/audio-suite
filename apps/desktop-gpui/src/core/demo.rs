@@ -333,6 +333,11 @@ impl LoginItem for DemoLoginItem {
         self.enabled = enabled;
         Ok(())
     }
+
+    /// Nothing to allow in a demo run: opens nothing.
+    fn open_settings(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// A driver that installs instantly and never asks for a password.

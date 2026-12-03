@@ -1,11 +1,17 @@
 //! "Launch at login" without the Tauri autostart plugin (the native window).
 //!
 //! Two ways, chosen by where the binary runs from ([`bundle_of`]):
-//! - inside an `.app` bundle: the bundle itself as a login item
-//!   (`SMAppService.mainAppService`, macOS 13+), listed by macOS under
-//!   System Settings > General > Login Items;
+//! - inside an `.app` bundle: the bundle's login agent
+//!   (`SMAppService.agent(plistName:)` with [`LOGIN_AGENT_PLIST`], macOS 13+),
+//!   which starts the bundled binary with `--background`, so a login launch
+//!   stays in the menu bar. macOS lists it under System Settings > General >
+//!   Login Items;
 //! - an unbundled binary (a development build): a LaunchAgent plist in
 //!   `~/Library/LaunchAgents` that starts it with `--background`.
+//!
+//! Earlier builds registered the bundle itself (`SMAppService.mainApp`),
+//! which starts without `--background` and so opens the window.
+//! [`SystemLoginItem::migrate`] moves such a registration to the agent.
 //!
 //! The OS side is behind [`LoginService`], so [`SystemLoginItem`] is tested
 //! with fakes; the plist is built by a pure function. The setting itself
@@ -21,6 +27,11 @@ use crate::app::LoginItem;
 /// The LaunchAgent label (and file name) of the native window. Distinct
 /// from the Tauri app's agent, so the two never overwrite each other.
 pub const AGENT_LABEL: &str = "dev.audiosuite.desktop-gpui";
+
+/// The login agent inside the bundle (`Contents/Library/LaunchAgents`;
+/// source: `apps/desktop-gpui/bundle/`), copied there by
+/// `scripts/release-macos-tray.sh --gpui`.
+pub const LOGIN_AGENT_PLIST: &str = "dev.audiosuite.desktop.login.plist";
 
 /// What the system reports about the login item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,12 +146,59 @@ impl LoginService for LaunchAgentFile {
     }
 }
 
-/// The bundle itself as a login item (`SMAppService.mainAppService`).
+/// The bundle's login agent ([`LOGIN_AGENT_PLIST`]): starts the bundled
+/// binary with `--background`.
 #[cfg(target_os = "macos")]
-pub struct MainAppService;
+pub struct BundledAgent;
 
 #[cfg(target_os = "macos")]
-impl LoginService for MainAppService {
+fn agent_service() -> objc2::rc::Retained<objc2_service_management::SMAppService> {
+    use objc2_foundation::NSString;
+    use objc2_service_management::SMAppService;
+    // SAFETY: a plain constructor; macOS looks the plist up in the bundle
+    // when the service is registered or asked for its status.
+    unsafe { SMAppService::agentServiceWithPlistName(&NSString::from_str(LOGIN_AGENT_PLIST)) }
+}
+
+#[cfg(target_os = "macos")]
+fn status_of(status: objc2_service_management::SMAppServiceStatus) -> LoginStatus {
+    use objc2_service_management::SMAppServiceStatus;
+    match status {
+        SMAppServiceStatus::Enabled => LoginStatus::Enabled,
+        SMAppServiceStatus::RequiresApproval => LoginStatus::RequiresApproval,
+        SMAppServiceStatus::NotFound => LoginStatus::NotFound,
+        _ => LoginStatus::NotRegistered,
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl LoginService for BundledAgent {
+    fn register(&self) -> Result<(), String> {
+        // SAFETY: a plain call on the agent's service object.
+        unsafe { agent_service().registerAndReturnError() }
+            .map_err(|e| format!("launch at login: {}", e.localizedDescription()))
+    }
+
+    fn unregister(&self) -> Result<(), String> {
+        // SAFETY: as in `register`.
+        unsafe { agent_service().unregisterAndReturnError() }
+            .map_err(|e| format!("launch at login: {}", e.localizedDescription()))
+    }
+
+    fn status(&self) -> LoginStatus {
+        // SAFETY: as in `register`.
+        status_of(unsafe { agent_service().status() })
+    }
+}
+
+/// The bundle itself as a login item (`SMAppService.mainAppService`), as
+/// earlier builds registered it. Only read and withdrawn now
+/// ([`SystemLoginItem::migrate`]).
+#[cfg(target_os = "macos")]
+pub struct LegacyMainApp;
+
+#[cfg(target_os = "macos")]
+impl LoginService for LegacyMainApp {
     fn register(&self) -> Result<(), String> {
         use objc2_service_management::SMAppService;
         // SAFETY: plain calls on the shared main-app service object.
@@ -152,54 +210,104 @@ impl LoginService for MainAppService {
         use objc2_service_management::SMAppService;
         // SAFETY: as in `register`.
         unsafe { SMAppService::mainAppService().unregisterAndReturnError() }
-            .map_err(|e| format!("launch at login: {}", e.localizedDescription()))
+            .map_err(|e| format!("launch at login: could not remove the old login item: {}", e.localizedDescription()))
     }
 
     fn status(&self) -> LoginStatus {
-        use objc2_service_management::{SMAppService, SMAppServiceStatus};
+        use objc2_service_management::SMAppService;
         // SAFETY: as in `register`.
-        match unsafe { SMAppService::mainAppService().status() } {
-            SMAppServiceStatus::Enabled => LoginStatus::Enabled,
-            SMAppServiceStatus::RequiresApproval => LoginStatus::RequiresApproval,
-            SMAppServiceStatus::NotFound => LoginStatus::NotFound,
-            _ => LoginStatus::NotRegistered,
-        }
+        status_of(unsafe { SMAppService::mainAppService().status() })
+    }
+}
+
+/// Opens System Settings > General > Login Items
+/// (`SMAppService.openSystemSettingsLoginItems`).
+#[cfg(target_os = "macos")]
+pub struct SettingsOpener;
+
+#[cfg(target_os = "macos")]
+impl OpenLoginItems for SettingsOpener {
+    fn open(&self) -> Result<(), String> {
+        use objc2_service_management::SMAppService;
+        // SAFETY: a class method without arguments (macOS 13+).
+        unsafe { SMAppService::openSystemSettingsLoginItems() };
+        Ok(())
+    }
+}
+
+/// Opens the Login Items pane of System Settings.
+pub trait OpenLoginItems: Send {
+    fn open(&self) -> Result<(), String>;
+}
+
+/// Where there is no Login Items pane to open.
+struct NoSettings;
+
+impl OpenLoginItems for NoSettings {
+    fn open(&self) -> Result<(), String> {
+        Err("Login Items settings are not available on this system.".into())
     }
 }
 
 /// What the user reads when macOS wants the login item allowed first.
+/// Once allowed, the item is on: nothing has to be turned on again.
 pub const NEEDS_APPROVAL: &str =
-    "macOS asks you to allow Audio Suite first: System Settings > General > Login Items. Then turn this on again.";
+    "macOS asks you to allow Audio Suite first: System Settings > General > Login Items. It starts at login once allowed.";
 
 /// "Launch at login" over a [`LoginService`].
 pub struct SystemLoginItem {
     service: Box<dyn LoginService>,
+    /// What earlier builds registered instead (the bundle itself); it is
+    /// withdrawn whenever this app's item changes.
+    legacy: Option<Box<dyn LoginService>>,
+    settings: Box<dyn OpenLoginItems>,
 }
 
 impl SystemLoginItem {
     pub fn with(service: Box<dyn LoginService>) -> Self {
-        Self { service }
+        Self { service, legacy: None, settings: Box::new(NoSettings) }
     }
 
-    /// The service for this process: the bundle when it runs from one
-    /// (macOS), else a LaunchAgent for the binary. `None` when neither
-    /// applies (no executable path, no home directory, not macOS).
+    /// `legacy`: the login item an earlier build registered, to withdraw.
+    pub fn with_legacy(mut self, legacy: Box<dyn LoginService>) -> Self {
+        self.legacy = Some(legacy);
+        self
+    }
+
+    /// How the Login Items pane opens ([`LoginItem::open_settings`]).
+    pub fn with_settings(mut self, settings: Box<dyn OpenLoginItems>) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    /// The service for this process: the bundle's login agent when it
+    /// runs from a bundle (macOS), else a LaunchAgent for the binary.
+    /// `None` when neither applies (no executable path, no home directory,
+    /// not macOS).
     pub fn for_current_exe() -> Option<Self> {
         let exe = std::env::current_exe().ok()?;
         Self::for_exe(&exe, std::env::var_os("HOME").map(PathBuf::from).as_deref())
     }
 
-    /// As [`SystemLoginItem::for_current_exe`] for `exe` and `home`.
+    /// As [`SystemLoginItem::for_current_exe`] for `exe` and `home`. Only
+    /// builds the services; nothing is registered or read here.
     pub fn for_exe(exe: &Path, home: Option<&Path>) -> Option<Self> {
         if !cfg!(target_os = "macos") {
             return None;
         }
         #[cfg(target_os = "macos")]
         if bundle_of(exe).is_some() {
-            return Some(Self::with(Box::new(MainAppService)));
+            return Some(
+                Self::with(Box::new(BundledAgent))
+                    .with_legacy(Box::new(LegacyMainApp))
+                    .with_settings(Box::new(SettingsOpener)),
+            );
         }
         let agents = home?.join("Library/LaunchAgents");
-        Some(Self::with(Box::new(LaunchAgentFile::new(&agents, AGENT_LABEL, exe))))
+        let item = Self::with(Box::new(LaunchAgentFile::new(&agents, AGENT_LABEL, exe)));
+        #[cfg(target_os = "macos")]
+        let item = item.with_settings(Box::new(SettingsOpener));
+        Some(item)
     }
 
     /// A login item that cannot be turned on (no executable path, no home
@@ -211,6 +319,54 @@ impl SystemLoginItem {
     pub fn status(&self) -> LoginStatus {
         self.service.status()
     }
+
+    /// Moves an earlier build's login item (the bundle itself, which opens
+    /// the window at login) to this app's item: when it is there, this
+    /// app's item is registered and the old one withdrawn, so the user's
+    /// choice stays. Run once at start, by the instance that keeps running
+    /// (a registered agent may start a `--background` copy right away,
+    /// which the single-instance guard ends). `Ok(true)`: an old item was
+    /// moved.
+    pub fn migrate(&mut self) -> Result<bool, String> {
+        let Some(legacy) = &self.legacy else {
+            return Ok(false);
+        };
+        if !registered(legacy.status()) {
+            return Ok(false);
+        }
+        // The new item first: when it fails, the old one keeps starting
+        // the app at login.
+        self.register()?;
+        legacy.unregister()?;
+        Ok(true)
+    }
+
+    /// Registers this app's item unless it is already there. A refused
+    /// registration that leaves the item waiting for approval is not an
+    /// error here: the status says so.
+    fn register(&self) -> Result<(), String> {
+        if registered(self.service.status()) {
+            return Ok(());
+        }
+        match self.service.register() {
+            Ok(()) => Ok(()),
+            Err(_) if self.service.status() == LoginStatus::RequiresApproval => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Withdraws an earlier build's item, if one is there.
+    fn withdraw_legacy(&self) -> Result<(), String> {
+        match &self.legacy {
+            Some(legacy) if registered(legacy.status()) => legacy.unregister(),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Registered with the system, allowed or not.
+fn registered(status: LoginStatus) -> bool {
+    matches!(status, LoginStatus::Enabled | LoginStatus::RequiresApproval)
 }
 
 struct Unavailable;
@@ -228,22 +384,34 @@ impl LoginService for Unavailable {
 }
 
 impl LoginItem for SystemLoginItem {
+    /// On while the item is registered, including while macOS waits for
+    /// the user to allow it ([`LoginItem::needs_approval`] says so).
     fn is_enabled(&self) -> Option<bool> {
-        Some(self.service.status() == LoginStatus::Enabled)
+        Some(registered(self.service.status()))
+    }
+
+    fn needs_approval(&self) -> bool {
+        self.service.status() == LoginStatus::RequiresApproval
+    }
+
+    fn open_settings(&self) -> Result<(), String> {
+        self.settings.open()
     }
 
     fn set_enabled(&mut self, enabled: bool) -> Result<(), String> {
         if enabled {
-            if self.service.status() != LoginStatus::Enabled {
-                self.service.register()?;
-            }
+            self.register()?;
+            self.withdraw_legacy()?;
             match self.service.status() {
                 LoginStatus::Enabled => Ok(()),
                 LoginStatus::RequiresApproval => Err(NEEDS_APPROVAL.into()),
-                LoginStatus::NotFound => Err("launch at login: macOS cannot find this app; move it to Applications first.".into()),
+                LoginStatus::NotFound => {
+                    Err("launch at login: macOS cannot find the login agent in this app; reinstall Audio Suite.".into())
+                }
                 LoginStatus::NotRegistered => Err("launch at login: the login item did not register.".into()),
             }
         } else {
+            self.withdraw_legacy()?;
             match self.service.status() {
                 LoginStatus::NotRegistered | LoginStatus::NotFound => Ok(()),
                 LoginStatus::Enabled | LoginStatus::RequiresApproval => self.service.unregister(),
@@ -260,34 +428,60 @@ mod tests {
     /// A login service that only records calls.
     #[derive(Clone)]
     struct Fake {
+        name: &'static str,
         status: Arc<Mutex<LoginStatus>>,
         /// What a registration turns the status into.
         after_register: LoginStatus,
-        calls: Arc<Mutex<Vec<&'static str>>>,
+        /// The registration reports this error (after changing the status).
+        register_error: Option<&'static str>,
+        calls: Arc<Mutex<Vec<String>>>,
     }
 
     impl Fake {
         fn new(status: LoginStatus, after_register: LoginStatus) -> Self {
-            Self { status: Arc::new(Mutex::new(status)), after_register, calls: Arc::default() }
+            Self { name: "", status: Arc::new(Mutex::new(status)), after_register, register_error: None, calls: Arc::default() }
         }
-        fn calls(&self) -> Vec<&'static str> {
+        /// Another service writing to the same call log, its calls prefixed
+        /// with `name`.
+        fn beside(&self, name: &'static str, status: LoginStatus) -> Self {
+            Self { name, calls: self.calls.clone(), ..Fake::new(status, LoginStatus::Enabled) }
+        }
+        fn failing(mut self, error: &'static str) -> Self {
+            self.register_error = Some(error);
+            self
+        }
+        fn calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
+        }
+        fn log(&self, call: &str) {
+            self.calls.lock().unwrap().push(format!("{}{call}", self.name));
         }
     }
 
     impl LoginService for Fake {
         fn register(&self) -> Result<(), String> {
-            self.calls.lock().unwrap().push("register");
+            self.log("register");
             *self.status.lock().unwrap() = self.after_register;
-            Ok(())
+            self.register_error.map_or(Ok(()), |e| Err(e.into()))
         }
         fn unregister(&self) -> Result<(), String> {
-            self.calls.lock().unwrap().push("unregister");
+            self.log("unregister");
             *self.status.lock().unwrap() = LoginStatus::NotRegistered;
             Ok(())
         }
         fn status(&self) -> LoginStatus {
             *self.status.lock().unwrap()
+        }
+    }
+
+    /// Counts how often the Login Items pane was asked for.
+    #[derive(Clone, Default)]
+    struct FakeOpener(Arc<Mutex<usize>>);
+
+    impl OpenLoginItems for FakeOpener {
+        fn open(&self) -> Result<(), String> {
+            *self.0.lock().unwrap() += 1;
+            Ok(())
         }
     }
 
@@ -355,6 +549,108 @@ mod tests {
         assert_eq!(fake.calls(), ["register", "unregister"]);
         let missing = Fake::new(LoginStatus::NotFound, LoginStatus::NotFound);
         assert!(SystemLoginItem::with(Box::new(missing)).set_enabled(true).unwrap_err().contains("cannot find"));
+    }
+
+    #[test]
+    fn a_pending_item_shows_as_on_and_waiting() {
+        let fake = Fake::new(LoginStatus::NotRegistered, LoginStatus::RequiresApproval);
+        let mut item = SystemLoginItem::with(Box::new(fake.clone()));
+        assert_eq!((item.is_enabled(), item.needs_approval()), (Some(false), false));
+        assert!(item.set_enabled(true).is_err());
+        assert_eq!((item.is_enabled(), item.needs_approval()), (Some(true), true), "registered, not yet allowed");
+        // Asked again while it waits: no second registration, the same note.
+        assert_eq!(item.set_enabled(true).unwrap_err(), NEEDS_APPROVAL);
+        assert_eq!(fake.calls(), ["register"]);
+        // Allowed in System Settings.
+        *fake.status.lock().unwrap() = LoginStatus::Enabled;
+        assert_eq!((item.is_enabled(), item.needs_approval()), (Some(true), false));
+    }
+
+    #[test]
+    fn a_registration_refused_for_approval_is_the_approval_note() {
+        // macOS may refuse the call itself and leave the item waiting.
+        let fake = Fake::new(LoginStatus::NotRegistered, LoginStatus::RequiresApproval).failing("Operation not permitted");
+        let mut item = SystemLoginItem::with(Box::new(fake));
+        assert_eq!(item.set_enabled(true).unwrap_err(), NEEDS_APPROVAL);
+        // Any other refusal is passed on as it is.
+        let fake = Fake::new(LoginStatus::NotRegistered, LoginStatus::NotRegistered).failing("launch at login: denied");
+        let mut item = SystemLoginItem::with(Box::new(fake));
+        assert_eq!(item.set_enabled(true).unwrap_err(), "launch at login: denied");
+    }
+
+    #[test]
+    fn an_old_main_app_item_moves_to_the_agent() {
+        for old in [LoginStatus::Enabled, LoginStatus::RequiresApproval] {
+            let agent = Fake::new(LoginStatus::NotRegistered, LoginStatus::Enabled);
+            let legacy = agent.beside("legacy ", old);
+            let mut item = SystemLoginItem::with(Box::new(agent.clone())).with_legacy(Box::new(legacy.clone()));
+            assert_eq!(item.migrate(), Ok(true));
+            assert_eq!(agent.calls(), ["register", "legacy unregister"], "the new item first, then the old one goes");
+            assert_eq!((agent.status(), legacy.status()), (LoginStatus::Enabled, LoginStatus::NotRegistered));
+            assert_eq!(item.migrate(), Ok(false), "once");
+        }
+        // Nothing registered before: nothing is turned on.
+        let agent = Fake::new(LoginStatus::NotRegistered, LoginStatus::Enabled);
+        let legacy = agent.beside("legacy ", LoginStatus::NotRegistered);
+        let mut item = SystemLoginItem::with(Box::new(agent.clone())).with_legacy(Box::new(legacy));
+        assert_eq!(item.migrate(), Ok(false));
+        assert!(agent.calls().is_empty());
+        // No legacy item (a development build's LaunchAgent).
+        assert_eq!(SystemLoginItem::with(Box::new(Fake::new(LoginStatus::Enabled, LoginStatus::Enabled))).migrate(), Ok(false));
+    }
+
+    #[test]
+    fn a_failed_move_keeps_the_old_item() {
+        let agent = Fake::new(LoginStatus::NotRegistered, LoginStatus::NotRegistered).failing("launch at login: no agent");
+        let legacy = agent.beside("legacy ", LoginStatus::Enabled);
+        let mut item = SystemLoginItem::with(Box::new(agent.clone())).with_legacy(Box::new(legacy.clone()));
+        assert_eq!(item.migrate(), Err("launch at login: no agent".into()));
+        assert_eq!(agent.calls(), ["register"]);
+        assert_eq!(legacy.status(), LoginStatus::Enabled, "still starts the app at login");
+    }
+
+    #[test]
+    fn switching_either_way_withdraws_an_old_item() {
+        let agent = Fake::new(LoginStatus::NotRegistered, LoginStatus::Enabled);
+        let legacy = agent.beside("legacy ", LoginStatus::Enabled);
+        let mut item = SystemLoginItem::with(Box::new(agent.clone())).with_legacy(Box::new(legacy.clone()));
+        item.set_enabled(true).unwrap();
+        assert_eq!(agent.calls(), ["register", "legacy unregister"]);
+        *legacy.status.lock().unwrap() = LoginStatus::Enabled;
+        item.set_enabled(false).unwrap();
+        assert_eq!(agent.calls(), ["register", "legacy unregister", "legacy unregister", "unregister"]);
+        assert_eq!((agent.status(), legacy.status()), (LoginStatus::NotRegistered, LoginStatus::NotRegistered));
+    }
+
+    #[test]
+    fn the_login_items_pane_opens_through_the_opener() {
+        let opener = FakeOpener::default();
+        let fake = Fake::new(LoginStatus::RequiresApproval, LoginStatus::RequiresApproval);
+        let item = SystemLoginItem::with(Box::new(fake)).with_settings(Box::new(opener.clone()));
+        item.open_settings().unwrap();
+        assert_eq!(*opener.0.lock().unwrap(), 1);
+        assert!(SystemLoginItem::unavailable().open_settings().is_err(), "nothing to open");
+    }
+
+    #[test]
+    fn the_bundled_agent_starts_the_app_in_the_background() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop-gpui/bundle").join(LOGIN_AGENT_PLIST);
+        let agent: plist::Dictionary = plist::from_file(&path).expect("the bundle's login agent");
+        let text = |key: &str| agent.get(key).and_then(plist::Value::as_string).map(str::to_owned);
+        assert_eq!(text("BundleProgram").as_deref(), Some("Contents/MacOS/suite-desktop-gpui"));
+        assert_eq!(text("Label").as_deref(), Some(LOGIN_AGENT_PLIST.trim_end_matches(".plist")));
+        let args: Vec<_> = agent["ProgramArguments"].as_array().unwrap().iter().filter_map(plist::Value::as_string).collect();
+        assert_eq!(args, ["suite-desktop-gpui", "--background"]);
+        assert_eq!(agent.get("RunAtLoad").and_then(plist::Value::as_boolean), Some(true));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_bundle_gets_its_login_agent_without_asking_the_system() {
+        // Only built: no status read, nothing registered.
+        let exe = Path::new("/Applications/Audio Suite.app/Contents/MacOS/suite-desktop-gpui");
+        let item = SystemLoginItem::for_exe(exe, None).expect("a bundle needs no home directory");
+        assert!(item.legacy.is_some(), "an earlier build's item is looked for");
     }
 
     #[test]

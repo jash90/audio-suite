@@ -41,6 +41,17 @@ pub trait LoginItem: Send {
     fn is_enabled(&self) -> Option<bool> {
         None
     }
+
+    /// The item is registered but macOS waits for the user to allow it
+    /// (System Settings > General > Login Items).
+    fn needs_approval(&self) -> bool {
+        false
+    }
+
+    /// Opens System Settings > General > Login Items.
+    fn open_settings(&self) -> Result<(), String> {
+        Err("Login Items settings cannot be opened from here.".into())
+    }
 }
 
 pub struct AppCore<E, S, L> {
@@ -84,6 +95,9 @@ pub struct AppCore<E, S, L> {
     /// overrides the saved `launch_at_login` on screen. The setting is
     /// shared with the Tauri app, whose own login item can differ.
     login_enabled: Option<bool>,
+    /// The login item waits for the user's approval ([`LoginItem::needs_approval`]),
+    /// read with `login_enabled`.
+    login_needs_approval: bool,
 }
 
 pub type CommandResult = Result<UiState, String>;
@@ -116,6 +130,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     pub fn new(engine: E, store: S, login: L) -> Self {
         let settings = store.load().sanitized();
         let login_enabled = login.is_enabled();
+        let login_needs_approval = login.needs_approval();
         Self {
             engine,
             store,
@@ -136,6 +151,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             local_network_denied: false,
             recording: RecordingCheck::default(),
             login_enabled,
+            login_needs_approval,
         }
     }
 
@@ -199,6 +215,10 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
 
     pub fn state(&mut self) -> UiState {
         self.ensure_follow();
+        // Read on every state (the window's poll; the closed window reads
+        // only `activity`): the user may allow or remove the item in System
+        // Settings while the window is open or just opened.
+        self.read_login_item();
         let snapshot = self.engine.sender_snapshot();
         if let Some(snapshot) = &snapshot {
             self.follow_selection(&snapshot.selection);
@@ -226,6 +246,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             qualities: quality_choices(),
             latencies: latency_choices(),
             save_error: self.save_error.clone(),
+            login_needs_approval: self.login_needs_approval,
         }
     }
 
@@ -985,11 +1006,27 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
 
     pub fn set_launch_at_login(&mut self, enabled: bool) -> CommandResult {
         let result = self.login.set_enabled(enabled);
-        self.login_enabled = self.login.is_enabled();
-        result?;
+        self.read_login_item();
+        // Registered but waiting for the user's allowance: not a failure.
+        // The banner and the feed line say so, and the setting follows.
+        if !(enabled && self.login_needs_approval) {
+            result?;
+        }
         self.settings.launch_at_login = enabled;
         self.save();
         Ok(self.state())
+    }
+
+    /// Opens System Settings > General > Login Items (to allow the login
+    /// item macOS waits for).
+    pub fn open_login_items(&mut self) -> CommandResult {
+        self.login.open_settings()?;
+        Ok(self.state())
+    }
+
+    fn read_login_item(&mut self) {
+        self.login_enabled = self.login.is_enabled();
+        self.login_needs_approval = self.login.needs_approval();
     }
 
     /// Stops both sides (quit); the settings follow the sender's final

@@ -228,6 +228,10 @@ pub(crate) struct ExtraBackend {
     pub mic_live: AtomicBool,
     pub level_reads: AtomicUsize,
     pub permission: Mutex<Option<suite_desktop_core::permissions::PermissionView>>,
+    /// The login item waits for the user's approval.
+    pub login_pending: AtomicBool,
+    /// The commands the backend ran.
+    pub ran: Mutex<Vec<Command>>,
 }
 
 impl ExtraBackend {
@@ -237,6 +241,8 @@ impl ExtraBackend {
             mic_live: AtomicBool::new(false),
             level_reads: AtomicUsize::new(0),
             permission: Mutex::new(None),
+            login_pending: AtomicBool::new(false),
+            ran: Mutex::new(Vec::new()),
         }
     }
 
@@ -248,6 +254,7 @@ impl ExtraBackend {
             snapshot.ui.mic.text = "Mic: Test Phone sending".into();
         }
         snapshot.ui.sender.permission = self.permission.lock().unwrap().clone();
+        snapshot.ui.login_needs_approval = self.login_pending.load(Ordering::SeqCst);
         snapshot
     }
 }
@@ -260,6 +267,7 @@ impl Backend for ExtraBackend {
         self.inner.activity()
     }
     fn run(&self, command: &Command) -> Result<Snapshot, String> {
+        self.ran.lock().unwrap().push(command.clone());
         self.inner.run(command).map(|s| self.extra(s))
     }
     fn shutdown(&self) {
@@ -421,5 +429,33 @@ fn a_permission_in_the_way_shows_with_its_fix_in_every_look(cx: &mut TestAppCont
             .events()
             .iter()
             .all(|e| e.title != "Local Network access is off")));
+    }
+}
+
+#[gpui::test]
+fn a_login_item_waiting_for_approval_shows_with_its_fix_in_every_look(cx: &mut TestAppContext) {
+    use crate::core::settings_area::LOGIN_APPROVAL_TITLE;
+    for look in LookId::ALL {
+        let backend = Arc::new(ExtraBackend::new());
+        backend.login_pending.store(true, Ordering::SeqCst);
+        let o = open_on(cx, look, backend.clone());
+        run(cx, &o.model, Command::Navigate(Area::Settings));
+        let waiting = |cx: &mut TestAppContext| {
+            o.model.read_with(cx, |m, _| m.feed().events().iter().any(|e| e.title == LOGIN_APPROVAL_TITLE))
+        };
+        assert!(waiting(cx), "the feed says so in {look:?}");
+        let attention = format!("{}: {LOGIN_APPROVAL_TITLE}", crate::core::status::Status::Attention.label());
+        // Both looks show the Settings form (the plain list as a form section).
+        assert_eq!(label(cx, o.window, "login-approval"), Some(attention));
+        click(cx, &o, "login-approval-open");
+        let open = Command::Preference(crate::core::settings_area::PreferenceAction::OpenLoginItems);
+        assert!(backend.ran.lock().unwrap().contains(&open), "the button opens Login Items in {look:?}");
+        // The demo login item opens nothing, and nothing failed.
+        assert!(o.model.read_with(cx, |m, _| m.feed().events().iter().all(|e| !e.title.ends_with("did not work"))));
+
+        backend.login_pending.store(false, Ordering::SeqCst);
+        refresh(cx, &o);
+        assert!(!waiting(cx), "allowed: the line goes in {look:?}");
+        assert!(!exists(cx, o.window, "login-approval"));
     }
 }

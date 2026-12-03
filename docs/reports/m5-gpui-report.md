@@ -404,9 +404,16 @@ the field and is not also taken as the list's ↩.
   the main thread (the bytes stay out of the polled snapshot).
 - [x] **Settings**:
   - launch at login: `suite-desktop-core::login_item`. From an `.app`
-    bundle it registers the app with `SMAppService`; an unbundled binary
-    gets a LaunchAgent plist (`dev.audiosuite.desktop-gpui`, started with
-    `--background`). The setting is the shared `launch_at_login`;
+    bundle it registers the bundle's login agent with
+    `SMAppService.agent(plistName: "dev.audiosuite.desktop.login.plist")`,
+    which starts the app with `--background`; an unbundled binary gets a
+    LaunchAgent plist (`dev.audiosuite.desktop-gpui`, also started with
+    `--background`). The switch shows this app's own item; while macOS
+    waits for the user to allow it (`requiresApproval`), the switch is on,
+    and the Settings form, the plain list row and the feed say so, with an
+    "Open Login Items" button (`SMAppService.openSystemSettingsLoginItems`).
+    The login item is read again on every state read while the window is open, so allowing or removing it in System Settings shows without a restart. The setting is the
+    shared `launch_at_login`;
   - latency defaults.
 - [x] **Talk through iPhone**: the mic level meter (`AppCore::mic_level`,
   read ten times a second only while mic audio arrives; stage 2).
@@ -438,29 +445,31 @@ the field and is not also taken as the list's ↩.
     name, that leftover agent would start the GPUI app at login with its
     window open, beside the GPUI app's own login item. When Tauri is
     retired, also delete that leftover agent.
-  - **Starting hidden at login: prepared, not delivered.** On this branch
-    the native window still refuses "Launch at login" (`NoLoginItem`), so
-    nothing registers the bundled agent yet.
+  - **Starting hidden at login.** The bundle carries
+    `Contents/Library/LaunchAgents/dev.audiosuite.desktop.login.plist`
+    (source: `apps/desktop-gpui/bundle/`), an agent that runs the bundled
+    binary with `--background`. "Launch at login" registers that agent
+    (`login_item::BundledAgent`), so a login launch stays in the menu bar
+    while opening the app from Finder still shows the window.
     - Why not `mainApp`: `SMAppService.mainApp` cannot pass `--background`,
       so a login launch would open the window. Detecting a login launch at
-      run time (`keyAELaunchedAsLogInItem`) is not checked here; it cannot
-      be tested without logging in.
-    - The bundle therefore carries
-      `Contents/Library/LaunchAgents/dev.audiosuite.desktop.login.plist`
-      (source: `apps/desktop-gpui/bundle/`). It is an agent that runs the
-      bundled binary with `--background`; the binary already handles that
-      flag.
-    - Follow-up after the login-item PR merges, part 1: in
-      `apps/desktop-core/src/login_item.rs`, `MainAppService` should call
-      `SMAppService::agentServiceWithPlistName(ns_string!("dev.audiosuite.desktop.login.plist"))`
-      instead of `SMAppService::mainAppService()`.
-    - The second copy is handled: registering an agent most likely loads
-      it at once (not verified), and `RunAtLoad` then starts a
-      `--background` copy beside the running app. The single-instance
-      guard below makes that copy exit.
+      run time (`keyAELaunchedAsLogInItem`) is not used.
+    - Migration: a build between #33 and this change registered
+      `SMAppService.mainApp`. At start, after the instance guard,
+      `SystemLoginItem::migrate` registers the agent and then withdraws
+      the main-app item, so the user's choice stays. If the agent cannot be
+      registered, the old item is kept. Turning the switch on or off also
+      withdraws a main-app item that is still there.
+    - Two copies: registering an agent most likely loads it at once (not
+      verified), and `RunAtLoad` then starts a `--background` copy beside
+      the running app. The single-instance guard below makes that copy
+      exit (`instance::tests::a_background_launch_beside_a_running_one_exits_quietly`).
     - Development builds keep their own LaunchAgent with `--background`.
       System Settings then lists the bundled item under "Allow in the
       Background", as it does the Tauri LaunchAgent today.
+    - Not yet checked live (the app is not launched here): that
+      registering loads the agent at once, the approval flow on a Mac that
+      asks for it, and the move from a main-app item.
   - **One app per user** (`apps/desktop-gpui/src/instance.rs`). The first
     live launch takes an exclusive lock on `desktop-gpui.lock` and listens
     on `desktop-gpui.sock`, both beside the settings file. A later launch
@@ -512,11 +521,14 @@ the field and is not also taken as the list's ↩.
   size it opens or switches to.
 - **Launch at login, until the Tauri app retires.** The setting is shared
   with the Tauri app, but the switch shows this app's own login item
-  (`LoginItem::is_enabled`, read at start and after each change), so the
-  Tauri app's choice does not show it as on. The Tauri autostart
-  plugin's LaunchAgent (`Audio Suite.plist`) is left as it is; the
-  retire PR should remove it. A bundled SMAppService launch passes no
-  `--background`, so it opens the window; the packaging PR decides.
+  (`LoginItem::is_enabled`, read at start, after each change and on every
+  state read while the window is open), so the Tauri app's choice does not show it as on. The
+  Tauri autostart plugin's LaunchAgent
+  (`~/Library/LaunchAgents/Audio Suite.plist`) is left as it is, because
+  the Tauri app still uses it. **Note for the Tauri retirement PR:**
+  delete that leftover agent there (it starts `…/MacOS/audio-suite`
+  without `--background`), for example once at start of the GPUI app
+  when the file starts the bundle's old executable.
 - **Latency is set in Settings only** (`PreferenceAction::SetLatency`).
   Listen shows the measured latency in its status line but has no picker
   of its own.
