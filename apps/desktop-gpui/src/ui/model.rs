@@ -19,6 +19,7 @@ use crate::core::backend::Backend;
 use crate::core::command::{palette_entries, Command, PaletteEntry, Target};
 use crate::core::look_id::{LookId, WindowSettingsStore};
 use crate::core::window_place::Rect;
+use crate::core::telemetry::History;
 use crate::core::tray_model::{tray_from_activity, tray_from_snapshot, TrayVm};
 use crate::core::view_model::Snapshot;
 
@@ -68,6 +69,8 @@ pub struct AppModel {
     /// Window places per look, written to the file when the window closes.
     windows: BTreeMap<String, Rect>,
     windows_dirty: bool,
+    /// The stream numbers of the last seconds, for timelines.
+    history: History,
 }
 
 impl EventEmitter<ModelEvent> for AppModel {}
@@ -98,6 +101,7 @@ impl AppModel {
             bt_idle_line,
             windows: saved.windows,
             windows_dirty: false,
+            history: History::default(),
         }
     }
 
@@ -150,6 +154,11 @@ impl AppModel {
     /// must not happen for a change elsewhere.
     pub fn toggle_busy(&self) -> bool {
         self.toggle_pending > 0
+    }
+
+    /// The last seconds of stream numbers (one point per snapshot).
+    pub fn history(&self) -> &History {
+        &self.history
     }
 
     /// What the menu-bar icon shows.
@@ -275,6 +284,7 @@ impl AppModel {
         let at = self.now();
         let previous = self.loaded.then_some(&self.snapshot);
         self.feed.observe(previous, &next, at);
+        self.history.push(at, &next);
         self.set_activity(next.activity());
         if next.ui.bluetooth_idle.supported {
             self.bt_idle_line = Some(next.ui.bluetooth_idle.status.clone());
@@ -563,6 +573,16 @@ mod tests {
             cx.run_until_parked();
             assert!(model.read_with(cx, |m, _| !m.toggle_busy() && !m.busy()), "{command:?} finished");
         }
+    }
+
+    #[gpui::test]
+    fn snapshots_feed_the_history(cx: &mut TestAppContext) {
+        let model = demo_model(cx);
+        model.update(cx, |m, cx| m.refresh(cx));
+        cx.run_until_parked();
+        let point = model.read_with(cx, |m, _| *m.history().latest().expect("a point per snapshot"));
+        assert!(!point.sending, "nothing sent yet");
+        assert!(!model.read_with(cx, |m, _| m.window_open()));
     }
 
     #[gpui::test]

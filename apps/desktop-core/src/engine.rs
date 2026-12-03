@@ -153,6 +153,12 @@ pub trait Engine: Send {
     fn sender_mic_level(&mut self) -> f32 {
         0.0
     }
+    /// `[left, right]` peaks of what the sender sent since the last call
+    /// (after the gain, 0...1; zeros when no sender runs). Cheap: a level
+    /// meter polls it several times a second.
+    fn sender_send_level(&mut self) -> [f32; 2] {
+        [0.0; 2]
+    }
 
     fn start_receiver(&mut self, request: ReceiverRequest) -> Result<(), String>;
     fn stop_receiver(&mut self);
