@@ -274,7 +274,13 @@ TEST(RingConcurrentStress)
         while (!done.load(std::memory_order_acquire)) {
             const std::int64_t head = published.load(std::memory_order_acquire);
             const auto n = std::uint32_t(size(rng));
-            const std::int64_t start = head - lag(rng);
+            // Never before the first write (time 0): earlier times are
+            // outside the ring's contract (slot t % Capacity of a negative t
+            // aliases a written slot while limit < Capacity). The driver's
+            // sample times start at its first write, which zero-fills its
+            // window. A slow runner that reads before head reaches 1400 hit
+            // this in CI.
+            const std::int64_t start = std::max<std::int64_t>(0, head - lag(rng));
             const std::uint32_t valid = ring.Read(start, out.data(), n);
             ++reads;
             std::uint32_t nonZero = 0;

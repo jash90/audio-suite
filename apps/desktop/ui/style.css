@@ -85,3 +85,6 @@ input[type="text"][aria-invalid="true"] { border-color: var(--bad); }
 .app select { flex: 1; min-width: 0; }
 .app .error { background: none; color: var(--bad); padding: 0; margin-top: 6px; }
 #apps-retry { margin-top: 6px; }
+.card.driver { margin-bottom: 12px; }
+.card.driver .hint { margin: 4px 0 0; }
+.card.driver .row { margin-top: 6px; }

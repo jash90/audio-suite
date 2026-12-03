@@ -192,7 +192,7 @@ fn media_note() -> Option<String> {
     {
         bridge_engine::now_playing_macos::AdapterPaths::find().is_none().then(|| {
             format!(
-                "Now Playing needs mediaremote-adapter (from an installed Mac Audio Bridge, next to this app, or at ${}).",
+                "Now Playing needs mediaremote-adapter (bundled in the Audio Suite release app; a development build finds it at ${}).",
                 bridge_engine::now_playing_macos::ADAPTER_ENV
             )
         })

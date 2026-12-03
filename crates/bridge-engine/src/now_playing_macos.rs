@@ -6,15 +6,19 @@
 //! ungive/mediaremote-adapter (BSD-3-Clause): the entitled `/usr/bin/perl`
 //! loads `MediaRemoteAdapter.framework` and streams JSON lines on stdout.
 //! No permission is needed. The child is restarted with a backoff when it
-//! exits. The adapter is not built by this repository: it is found through
+//! exits. The adapter is built from the vendored sources in
+//! `apple/mac-audio-bridge/ThirdParty/mediaremote-adapter` (Xcode scheme
+//! `MediaRemoteAdapter`) and bundled into the release tray app by
+//! `scripts/release-macos-tray.sh`. At run time it is found through
 //! `AUDIO_SUITE_MEDIAREMOTE_ADAPTER`, next to the executable (or in its app
-//! bundle), or in an installed Mac Audio Bridge app ([`AdapterPaths::find`]).
+//! bundle), or in an installed Mac Audio Bridge app (the Swift
+//! sender) ([`AdapterPaths::find`]).
 //!
 //! Commands: `MRMediaRemoteSendCommand` (private MediaRemote.framework,
 //! resolved with dlopen / dlsym). Sending still works for unentitled
 //! processes (only reading was locked down). If it reports failure, the
-//! adapter's `send` function is used for that command instead (the Swift sender falls back to
-//! media keys, which need the Accessibility permission).
+//! adapter's `send` function is used for that command instead (the Swift sender falls
+//! back to media keys, which need the Accessibility permission).
 
 use std::ffi::{c_void, CStr, CString};
 use std::io::{BufRead, BufReader};
@@ -80,6 +84,7 @@ impl AdapterPaths {
         if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
             out.push(dir);
         }
+        // The Swift sender app, if installed.
         let app = "Mac Audio Bridge.app";
         if let Some(home) = std::env::var_os("HOME") {
             out.push(Path::new(&home).join("Applications").join(app));

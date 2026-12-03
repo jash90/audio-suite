@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod apps;
+mod driver;
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -236,6 +237,7 @@ fn watch_tray(app: AppHandle) {
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .manage(driver::DriverLock::default())
         .invoke_handler(tauri::generate_handler![
             get_state,
             refresh_devices,
@@ -262,6 +264,9 @@ fn main() {
             apps::set_app_preset,
             apps::reset_app,
             apps::retry_apps,
+            driver::get_driver,
+            driver::install_driver,
+            driver::remove_driver,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
