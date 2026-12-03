@@ -4104,6 +4104,7 @@ dependencies = [
  "bridge-engine",
  "bridge-proto",
  "discovery",
+ "plist",
  "serde",
  "serde_json",
 ]

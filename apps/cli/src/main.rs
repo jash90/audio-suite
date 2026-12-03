@@ -40,8 +40,9 @@ const USAGE_HEAD: &str = "usage:
       streams to that receiver as soon as it is visible.
       macOS: the phone shows what plays here (Now Playing) and its play /
       pause / next / previous control this computer's player; Now Playing
-      needs mediaremote-adapter (found in an installed Mac Audio Bridge app,
-      next to this binary, or at $AUDIO_SUITE_MEDIAREMOTE_ADAPTER).
+      needs mediaremote-adapter (bundled in the Audio Suite app; found next
+      to this binary, at $AUDIO_SUITE_MEDIAREMOTE_ADAPTER, or in a still
+      installed Mac Audio Bridge app).
       --no-media-control turns it off (play / pause then mute / unmute).
 ";
 

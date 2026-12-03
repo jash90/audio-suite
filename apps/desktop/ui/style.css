@@ -73,3 +73,6 @@ input[type="text"][aria-invalid="true"] { border-color: var(--bad); }
 .nowplaying { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
 .nowplaying img { width: 48px; height: 48px; border-radius: 6px; object-fit: cover; flex: none; }
 .nowplaying .headline, .nowplaying .detail { overflow-wrap: anywhere; }
+.card.driver { margin-bottom: 12px; }
+.card.driver .hint { margin: 4px 0 0; }
+.card.driver .row { margin-top: 6px; }
