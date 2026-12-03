@@ -59,7 +59,7 @@ fn main() {
     let start = allocations();
     for block in 0..400usize {
         // Loud enough (+6 dBFS) to keep the limiter engaged.
-        for frame in buffer.chunks_exact_mut(2) {
+        for frame in buffer.as_chunks_mut::<2>().0 {
             phase += 2.0 * std::f64::consts::PI * 440.0 / FS;
             let s = (2.0 * phase.sin()) as f32;
             frame[0] = s;

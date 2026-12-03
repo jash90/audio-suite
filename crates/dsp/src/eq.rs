@@ -322,7 +322,7 @@ impl Equalizer {
 
 impl StereoProcessor for Equalizer {
     fn process(&mut self, interleaved: &mut [f32]) {
-        for frame in interleaved.chunks_exact_mut(CHANNELS) {
+        for frame in interleaved.as_chunks_mut::<CHANNELS>().0 {
             if self.phase == 0 {
                 for band in self.bands.iter_mut().filter(|b| b.active) {
                     band.advance(self.step, self.sample_rate);

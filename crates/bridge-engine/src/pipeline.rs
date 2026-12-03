@@ -323,7 +323,7 @@ where
                 let wanted = frames - written;
                 let input = self.left.input_needed(wanted).clamp(1, MAX_CHUNK_INPUT_FRAMES);
                 self.reader.read(&mut self.input[..input * 2]);
-                for (i, pair) in self.input[..input * 2].chunks_exact(2).enumerate() {
+                for (i, pair) in self.input[..input * 2].as_chunks::<2>().0.iter().enumerate() {
                     self.left_in[i] = pair[0];
                     self.right_in[i] = pair[1];
                 }

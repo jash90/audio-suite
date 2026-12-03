@@ -203,7 +203,7 @@ mod macos {
                         let open: Vec<PeerAnnouncement> = browse(seconds)?
                             .into_iter()
                             .filter(|a| a.pairing && a.id != ctx.local.id)
-                            .filter(|a| peer.as_deref().map_or(true, |p| a.instance_name.to_lowercase().contains(&p.to_lowercase())))
+                            .filter(|a| peer.as_deref().is_none_or(|p| a.instance_name.to_lowercase().contains(&p.to_lowercase())))
                             .collect();
                         match open.as_slice() {
                             [one] => socket_addrs(one),

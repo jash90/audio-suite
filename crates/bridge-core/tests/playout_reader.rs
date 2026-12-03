@@ -140,7 +140,7 @@ fn single_loss_is_concealed_at_full_level() {
 #[test]
 fn long_underrun_fades_out_and_in() {
     let mut script = sines(0..20, 440.0);
-    script.extend(std::iter::repeat(Scripted::Underrun).take(40)); // 200 ms
+    script.extend(std::iter::repeat_n(Scripted::Underrun, 40)); // 200 ms
     script.extend(sines(20..40, 440.0));
     let mut reader = make_reader(script);
     let output = render(&mut reader, 80, 2 * 256);

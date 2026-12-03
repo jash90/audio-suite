@@ -337,7 +337,7 @@ mod tests {
                 rig.hello_from(lan(50_200), now);
             }
             // mdns-sd re-resolves now and then with other address sets.
-            if (now * 50.0).round() as u64 % 250 == 0 {
+            if ((now * 50.0).round() as u64).is_multiple_of(250) {
                 let sets: [Vec<IpAddr>; 3] = [
                     vec![PHONE_LAN.into()],
                     vec![PHONE_TAILNET.into(), PHONE_LAN.into()],

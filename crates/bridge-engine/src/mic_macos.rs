@@ -36,7 +36,7 @@ impl MacMicSystem {
 
 impl MicSystem for MacMicSystem {
     fn device(&mut self) -> Option<bool> {
-        let due = self.last_read.map_or(true, |at| at.elapsed() >= POLL_INTERVAL);
+        let due = self.last_read.is_none_or(|at| at.elapsed() >= POLL_INTERVAL);
         if self.watcher.take_changed() || due {
             self.last_read = Some(Instant::now());
             let id = device_id(MIC_DEVICE_UID);

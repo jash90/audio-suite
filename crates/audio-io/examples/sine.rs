@@ -21,7 +21,7 @@ impl RenderSource for Sine {
     }
 
     fn render(&mut self, out: &mut [f32]) -> usize {
-        for frame in out.chunks_exact_mut(2) {
+        for frame in out.as_chunks_mut::<2>().0 {
             let s = (self.phase.sin() * 0.2) as f32;
             self.phase = (self.phase + self.step) % std::f64::consts::TAU;
             frame[0] = s;

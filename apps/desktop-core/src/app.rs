@@ -336,7 +336,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     fn adopt_internet_quality(&mut self, snapshot: &SenderSnapshot) -> bool {
         let now = snapshot.status.internet_quality;
         let before = self.internet_quality_seen.replace(now);
-        if before.map_or(true, |b| b == now) || self.settings.internet_quality() == now {
+        if before.is_none_or(|b| b == now) || self.settings.internet_quality() == now {
             return false;
         }
         self.settings.internet_quality = now.raw_value().to_owned();
@@ -690,7 +690,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         // (the track may have changed since the snapshot).
         let mut shown_key = media.artwork_key.clone();
         if let Some(key) = &media.artwork_key {
-            if self.artwork.as_ref().map_or(true, |(current, _)| current != key) {
+            if self.artwork.as_ref().is_none_or(|(current, _)| current != key) {
                 self.artwork = self.engine.sender_artwork().map(|bytes| (artwork_key(&bytes), bytes.to_vec()));
                 shown_key = self.artwork.as_ref().map(|(current, _)| current.clone());
             }
@@ -705,7 +705,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
                 artwork_key,
             }
         });
-        if now_playing.as_ref().map_or(true, |n| n.artwork_key.is_none()) {
+        if now_playing.as_ref().is_none_or(|n| n.artwork_key.is_none()) {
             self.artwork = None;
         }
         let note = media.problem.clone().or_else(|| {

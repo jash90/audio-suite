@@ -259,7 +259,7 @@ impl PathFailover {
         // Swift `min(by:)` keeps the first of equal minima.
         let mut oldest: Option<&Path> = None;
         for path in pool {
-            if oldest.map_or(true, |best| failed_at(path) < failed_at(best)) {
+            if oldest.is_none_or(|best| failed_at(path) < failed_at(best)) {
                 oldest = Some(path);
             }
         }

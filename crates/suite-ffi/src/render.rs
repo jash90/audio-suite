@@ -195,7 +195,7 @@ impl Renderer {
             if fading || state.fade_gain < 1.0 {
                 let goal = if fading { 0.0 } else { 1.0 };
                 let mut gain = state.fade_gain;
-                for pair in chunk.chunks_exact_mut(2) {
+                for pair in chunk.as_chunks_mut::<2>().0 {
                     gain = if goal < gain { (gain - FADE_STEP).max(goal) } else { (gain + FADE_STEP).min(goal) };
                     pair[0] *= gain;
                     pair[1] *= gain;
@@ -204,7 +204,7 @@ impl Renderer {
             }
             match right.as_deref_mut() {
                 Some(right) => {
-                    for (i, pair) in chunk.chunks_exact(2).enumerate() {
+                    for (i, pair) in chunk.as_chunks::<2>().0.iter().enumerate() {
                         left[done + i] = pair[0];
                         right[done + i] = pair[1];
                     }
@@ -540,7 +540,7 @@ mod tests {
 
     impl Opus20 {
         fn feed_if_due(&mut self) {
-            if self.tick % 4 == 0 {
+            if self.tick.is_multiple_of(4) {
                 let pcm: Vec<f32> = (0..960)
                     .flat_map(|i| {
                         let n = f64::from(self.group * 960 + i);
@@ -635,7 +635,7 @@ mod tests {
         loop {
             let (depth, target) = buffer.playout_depth();
             let next = sender.group * 4 - depth as u32;
-            if next % 4 == 0 {
+            if next.is_multiple_of(4) {
                 assert!(depth > target + 4, "above the target when the slot is missed: {depth} / {target}");
                 render_while_locked(&buffer, &renderer, 240, 1);
                 break;

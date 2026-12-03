@@ -654,7 +654,7 @@ impl State {
             self.slot_kind[slot_index] = if redundant { REDUNDANT } else { PRIMARY };
             self.write_slot(slot_index, packet, part, span);
             self.buffered_count += 1;
-            if self.newest_sequence.map_or(true, |n| sequence_is_after(slot_seq, n)) {
+            if self.newest_sequence.is_none_or(|n| sequence_is_after(slot_seq, n)) {
                 self.newest_sequence = Some(slot_seq);
             }
         }
@@ -932,7 +932,7 @@ impl State {
     fn update_cushion_estimate(&mut self, arrival: f64) {
         let Some(anchor) = self.anchor_sequence else { return };
         let current = arrival - self.anchor_media_time;
-        if self.min_offset_seen.map_or(true, |m| current < m) {
+        if self.min_offset_seen.is_none_or(|m| current < m) {
             self.min_offset_seen = Some(current);
         }
         let reference =

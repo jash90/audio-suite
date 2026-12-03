@@ -79,7 +79,7 @@ fn worst_case_coefficient_jump_is_stable_and_has_no_step() {
     let input = stereo_sine(200.0, 200.0, 0.25, FS, frames);
     let mut out = Vec::with_capacity(input.len());
     let mut min_margin = f64::INFINITY;
-    for (n, frame) in input.chunks_exact(2).enumerate() {
+    for (n, frame) in input.as_chunks::<2>().0.iter().enumerate() {
         if n == 12_000 {
             // Opposite corner of the parameter space, applied mid-stream.
             e.set_band(0, Some(peak(15_000.0, 12.0, 24.0))).unwrap();
@@ -178,7 +178,7 @@ fn channels_are_filtered_independently() {
     let mut e = eq();
     e.set_band(0, Some(peak(1000.0, 1.0, 12.0))).unwrap();
     let mut buf: Vec<f32> = stereo_sine(1000.0, 1000.0, 0.5, FS, 4_800);
-    for frame in buf.chunks_exact_mut(2) {
+    for frame in buf.as_chunks_mut::<2>().0 {
         frame[1] = 0.0;
     }
     e.process(&mut buf);
@@ -203,7 +203,7 @@ fn kind_change_and_pass_filters_fade_through_stable_coefficients() {
         .unwrap();
     let input = stereo_sine(1000.0, 50.0, 0.3, FS, 72_000);
     let mut out = Vec::with_capacity(input.len());
-    for (n, frame) in input.chunks_exact(2).enumerate() {
+    for (n, frame) in input.as_chunks::<2>().0.iter().enumerate() {
         match n {
             24_000 => {
                 e.set_band(0, Some(BiquadParams { kind: FilterKind::LowPass, frequency_hz: 500.0, q: 2.0, gain_db: 0.0 }))
@@ -237,7 +237,7 @@ fn pass_filter_turned_back_on_mid_fade_does_not_jump() {
     // A 200 Hz tone far below the corner: about -40 dB with the filter, 0 dB without it.
     let input = stereo_sine(200.0, 200.0, 0.25, FS, 48_000);
     let mut out = Vec::with_capacity(input.len());
-    for (n, frame) in input.chunks_exact(2).enumerate() {
+    for (n, frame) in input.as_chunks::<2>().0.iter().enumerate() {
         match n {
             12_000 => e.set_band(0, None).unwrap(),
             12_240 => e.set_band(0, Some(hp)).unwrap(), // 5 ms later, mid-fade

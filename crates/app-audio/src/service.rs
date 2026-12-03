@@ -134,7 +134,7 @@ fn run<S: AudioSystem, St: AppSettingsStore>(shared: &Shared<S, St>) {
         }
         let now = shared.now();
         let mut mixer = shared.mixer();
-        if count % REFRESH_EVERY == 0 {
+        if count.is_multiple_of(REFRESH_EVERY) {
             mixer.refresh(now);
         } else {
             mixer.poll(now);

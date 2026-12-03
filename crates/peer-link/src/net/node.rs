@@ -720,7 +720,7 @@ fn dial(inner: Arc<Inner>, record: PeerRecord, addresses: Vec<SocketAddr>) {
 fn supervisor_loop(inner: Arc<Inner>) {
     let tick = Duration::from_millis(inner.cfg.tick_ms.max(1));
     while !inner.stopping() {
-        let due = inner.lock().devices_read_at.map_or(true, |at| inner.now_ms().saturating_sub(at) >= inner.cfg.refresh_ms);
+        let due = inner.lock().devices_read_at.is_none_or(|at| inner.now_ms().saturating_sub(at) >= inner.cfg.refresh_ms);
         if due {
             inner.read_devices();
         }

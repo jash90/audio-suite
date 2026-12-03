@@ -127,7 +127,7 @@ impl SenderSource for ToneSource {
 
     fn read(&mut self, dst: &mut [f32]) -> usize {
         let period = (AudioFormat::SAMPLE_RATE / self.frequency * 1000.0).round() as u64;
-        for pair in dst.chunks_exact_mut(2) {
+        for pair in dst.as_chunks_mut::<2>().0 {
             // Phase from an integer index (kept below one period), so the
             // tone never drifts or loses precision over hours.
             let phase = (self.index % period) as f64 / period as f64 * 1000.0;
@@ -477,7 +477,7 @@ mod tests {
         core.start_run(0.0);
         let pass = |core: &mut SenderCore, producer: &mut bridge_core::SpscProducer, i: usize| {
             clock.set(clock.now() + 0.0025);
-            if i % 4 == 0 {
+            if i.is_multiple_of(4) {
                 producer.write(&block);
             }
             core.tick_with_clock(&|| clock.now(), pcm(), &mut |_| {});

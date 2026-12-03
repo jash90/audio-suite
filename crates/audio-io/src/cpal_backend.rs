@@ -466,7 +466,7 @@ fn capture_stereo<T: Copy>(
     }
     for block in data.chunks(CAPTURE_SCRATCH_FRAMES * channels) {
         let frames = block.len() / channels;
-        for (frame, out) in block.chunks_exact(channels).zip(scratch.chunks_exact_mut(2)) {
+        for (frame, out) in block.chunks_exact(channels).zip(scratch.as_chunks_mut::<2>().0.iter_mut()) {
             let left = convert(frame[0]);
             out[0] = left;
             out[1] = if channels > 1 { convert(frame[1]) } else { left };

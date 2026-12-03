@@ -59,7 +59,7 @@ fn main() {
 
     let start = allocations();
     for block in 0..300usize {
-        for frame in input.chunks_exact_mut(2) {
+        for frame in input.as_chunks_mut::<2>().0 {
             phase += 2.0 * std::f64::consts::PI * 220.0 / FS;
             let s = (1.5 * phase.sin()) as f32;
             frame[0] = s;

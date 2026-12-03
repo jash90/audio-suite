@@ -178,7 +178,7 @@ impl TailscaleMonitor {
                 while !stop.load(Ordering::SeqCst) {
                     let is_active = active_flag.load(Ordering::SeqCst);
                     let interval = if is_active { active } else { idle };
-                    let due = last_poll.map_or(true, |at| at.elapsed() >= interval) || (is_active && !was_active);
+                    let due = last_poll.is_none_or(|at| at.elapsed() >= interval) || (is_active && !was_active);
                     was_active = is_active;
                     if due {
                         last_poll = Some(Instant::now());

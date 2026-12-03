@@ -121,7 +121,7 @@ fn read_input(input: Option<(&[f32], usize)>, offset: usize, block: &mut [f32]) 
     let mut signal = false;
     match input {
         Some((samples, channels)) if channels > 0 => {
-            for (i, frame) in block.chunks_exact_mut(2).enumerate() {
+            for (i, frame) in block.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let start = (offset + i) * channels;
                 let (l, r) = match samples.get(start..start + channels) {
                     Some(src) if channels == 1 => (src[0], src[0]),
@@ -156,7 +156,7 @@ pub fn write_output_buffer(
     if buffer_channels == 0 {
         return;
     }
-    for (i, frame) in stereo.chunks_exact(2).enumerate() {
+    for (i, frame) in stereo.as_chunks::<2>().0.iter().enumerate() {
         let start = (offset + i) * buffer_channels;
         let Some(dst) = out.get_mut(start..start + buffer_channels) else { break };
         for (c, sample) in dst.iter_mut().enumerate() {
