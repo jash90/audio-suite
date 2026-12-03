@@ -104,13 +104,19 @@ private struct PlayerCard: View {
 
             titles(track)
 
+            if sources.localPlaybackYielded {
+                resumeRow
+            }
+
             if let track, let duration = track.duration, duration > 0, let elapsed = track.elapsed {
                 progress(elapsed: elapsed, duration: duration, isPlaying: track.isPlaying)
             }
 
             if let track {
                 if sources.activeCanControl {
-                    transport(isPlaying: track.isPlaying)
+                    // Yielded: the phone plays nothing, so offer Play (it resumes
+                    // locally, and also starts the Mac when the Mac is paused).
+                    transport(isPlaying: track.isPlaying && !sources.localPlaybackYielded)
                 } else if !track.canControl {
                     Text("Allow Accessibility for Mac Audio Bridge on the Mac to control playback")
                         .font(.caption)
@@ -157,6 +163,33 @@ private struct PlayerCard: View {
                     .multilineTextAlignment(.center)
                 Text(source.status?.audioPlaying == true ? "Playing" : "Nothing playing")
                     .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// Another app (a video, another player) took the audio: the phone plays
+    /// nothing until the user resumes or the other app's audio ends. Shown
+    /// whether or not the Mac takes playback commands.
+    private var resumeRow: some View {
+        VStack(spacing: 10) {
+            Text("Paused on this iPhone while another app plays audio")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button {
+                sources.resumeLocalPlayback()
+            } label: {
+                Label("Resume", systemImage: "play.fill")
+                    .font(.headline)
+                    .padding(.horizontal, 8)
+            }
+            .glassProminentButton()
+            .accessibilityHint("Plays the Mac's sound on this iPhone again")
+            if let error = sources.localResumeError {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
             }
         }
     }
@@ -368,8 +401,8 @@ private struct MicCard: View {
 
     private var armedBinding: Binding<Bool> {
         Binding(
-            get: { mic.isArmed || mic.phase == .arming },
-            set: { on in Task { await mic.setArmed(on) } })
+            get: { mic.toggleIsOn },
+            set: { on in Task { await mic.setArmed(on, byUser: true) } })
     }
 }
 

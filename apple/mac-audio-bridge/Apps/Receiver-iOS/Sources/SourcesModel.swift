@@ -29,6 +29,11 @@ final class SourcesModel: ObservableObject {
     @Published private(set) var activeNowPlaying: NowPlayingInfo?
     /// The active Mac takes playback commands (play / pause / next / previous).
     @Published private(set) var activeCanControl = false
+    /// Local playback yielded to another app's audio (a video, another
+    /// player): the UI offers Resume and Now Playing shows the receiver paused.
+    @Published private(set) var localPlaybackYielded = false
+    /// A Resume the user asked for failed (shown with the Resume control).
+    @Published private(set) var localResumeError: String?
     /// Addresses the user added; each one's Mac name once it answered.
     @Published private(set) var manualHosts: [String] = []
     @Published private(set) var manualHostNames: [String: String] = [:]
@@ -200,10 +205,86 @@ final class SourcesModel: ObservableObject {
         (macVersions[id] ?? 0) >= ControlProtocol.internetQualityVersion
     }
 
+    /// Local playback's say in a command before it goes to the Mac: resumes
+    /// the phone's output when the user asks for it after an interruption,
+    /// and returns the command to forward (nil: consumed). Gets the active
+    /// Mac's play state when that Mac takes commands (nil otherwise or
+    /// unknown), so a toggle can also start a paused Mac.
+    var localMediaHandler: ((MediaCommand, Bool?) -> MediaCommand?)?
+    /// Restarts local playback after an interruption (the in-app Resume).
+    var localResumeHandler: (() -> Void)?
+
+    /// Local playback yielded (true) or took the audio back (false):
+    /// republishes Now Playing, paused while yielded so the first lock-screen
+    /// or AirPods tap is Play (which resumes locally), mirroring the Mac again
+    /// afterwards.
+    func setLocalPlaybackYielded(_ yielded: Bool) {
+        guard localPlaybackYielded != yielded else { return }
+        localPlaybackYielded = yielded
+        if !yielded { localResumeError = nil }
+        publish()
+    }
+
+    /// A user-requested resume failed (message) or a new one is under way (nil).
+    func setLocalResumeError(_ message: String?) {
+        localResumeError = message
+    }
+
+    /// The in-app Resume: local playback; a Mac paused on yield is played
+    /// again by the playback controller once the phone plays.
+    func resumeLocalPlayback() {
+        localResumeHandler?()
+    }
+
+    /// Called when a Mac's Now Playing report arrives or its control
+    /// connection goes away (`controllableMacPlayback` may have changed).
+    var onMacPlaybackReport: (() -> Void)?
+
+    /// The play state of a Mac that takes playback commands, for local
+    /// playback's pause on yield and play on resume: the Mac `id` (the one
+    /// paused on yield) while it is the active source or none is active —
+    /// it may be re-adopted after a reconnect — otherwise the active Mac.
+    /// Nil when there is none, it does not take commands, or its last
+    /// message is older than `staleAfter`: after the app was suspended the
+    /// connection may be dead and the report stale, so the play waits for a
+    /// fresh one instead of being sent into a dead connection.
+    func controllableMacPlayback(preferring id: String?) -> AudioFocusPolicy.MacPlayback? {
+        guard let source = controllableMac(preferring: id), let info = mediaRouter.nowPlaying[source.id]
+        else { return nil }
+        return AudioFocusPolicy.MacPlayback(id: source.id, isPlaying: info.isPlaying)
+    }
+
+    /// A command local playback sends on its own (the pause on yield, the
+    /// play on resume): only to that Mac while `controllableMacPlayback`
+    /// would report it — never the mute fallback, and not through
+    /// `media(_:)`, which would treat it as the user's.
+    func sendMacCommand(_ command: MediaCommand, to id: String) {
+        guard controllableMac(preferring: id)?.id == id else { return }
+        clients[id]?.send(.media(command))
+    }
+
+    private func controllableMac(preferring id: String?) -> SourceArbiter.Source? {
+        let source: SourceArbiter.Source?
+        if let id, arbiter.activeID == nil || arbiter.activeID == id {
+            source = arbiter.sources[id] ?? arbiter.active
+        } else {
+            source = arbiter.active
+        }
+        guard let source, mediaRouter.canControl(source),
+            let last = lastMessageAt[source.id], elapsed() - last <= Self.staleAfter
+        else { return nil }
+        return source
+    }
+
     /// A playback command (in-app buttons, lock screen, Control Center,
     /// AirPods): to the active Mac's player when it takes commands,
     /// otherwise play / pause unmute / mute it.
     func media(_ command: MediaCommand) {
+        let active = arbiter.active
+        let macIsPlaying = mediaRouter.canControl(active)
+            ? active.flatMap { mediaRouter.nowPlaying[$0.id] }?.isPlaying : nil
+        let forwarded = localMediaHandler.map { $0(command, macIsPlaying) } ?? command
+        guard let command = forwarded else { return }
         switch mediaRouter.route(command, active: arbiter.active) {
         case .mac(let id, let command):
             clients[id]?.send(.media(command))
@@ -448,6 +529,7 @@ final class SourcesModel: ObservableObject {
             case .nowPlaying(let info):
                 mediaRouter.nowPlayingReceived(id: id, info)
                 publish()
+                onMacPlaybackReport?()
             default:
                 break  // phone → Mac messages are not expected here
             }
@@ -464,6 +546,7 @@ final class SourcesModel: ObservableObject {
             micStateSent[id] = nil
             onMicCommand?(id, false, macTags[id] ?? 0)
             mediaRouter.forget(id: id)
+            onMacPlaybackReport?()
             // A path that never connected, or went silent, failed; a clean
             // close (Mac quit, LAN switch-back) did not.
             let movingToLocal = failedPath != .local && refreshFailover(id).current == .local
@@ -609,7 +692,8 @@ final class SourcesModel: ObservableObject {
         nowPlaying.update(
             NowPlayingPublisher.Content(
                 sourceName: active?.name, muted: active?.status?.muted ?? false,
-                track: track, canControl: canControl))
+                track: track, canControl: canControl,
+                localPlaybackYielded: localPlaybackYielded))
     }
 
     /// 1 Hz: dead connections, an unknown stream gone silent, a renamed

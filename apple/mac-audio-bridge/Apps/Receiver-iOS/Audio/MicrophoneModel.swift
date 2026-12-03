@@ -50,6 +50,12 @@ final class MicrophoneModel: ObservableObject {
     /// The Mac that asked for the mic, and its source tag.
     private var requestedBy: (id: String, tag: UInt32)?
     private var problem: String?
+    /// The current problem clears itself: the capture starts again on its
+    /// own (foreground return, or the audio is this app's again) while the
+    /// user leaves the microphone on.
+    private var problemRearms = false
+    /// A disarm invalidates arm attempts still in flight.
+    private var armIntent = MicArmIntent()
 
     init(playback: PlaybackController, sources: SourcesModel, receiver: UDPReceiver) {
         self.playback = playback
@@ -65,6 +71,9 @@ final class MicrophoneModel: ObservableObject {
         playback.onCaptureSuspended = { [weak self] in
             self?.captureSuspended()
         }
+        playback.onCaptureRearm = { [weak self] in
+            self?.restartSuspendedCapture()
+        }
     }
 
     var isArmed: Bool {
@@ -74,55 +83,97 @@ final class MicrophoneModel: ObservableObject {
         }
     }
 
+    /// A re-arm is pending: the mic is armed in intent and waits for the
+    /// audio to come back.
+    var rearmPending: Bool {
+        if case .unavailable = phase { return problemRearms }
+        return false
+    }
+
+    /// What the toggles show (on while a re-arm is pending, so a tap disarms).
+    var toggleIsOn: Bool {
+        MicArmIntent.toggleIsOn(armed: isArmed, arming: phase == .arming, rearmPending: rearmPending)
+    }
+
     /// Re-arms at launch when the user left it on (the app is in the
     /// foreground then).
     func restoreAtLaunch() {
         guard UserDefaults.standard.bool(forKey: Self.armedKey),
             UIApplication.shared.applicationState != .background
         else { return }
-        Task { await setArmed(true) }
+        Task { await setArmed(true, byUser: false) }
     }
 
     /// The app came to the foreground: a capture dropped in the background
     /// starts again.
     func appBecameActive() {
+        restartSuspendedCapture()
+    }
+
+    /// A capture that was dropped (background start, a failed resume) or
+    /// refused (another app held the audio) starts again, if the user left
+    /// the microphone on. Automatic: a pending re-arm is kept.
+    private func restartSuspendedCapture() {
         guard UserDefaults.standard.bool(forKey: Self.armedKey) else { return }
-        if case .unavailable = phase, problem == Self.foregroundProblem {
-            Task { await setArmed(true) }
+        if case .unavailable = phase, problemRearms {
+            Task { await setArmed(true, byUser: false) }
         }
     }
 
-    /// The toggle.
-    func setArmed(_ on: Bool) async {
+    /// Arms or disarms the microphone. `byUser`: the toggle (only the user's
+    /// own choice drops a pending re-arm); otherwise restored at launch, on
+    /// a foreground return, or a re-arm once the audio is this app's again.
+    func setArmed(_ on: Bool, byUser: Bool) async {
         UserDefaults.standard.set(on, forKey: Self.armedKey)
         if !on {
+            armIntent.disarm()
             stopSending()
             sender.stop()
             meterLoop?.cancel()
             meterLoop = nil
             phase = .off
             problem = nil
+            problemRearms = false
             level = 0
-            await playback.setCaptureEnabled(false, reason: "mic off")
+            await playback.setCaptureEnabled(false, reason: "mic off", byUser: byUser)
             publishState()
             return
         }
         guard !isArmed, phase != .arming else { return }
+        let attempt = armIntent.beginArm()
         phase = .arming
         guard await Self.requestPermission() else {
+            guard armIntent.isCurrent(attempt) else { return }
             fail("Microphone access is off — allow it in Settings › Mac Audio Bridge")
             return
         }
+        guard armIntent.isCurrent(attempt) else { return }
         guard UIApplication.shared.applicationState != .background else {
-            fail(Self.foregroundProblem)
+            fail(Self.foregroundProblem, rearms: true)
             return
         }
-        let running = await playback.setCaptureEnabled(true, reason: "mic armed")
-        guard running else {
+        let result = await playback.setCaptureEnabled(
+            true, reason: byUser ? "mic armed" : "mic re-armed", byUser: byUser)
+        guard armIntent.isCurrent(attempt) else {
+            // The user turned the mic off while this arm was in flight: it
+            // must not stay on (or re-arm itself later).
+            if result == .running {
+                await playback.setCaptureEnabled(false, reason: "mic off during arm", byUser: true)
+            }
+            return
+        }
+        switch result {
+        case .running:
+            break
+        case .refusedOtherAppAudio:
+            fail(Self.otherAppAudioProblem, rearms: true)
+            return
+        case .failed, .off:
             fail("The microphone could not start")
             return
         }
         problem = nil
+        problemRearms = false
         echoCancellation = playback.voiceProcessingActive
         sender.start()
         phase = .armed
@@ -169,13 +220,19 @@ final class MicrophoneModel: ObservableObject {
         sender.stop()
         meterLoop?.cancel()
         meterLoop = nil
-        fail(Self.foregroundProblem)
+        fail(Self.foregroundProblem, rearms: true)
     }
 
     private static let foregroundProblem = "Open the app to restart the microphone"
+    /// The arm was refused, not failed: another app (a video, another
+    /// player, a call) holds the audio, and starting the mic would take it.
+    private static let otherAppAudioProblem =
+        "Another app is using the audio — the microphone starts when the Mac plays on this iPhone again"
 
-    private func fail(_ message: String) {
+    /// `rearms`: the capture starts again on its own (`restartSuspendedCapture`).
+    private func fail(_ message: String, rearms: Bool = false) {
         problem = message
+        problemRearms = rearms
         phase = .unavailable(message)
         publishState()
         logger.error("mic unavailable: \(message, privacy: .public)")
