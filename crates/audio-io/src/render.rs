@@ -73,9 +73,35 @@ pub fn render_stereo<T: Copy, S: RenderSource + ?Sized>(
     }
 }
 
+/// Copies mono samples to every channel of interleaved `out` (`channels`
+/// per frame): frame `i` of `out` gets `mono[i]`, for as many frames as
+/// both hold; frames past `mono` are left as they are. The mic feeder's
+/// device buffers (Swift `FeederIOContext.render`).
+pub fn spread_mono(mono: &[f32], out: &mut [f32], channels: usize) {
+    let channels = channels.max(1);
+    for (frame, value) in out.chunks_exact_mut(channels).zip(mono) {
+        frame.fill(*value);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mono_is_copied_to_every_channel_of_the_frames_both_hold() {
+        let mono = [0.1, 0.2, 0.3];
+        let mut stereo = [9.0f32; 8];
+        spread_mono(&mono, &mut stereo, 2);
+        assert_eq!(stereo, [0.1, 0.1, 0.2, 0.2, 0.3, 0.3, 9.0, 9.0]);
+        let mut single = [9.0f32; 2];
+        spread_mono(&mono, &mut single, 1);
+        assert_eq!(single, [0.1, 0.2]);
+        // Zero channels count as one.
+        let mut zero = [9.0f32; 1];
+        spread_mono(&mono, &mut zero, 0);
+        assert_eq!(zero, [0.1]);
+    }
     use bridge_core::spsc::spsc_ring;
 
     fn run(channels: usize, frames: usize, ring_samples: &[f32], scratch_frames: usize) -> (Vec<f32>, StreamCounters) {
@@ -200,6 +226,17 @@ mod tests {
         assert!(!crate::is_bridge_virtual_device("MacBook Pro Speakers"));
         assert!(crate::is_bridge_virtual_device("Mac Audio Bridge Mic Feed"));
         assert!(!crate::is_bridge_virtual_device("Background Music"));
+        // The mic devices are never captured; the stream device may be.
+        assert!(crate::is_bridge_mic_device("iPhone Mic (Mac Audio Bridge)"));
+        assert!(crate::is_bridge_mic_device("Mac Audio Bridge Mic Feed"));
+        assert!(!crate::is_bridge_mic_device("iPhone (Mac Audio Bridge)"));
+        assert!(!crate::is_bridge_mic_device("MacBook Pro Microphone"));
+        assert_eq!(crate::capture_refusal("MacBook Pro Microphone", true), None);
+        assert_eq!(crate::capture_refusal("iPhone (Mac Audio Bridge)", false), None);
+        let named = crate::capture_refusal("iPhone Mic (Mac Audio Bridge)", false).unwrap();
+        assert!(named.starts_with("\"iPhone Mic (Mac Audio Bridge)\": it carries the phone's own microphone"), "{named}");
+        let default = crate::capture_refusal("iPhone Mic (Mac Audio Bridge)", true).unwrap();
+        assert!(default.starts_with("The default input is \"iPhone Mic"), "{default}");
     }
 
     #[test]

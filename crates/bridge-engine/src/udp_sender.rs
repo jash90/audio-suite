@@ -3,7 +3,8 @@
 //!
 //! Datagrams go to the current target address; the same socket receives
 //! the receiver's 16-byte "MABK" keepalives (every 20 ms on the LAN profile)
-//! and its mic datagrams, which count as keepalives too. Only datagrams from
+//! and its mic datagrams, which count as keepalives too and go to the mic
+//! engine when one is set ([`UdpSender::set_mic_engine`]). Only datagrams from
 //! the target address count. [`UdpSender::check_liveness`] feeds the
 //! keepalive and send times into `ReceiverLiveness` (Swift: every 500 ms);
 //! on `Reconnect` the owner resolves the receiver again and calls
@@ -18,7 +19,7 @@
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -26,6 +27,8 @@ use audio_io::Clock;
 use bridge_proto::keepalive::{KeepaliveFlags, ReceiverKeepalive};
 use bridge_proto::mic::MicDatagram;
 use bridge_proto::selection::{LivenessDecision, LivenessState, ReceiverLiveness};
+
+use crate::mic_engine::MicEngine;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -100,6 +103,8 @@ struct Shared {
     send_errors: AtomicU64,
     keepalives: AtomicU64,
     mic_datagrams: AtomicU64,
+    /// Receives the phone's mic datagrams (set once, by the sender).
+    mic: OnceLock<Arc<MicEngine>>,
     stop: AtomicBool,
 }
 
@@ -153,6 +158,7 @@ impl UdpSender {
             send_errors: AtomicU64::new(0),
             keepalives: AtomicU64::new(0),
             mic_datagrams: AtomicU64::new(0),
+            mic: OnceLock::new(),
             stop: AtomicBool::new(false),
         });
         let mut threads = Vec::new();
@@ -163,6 +169,12 @@ impl UdpSender {
             );
         }
         Ok(Self { v4, v6, shared, threads })
+    }
+
+    /// Routes mic datagrams from the target to `engine` (the first engine
+    /// set stays).
+    pub fn set_mic_engine(&self, engine: Arc<MicEngine>) {
+        let _ = self.shared.mic.set(engine);
     }
 
     /// Local port of the IPv4 socket (tests).
@@ -344,10 +356,14 @@ fn receive_loop(socket: &UdpSocket, shared: &Shared) {
             shared.peer_flags.store(flags.0, Ordering::Relaxed);
             shared.keepalives.fetch_add(1, Ordering::Relaxed);
         } else if MicDatagram::is_mic_datagram(data) {
-            // The phone is alive too. TODO(M3): play the phone's microphone.
+            // The phone is alive too: its mic datagrams count as keepalives.
             shared.last_keepalive.store(now, Ordering::Relaxed);
             shared.unanswered_since.store(NONE, Ordering::Relaxed);
             shared.mic_datagrams.fetch_add(1, Ordering::Relaxed);
+            drop(link);
+            if let Some(engine) = shared.mic.get() {
+                engine.ingest(data, f64::from_bits(now));
+            }
         }
     }
 }

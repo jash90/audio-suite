@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 use audio_io::{AudioSource, Clock, CpalSink, CpalSource, StreamCounters, SystemClock};
 use bridge_core::{spsc_ring, JitterBuffer, JitterBufferConfig};
 use bridge_engine::now_playing::platform_media_system;
+use bridge_engine::sender_mic::platform_mic_system;
 use bridge_engine::sender_control::{LocalCommand, SenderIdentity};
 use bridge_engine::sender_core::{RingSource, SenderSource};
 use bridge_engine::sender_internet::TailscaleState;
@@ -168,6 +169,10 @@ impl Engine for LiveEngine {
         self.call(|w| w.sender.as_ref().and_then(|s| s.service.artwork())).flatten()
     }
 
+    fn sender_mic_level(&mut self) -> f32 {
+        self.call(|w| w.sender.as_ref().map_or(0.0, |s| s.service.mic_level())).unwrap_or(0.0)
+    }
+
     fn receiver_running(&mut self) -> bool {
         self.call(|w| w.receiver.is_some()).unwrap_or(false)
     }
@@ -283,10 +288,12 @@ fn capture_devices() -> Vec<CaptureDevice> {
     let mut devices: Vec<CaptureDevice> = audio_io::input_device_names()
         .unwrap_or_default()
         .into_iter()
+        // The phone's own microphone is never sent (it would loop back).
+        .filter(|name| !audio_io::is_bridge_mic_device(name))
         .map(|name| CaptureDevice { bridge: audio_io::is_bridge_virtual_device(&name), name, kind: DeviceKind::Input })
         .collect();
     for name in audio_io::output_device_names().unwrap_or_default() {
-        if devices.iter().any(|d| d.name == name) {
+        if devices.iter().any(|d| d.name == name) || audio_io::is_bridge_mic_device(&name) {
             continue;
         }
         devices.push(CaptureDevice { bridge: audio_io::is_bridge_virtual_device(&name), name, kind: DeviceKind::Output });
@@ -487,6 +494,8 @@ impl Worker {
         // Internet mode, as `suite send`: own tailnet addresses and direct /
         // relayed paths (read-only `tailscale status`).
         config.tailscale_probe = Some(Arc::new(CliTailscaleProbe::new()));
+        // "Talk through iPhone": the driver's iPhone Mic (macOS).
+        config.mic = platform_mic_system();
         // Without a media system (turned off, or none here) the phone's
         // play / pause mutes instead.
         let (media, media_error) = match request.media_control.then(platform_media_system) {
@@ -565,6 +574,7 @@ impl Worker {
             media_error: session.media_error.clone(),
             selection: session.service.selection(),
             at: self.clock.now(),
+            mic: session.service.mic(),
         })
     }
 
@@ -614,6 +624,10 @@ struct Capture {
 
 /// As `suite send --device`: an input, or an output captured as a loopback.
 fn open_capture(name: Option<&str>) -> Result<Capture, String> {
+    let checked = name.map(str::to_owned).or_else(audio_io::default_input_device_name);
+    if let Some(refusal) = checked.and_then(|device| audio_io::capture_refusal(&device, name.is_none())) {
+        return Err(refusal);
+    }
     let mut device = match name {
         Some(name) => CpalSource::named(name.to_owned()),
         None => CpalSource::default_input(),

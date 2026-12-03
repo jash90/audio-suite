@@ -27,8 +27,8 @@
 //! - Sends `claim` only after [`SenderController::resume_after_release`]
 //!   or a receiver picked on this computer while a phone's release holds
 //!   the stream ([`LocalCommand::SelectReceiver`]); no Mac-side output
-//!   selection to report, see `sender_takeover`. Never
-//!   sends `micStart` (no phone microphone path yet). `nowPlaying` and
+//!   selection to report, see `sender_takeover`. `micState`, `micStart`
+//!   and `micStop` are `sender_mic`'s (next to this controller). `nowPlaying` and
 //!   `media` are not handled here but by `now_playing::MediaLink` next to
 //!   this controller (macOS today; TODO Windows GSMTC, Linux MPRIS).
 //! - Internet mode (see `sender_internet`): the runner decides the stream
@@ -430,7 +430,7 @@ impl SenderController {
             }
             // Carried out by `now_playing::MediaLink` (the runner).
             ControlMessage::Media(_) => Vec::new(),
-            // No phone-microphone path yet: never asked for, so ignored.
+            // Carried out by `sender_mic::MicRunner` (the runner).
             ControlMessage::MicState(_) => Vec::new(),
             ControlMessage::Hello(_)
             | ControlMessage::Status(_)
@@ -526,7 +526,8 @@ impl SenderController {
         self.remote_state_changed(false, now)
     }
 
-    fn is_streaming_to(&self, hello: &PhoneHello) -> bool {
+    /// Whether the stream goes to `hello`'s receiver (Swift `isStreaming(to:)`).
+    pub fn is_streaming_to(&self, hello: &PhoneHello) -> bool {
         streams_to(self.active_target.as_ref(), hello, |host| self.internet.addresses_for_host(host))
     }
 

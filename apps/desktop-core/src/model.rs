@@ -186,6 +186,8 @@ pub struct UiState {
     pub internet: InternetView,
     pub media: MediaView,
     pub bluetooth_idle: BluetoothIdleView,
+    /// The phone microphone ("Talk through iPhone").
+    pub mic: crate::app::MicView,
     pub receiver: ReceiverView,
     pub settings: Settings,
     pub capture_devices: Vec<CaptureDevice>,

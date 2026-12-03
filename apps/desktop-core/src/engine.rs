@@ -8,6 +8,7 @@ use bridge_core::JitterLatencyMode;
 use bridge_engine::output_restore::OutputDeviceInfo;
 use bridge_engine::sender_control::LocalCommand;
 use bridge_engine::sender_internet::TailscaleState;
+use bridge_engine::sender_mic::MicReport;
 use bridge_engine::sender_service::{SenderSelection, SenderStatus};
 use bridge_proto::quality::StreamQuality;
 use bridge_proto::tailscale::TailscaleStatus;
@@ -81,6 +82,8 @@ pub struct SenderSnapshot {
     pub selection: SenderSelection,
     /// Monotonic seconds when the snapshot was taken (for rates).
     pub at: f64,
+    /// The phone microphone (`None`: no mic system on this platform).
+    pub mic: Option<MicReport>,
 }
 
 /// What a receiver start needs.
@@ -132,6 +135,12 @@ pub trait Engine: Send {
     /// The Now Playing picture ([`bridge_engine::sender_service::MediaStatus::artwork_key`]
     /// names it), kept out of the snapshot.
     fn sender_artwork(&mut self) -> Option<std::sync::Arc<Vec<u8>>>;
+    /// The level of what a call hears through the phone mic (decaying RMS,
+    /// 0...1; 0 when no sender or no mic). Cheap: the meter polls it
+    /// several times a second.
+    fn sender_mic_level(&mut self) -> f32 {
+        0.0
+    }
 
     fn start_receiver(&mut self, request: ReceiverRequest) -> Result<(), String>;
     fn stop_receiver(&mut self);

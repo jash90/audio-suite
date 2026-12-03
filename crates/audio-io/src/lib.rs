@@ -24,10 +24,16 @@
 
 pub mod render;
 
+/// Core Audio declarations shared by the output and mic modules.
+#[cfg(target_os = "macos")]
+mod macos_core_audio;
 /// The default output, output devices, volume and mute from Core Audio
 /// (the Mac Audio Bridge output's automatic mode and volume keys).
 #[cfg(target_os = "macos")]
 pub mod macos_output;
+/// The HAL driver's phone-microphone devices (raw CoreAudio).
+#[cfg(target_os = "macos")]
+pub mod macos_mic;
 
 #[cfg(feature = "cpal")]
 mod cpal_backend;
@@ -267,6 +273,24 @@ impl RenderSource for SpscConsumer {
         let frames = (self.available_to_read() / 2).min(out.len() / 2);
         self.read(&mut out[..frames * 2]) / 2
     }
+}
+
+/// The driver's phone-microphone devices ("iPhone Mic (Mac Audio Bridge)",
+/// "Mac Audio Bridge Mic Feed"). A sender must never capture them: they
+/// carry the phone's own microphone, so capturing would send it back to
+/// the phone, and having the mic open asks the phone for its mic.
+pub fn is_bridge_mic_device(name: &str) -> bool {
+    is_bridge_virtual_device(name) && name.contains("Mic")
+}
+
+/// Why a sender must not capture `name` (`default`: it is the system's
+/// default input, not a pick), or `None` when it may.
+pub fn capture_refusal(name: &str, default: bool) -> Option<String> {
+    if !is_bridge_mic_device(name) {
+        return None;
+    }
+    let what = if default { format!("The default input is \"{name}\"") } else { format!("\"{name}\"") };
+    Some(format!("{what}: it carries the phone's own microphone and would send it back to the phone; pick another device to send"))
 }
 
 /// Device names that belong to Mac Audio Bridge's own virtual audio driver

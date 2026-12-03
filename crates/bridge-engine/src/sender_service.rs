@@ -20,6 +20,11 @@
 //! [`MediaSystem`] passed to [`SenderService::start_with_media`], driven on
 //! the control thread through [`MediaLink`].
 //!
+//! The phone's microphone ("Talk through iPhone"): an optional
+//! [`MicSystemSource`] in the config; its [`MicRunner`] runs on the control
+//! thread, the socket's receive threads feed its [`MicEngine`]
+//! ([`SenderService::mic`], [`SenderService::mic_level`]).
+//!
 //! The receiver's address: see [`ReceiverPath`] (the local path first,
 //! chosen once per target and kept until the liveness check says
 //! Reconnect, like Swift's `UDPSender`; the phone's tailnet address after
@@ -50,10 +55,12 @@ use serde::Serialize;
 
 use crate::control_server::{ControlServer, ServerEvent};
 use crate::jsonl::RollingJsonlWriter;
+use crate::mic_engine::MicEngine;
 use crate::now_playing::{artwork_key, phone_budget, MediaLink, MediaSystem, PhoneBudget};
 use crate::receiver_path::{PathInputs, ReceiverPath};
 use crate::sender_internet::TailscaleState;
 use crate::sender_output::{OutputLink, OutputState};
+use crate::sender_mic::{MicReport, MicRunner, MicSystemSource};
 use crate::sender_control::{LocalCommand, SenderCommand, SenderController, SenderIdentity, StreamReport};
 use crate::sender_core::{SenderCore, SenderSettings, SenderSource};
 use crate::sender_frames::SenderFramer;
@@ -89,6 +96,9 @@ pub struct SenderServiceConfig {
     /// wins over every Bonjour receiver until [`SenderService::choose_host`]
     /// clears it. An IP literal and the receiver's UDP port.
     pub stored_host: Option<SocketAddr>,
+    /// The phone microphone's OS side (`None`: no phone mic; see
+    /// [`crate::sender_mic::platform_mic_system`]).
+    pub mic: Option<MicSystemSource>,
 }
 
 impl SenderServiceConfig {
@@ -103,6 +113,7 @@ impl SenderServiceConfig {
             events_path: None,
             tailscale_probe: None,
             stored_host: None,
+            mic: None,
         }
     }
 }
@@ -389,6 +400,8 @@ pub struct SenderService {
     picks_sent: Mutex<u64>,
     requests: std::sync::mpsc::Sender<ServiceRequest>,
     threads: Vec<JoinHandle<()>>,
+    /// The mic's published report and its engine (`None`: no mic system).
+    mic: Option<(Arc<Mutex<MicReport>>, Arc<MicEngine>)>,
 }
 
 impl SenderService {
@@ -428,6 +441,12 @@ impl SenderService {
         let (server, events) = ControlServer::start(config.control_port)?;
         let control_port = server.port();
         let udp = Arc::new(UdpSender::start(Arc::clone(&clock))?);
+        let mic = config.mic.as_ref().map(|source| {
+            let engine = Arc::new(MicEngine::new());
+            udp.set_mic_engine(Arc::clone(&engine));
+            MicRunner::new(source.make(), engine)
+        });
+        let mic_handles = mic.as_ref().map(|runner| (runner.report(), runner.engine()));
         let framer = SenderFramer::new(&config.identity.source_id);
         let core = SenderCore::new(source, framer);
         let pipeline = Arc::new(PipelineControl {
@@ -493,6 +512,7 @@ impl SenderService {
                 selection: Arc::clone(&selection),
                 artwork: Arc::clone(&artwork),
                 on_run: hooks.on_run,
+                mic,
             };
             let spawned = std::thread::Builder::new()
                 .name("sender-control".into())
@@ -516,7 +536,19 @@ impl SenderService {
             picks_sent: Mutex::new(0),
             requests: requests_tx,
             threads: vec![control_thread, pipeline_thread],
+            mic: mic_handles,
         })
+    }
+
+    /// The phone mic's status (`None`: started without a mic system).
+    pub fn mic(&self) -> Option<MicReport> {
+        self.mic.as_ref().map(|(report, _)| lock(report).clone())
+    }
+
+    /// The level of what the call hears (decaying RMS, 0...1). Cheap: for a
+    /// meter polled several times a second.
+    pub fn mic_level(&self) -> f32 {
+        self.mic.as_ref().map_or(0.0, |(_, engine)| engine.level())
     }
 
     pub fn control_port(&self) -> u16 {
@@ -713,6 +745,8 @@ struct ControlRunner {
     selection: Arc<Mutex<PublishedSelection>>,
     /// [`SenderHooks::on_run`].
     on_run: Option<Box<dyn Fn(bool) + Send>>,
+    /// The phone microphone (`None`: no mic system).
+    mic: Option<MicRunner>,
 }
 
 impl ControlRunner {
@@ -762,6 +796,7 @@ impl ControlRunner {
                         Vec::new()
                     }
                     ServerEvent::Message(id, message) => {
+                        let mic = matches!(message, ControlMessage::MicState(_)).then(|| message.clone());
                         let media = self
                             .media
                             .as_ref()
@@ -771,10 +806,18 @@ impl ControlRunner {
                         if let (Some(link), Some(message)) = (self.media.as_mut(), media) {
                             commands.extend(link.message(id, &message, self.controller.has_hello(id)));
                         }
+                        if let (Some(runner), Some(message)) = (self.mic.as_mut(), mic) {
+                            commands.extend(runner.message(id, &message, &self.controller, now));
+                        }
                         commands
                     }
                     ServerEvent::Rejected(..) => Vec::new(),
-                    ServerEvent::Closed(id) => self.controller.session_closed(id, now),
+                    ServerEvent::Closed(id) => {
+                        if let Some(runner) = self.mic.as_mut() {
+                            runner.session_closed(id);
+                        }
+                        self.controller.session_closed(id, now)
+                    }
                 };
                 // A phone's `connect` is in the selection before the
                 // statuses go out (see above).
@@ -790,6 +833,8 @@ impl ControlRunner {
                 self.execute(commands);
             }
             self.apply_state(now);
+            let mic_commands = self.mic.as_mut().map(|runner| runner.poll(&self.controller, now)).unwrap_or_default();
+            self.execute(mic_commands);
             if now >= next_liveness {
                 next_liveness = now + LIVENESS_INTERVAL;
                 let timeout = self.controller.profile().liveness_timeout();
@@ -816,6 +861,8 @@ impl ControlRunner {
         if let (Some(_), Some(on_run)) = (&self.last_stream, &self.on_run) {
             on_run(false);
         }
+        let mic_commands = self.mic.as_mut().map(MicRunner::shutdown).unwrap_or_default();
+        self.execute(mic_commands);
         self.final_selection(events, requests);
         self.pipeline.stop.store(true, Ordering::SeqCst);
         self.udp.set_target(None);

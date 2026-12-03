@@ -102,6 +102,15 @@
         </div>
       </div>
       <p class="hint" id="media-state"></p>
+
+      <div id="mic" hidden>
+        <h2>Phone mic</h2>
+        <div class="card">
+          <div class="line"><span class="dot" id="mic-dot"></span><span id="mic-text">Mic: off</span></div>
+          <div class="meter" id="mic-meter" role="meter" aria-label="Mic level" aria-valuemin="-60" aria-valuemax="0" aria-valuenow="-60" hidden><div id="mic-meter-fill"></div></div>
+        </div>
+        <p class="hint" id="mic-note" hidden></p>
+      </div>
     </section>
 
     <section id="panel-receive" role="tabpanel" aria-labelledby="tab-receive" hidden>

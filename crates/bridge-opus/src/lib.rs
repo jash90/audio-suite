@@ -9,6 +9,9 @@
 //! receiver decode path).
 
 mod ffi;
+mod voice;
+
+pub use voice::{VoiceDecoder, VOICE_FRAME_SAMPLES};
 
 use std::fmt;
 use std::ptr::NonNull;
