@@ -280,7 +280,10 @@ impl Directory {
         if self.advertised_pairing == Some(pairing) {
             return Ok(());
         }
+        // A failed re-registration must leave nothing recorded, so that the
+        // next call retries instead of reporting a withdrawn ad as live.
         self.ad = None;
+        self.advertised_pairing = None;
         self.ad = Some(self.discovery.advertise(advertisement(name, id, port, pairing)).map_err(|e| e.to_string())?);
         self.advertised_pairing = Some(pairing);
         Ok(())

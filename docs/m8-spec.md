@@ -464,7 +464,7 @@ without its keyboard.
 ## 9. The "Devices" tab (M8.2)
 
 The tray app's window has a third tab, "Devices" (`apps/desktop/ui/peers.js`,
-`suite_desktop_core::peers`):
+`suite_desktop_core::handoff`):
 
 - **Off by default.** "Move Bluetooth devices between my Macs" starts the
   node (keychain identity, a TCP listener on any port, Bonjour

@@ -45,7 +45,7 @@ a second Mac; the live test needs the user.**
   device to each online peer, handoff records for the UI, moves that wait up
   to 8 s for a session, and moves that hit a dropping session re-queued for
   the next one. The pairing connection stays open as the first session.
-- **Tray app** (`apps/desktop-core/src/peers.rs`, `apps/desktop/src/peers.rs`,
+- **Tray app** (`apps/desktop-core/src/handoff.rs`, `apps/desktop/src/peers.rs`,
   `apps/desktop/ui/peers.{js,css}`): a third tab, "Devices", with an on/off
   switch (off by default, saved in `peer-link.json`), "Pair a Mac" (code
   and countdown) and code entry, "My Macs" (online / connecting / offline,

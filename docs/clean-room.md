@@ -259,7 +259,7 @@ Branch `m8-2-peer-link`, from `main` at `254de7a`.
 | Pairing window shared across accepted connections | `crates/peer-link/src/pairing.rs` | [Derived] from the single-use rule of `docs/m8-spec.md` section 5.1 |
 | Transports (TCP, in-memory pair), `Link`, `Runner`, CLI flows (moved from `apps/cli`) | `crates/peer-link/src/net/` | Rust `std::net`, `std::sync::mpsc` documentation [Certain]; this repo's M8.1 CLI code [Certain] |
 | Long-lived node, one handoff per device per computer | `crates/peer-link/src/net/node.rs`, `claims.rs` | [Derived], `docs/m8-spec.md` sections 6.1 and 6.2 |
-| "Devices" tab: state, Bonjour advertise/browse, view | `apps/desktop-core/src/peers.rs`, `apps/desktop/src/peers.rs`, `apps/desktop/ui/peers.*` | this repo (`discovery` crate, existing tray app and UI patterns) [Certain]; Tauri 2 commands and managed state as already used in `apps/desktop/src/main.rs` [Certain] |
+| "Devices" tab: state, Bonjour advertise/browse, view | `apps/desktop-core/src/handoff.rs`, `apps/desktop/src/peers.rs`, `apps/desktop/ui/peers.*` | this repo (`discovery` crate, existing tray app and UI patterns) [Certain]; Tauri 2 commands and managed state as already used in `apps/desktop/src/main.rs` [Certain] |
 | `NSBonjourServices` entry, `NSBluetoothAlwaysUsageDescription` | `apps/desktop/Info.plist` | Apple Information Property List keys [Likely, recalled; the Bonjour key was already in use in this file] |
 
 ### Sources

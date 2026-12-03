@@ -443,3 +443,42 @@ fn a_paired_mac_showing_a_code_still_gives_its_address() {
     assert_eq!(addresses[&LOW], vec![SocketAddr::from(([127, 0, 0, 1], 7002))]);
     assert!(!addresses.contains_key(&me));
 }
+
+/// Bonjour that refuses to register while `fail` is set.
+struct FlakyBonjour {
+    inner: FakeBonjour,
+    fail: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Discovery for FlakyBonjour {
+    fn advertise(&self, ad: Advertisement) -> Result<Box<dyn AdvertisementHandle>, DiscoveryError> {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(DiscoveryError::Backend("registration refused".into()));
+        }
+        self.inner.advertise(ad)
+    }
+
+    fn browse(&self, service_type: &str) -> Result<std::sync::mpsc::Receiver<BrowseEvent>, DiscoveryError> {
+        self.inner.browse(service_type)
+    }
+}
+
+#[test]
+fn a_failed_re_advertise_is_reported_again_and_retried() {
+    let bonjour = FakeBonjour::default();
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut directory = Directory::new(Box::new(FlakyBonjour { inner: bonjour.clone(), fail: fail.clone() }));
+    directory.advertise("Desk", HIGH, 4000, false).unwrap();
+    assert_eq!(advertised(&bonjour, "Desk"), Some(false));
+
+    // The pairing flag changes, the re-registration fails, and the old ad is gone.
+    fail.store(true, Ordering::SeqCst);
+    assert!(directory.advertise("Desk", HIGH, 4000, true).is_err());
+    assert_eq!(advertised(&bonjour, "Desk"), None);
+    // The flag returns to the old value: still not advertised, so still an error.
+    assert!(directory.advertise("Desk", HIGH, 4000, false).is_err(), "must not report Ok while nothing is advertised");
+
+    fail.store(false, Ordering::SeqCst);
+    directory.advertise("Desk", HIGH, 4000, false).unwrap();
+    assert_eq!(advertised(&bonjour, "Desk"), Some(false));
+}

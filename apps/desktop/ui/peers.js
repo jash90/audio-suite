@@ -1,5 +1,5 @@
 // The "Devices" tab: handing Bluetooth devices over between the user's
-// Macs. Renders PeersView from the Rust side (suite_desktop_core::peers)
+// Macs. Renders PeersView from the Rust side (suite_desktop_core::handoff)
 // and calls the peer_* commands. Kept apart from app.js (own scope).
 "use strict";
 
