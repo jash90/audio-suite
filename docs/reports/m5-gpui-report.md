@@ -175,7 +175,8 @@ The default look is the "P3 · Command centre" design.
     - Mute ⌘M (only while sending);
     - the media-control switch;
     - link stats: phones, link, packets, data;
-    - the designed but not built row: talk through the iPhone.
+    - "Talk through iPhone" (#29): the phone mic's status line, with a
+      glyph for its state. The level meter is left for a later PR.
 - **Inspector** (344 px, ⌘I): the selected line's detail and actions, or a
   summary (open counts, live stats, now) when nothing is selected.
 - **Status bar** (30 px): Send, Listen, Path, Network (Tailscale) and
@@ -272,7 +273,7 @@ never take keys away from a text field.
   is a complete working UI on its own.
 
 ## Tests
-72 tests in the crate:
+73 tests in the crate:
 - **Core (pure):**
   - the command registry: every command is reachable in every look, the
     palette alone runs everything a look could show, the
@@ -326,7 +327,8 @@ never take keys away from a text field.
   - launch at login, which needs a `LoginItem` (SMAppService or a
     LaunchAgent) because the GPUI binary has no Tauri autostart plugin;
   - latency defaults.
-- [ ] **Coming-soon row** in the Stream inspector: talk through the iPhone.
+- [ ] **Talk through iPhone**: the mic level meter (`AppCore::mic_level`,
+  polled several times a second while the mic is live).
 - [ ] **Packaging**: an `.app` bundle with `LSUIElement`, signing, and the
   release script (`scripts/release-macos-tray.sh` builds the Tauri app
   today). After that, retire the Tauri shell.

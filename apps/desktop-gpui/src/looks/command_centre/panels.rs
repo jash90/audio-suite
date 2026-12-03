@@ -16,9 +16,6 @@ use crate::core::status::Status;
 use crate::ui::theme::{hsla, Tokens};
 use crate::ui::widgets::{banner, fallback_row, kbd, run_command, status_glyph};
 
-/// Send features that are designed but not built yet.
-pub const SEND_LATER: [&str; 1] = ["Talk through the iPhone"];
-
 fn heading(text: impl Into<SharedString>, t: &Tokens) -> AnyElement {
     let text: SharedString = text.into();
     div()
@@ -457,10 +454,21 @@ impl CommandCentre {
             .child(heading("Link", t))
             .children(send.stats.iter().map(|s| div().flex().py(px(2.)).child(div().w(px(90.)).child(muted(s.label, t))).child(s.value.clone())))
             .when(send.stats.is_empty(), |d| d.child(muted("Shows while sending.", t)))
-            .child(heading("Coming later", t))
-            .children(SEND_LATER.iter().map(|text| {
-                div().flex().items_center().gap(px(8.)).py(px(3.)).child(status_glyph(Status::Off, t, 11.)).child(muted(*text, t))
-            }))
+            .child(heading("Talk through iPhone", t))
+            .child(match &send.mic {
+                Some((status, text)) => div()
+                    .id("mic")
+                    .role(Role::Status)
+                    .aria_label(SharedString::from(text.clone()))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(status_glyph(*status, t, 11.))
+                    .child(text.clone())
+                    .into_any_element(),
+                None => muted("Shows while sending: the phone's mic reaches calls on this Mac as \"iPhone Mic\".", t),
+            })
             .into_any_element()
     }
 

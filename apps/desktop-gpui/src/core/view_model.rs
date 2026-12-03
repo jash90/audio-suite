@@ -31,6 +31,7 @@ impl Snapshot {
                 qualities: quality_choices(),
                 latencies: latency_choices(),
                 save_error: None,
+                mic: Default::default(),
             },
             driver: DriverView {
                 state: DriverState::Unsupported,
@@ -147,6 +148,10 @@ pub struct SendVm {
     pub can_mute: bool,
     pub media_control: bool,
     pub media_note: Option<String>,
+    /// "Talk through iPhone": the phone mic's status line ("Mic: off",
+    /// "Mic: <phone> sending", ...) and its tone; `None` without a mic
+    /// system (no sender, or not macOS).
+    pub mic: Option<(Status, String)>,
     pub stats: Vec<StatLine>,
     /// Shown when the settings file could not be written.
     pub save_error: Option<String>,
@@ -304,6 +309,16 @@ pub fn send_vm(snapshot: &Snapshot) -> SendVm {
         can_mute: sender.running,
         media_control: ui.media.enabled,
         media_note: ui.media.note.clone(),
+        mic: ui.mic.available.then(|| {
+            let status = match ui.mic.tone.as_str() {
+                "live" => Status::Ok,
+                "waiting" => Status::Progress,
+                "muted" => Status::Attention,
+                "error" => Status::Problem,
+                _ => Status::Off,
+            };
+            (status, ui.mic.text.clone())
+        }),
         stats,
         save_error: ui.save_error.clone(),
     }
@@ -504,6 +519,18 @@ pub mod tests {
             problem: None,
         });
         s
+    }
+
+    #[test]
+    fn the_phone_mic_line_follows_its_tone() {
+        let mut s = rich_snapshot();
+        assert_eq!(send_vm(&s).mic, None, "no mic system: no line");
+        s.ui.mic.available = true;
+        s.ui.mic.text = "Mic: Test Phone sending".into();
+        s.ui.mic.tone = "live".into();
+        assert_eq!(send_vm(&s).mic, Some((Status::Ok, "Mic: Test Phone sending".into())));
+        s.ui.mic.tone = "error".into();
+        assert_eq!(send_vm(&s).mic.unwrap().0, Status::Problem);
     }
 
     #[test]
