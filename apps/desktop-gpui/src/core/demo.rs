@@ -8,15 +8,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use bridge_engine::sender_control::LocalCommand;
+use bridge_engine::sender_output::OutputState;
 use bridge_engine::sender_internet::TailscaleState;
 use bridge_engine::sender_service::{SenderSelection, SenderStatus};
 use bridge_proto::selection::LivenessState;
 use suite_desktop_core::driver::{DriverState, DriverView};
-use suite_desktop_core::engine::{Engine, ReceiverRequest, ReceiverSnapshot, SenderRequest, SenderSnapshot};
+use suite_desktop_core::engine::{
+    BridgeOutput, Engine, OutputAction, ReceiverRequest, ReceiverSnapshot, SenderRequest, SenderSnapshot,
+};
 use suite_desktop_core::model::{CaptureDevice, DeviceKind, MacEntry};
 use suite_desktop_core::{LoginItem, Settings, SettingsStore};
 
-use crate::core::backend::DriverControl;
+use crate::core::backend::{CoreBackend, DriverControl};
+use suite_desktop_core::AppCore;
 
 /// Placeholder names only (public repository).
 pub const DEMO_PHONE: &str = "Test Phone";
@@ -29,12 +33,29 @@ struct DemoSender {
     volume: f32,
     quality: bridge_proto::quality::StreamQuality,
     selection: SenderSelection,
+    /// Automatic mode: streams only while the output is the bridge.
+    follow: bool,
+    output_is_ours: bool,
+    released: bool,
+    /// When the stream (re)started: the phone answers after a moment.
+    streaming_since: Instant,
 }
+
+impl DemoSender {
+    fn streaming(&self) -> bool {
+        !self.follow || (self.output_is_ours && !self.released)
+    }
+}
+
+/// The installed driver version, shared by the demo engine (the bridge
+/// output exists) and the demo driver (install and remove).
+pub type DriverFlag = Arc<Mutex<Option<&'static str>>>;
 
 /// The fake engine. `phone_answers: false` makes a started sender lose its
 /// phone (the "no answer" problem) for screenshots and tests.
 pub struct DemoEngine {
     sender: Option<DemoSender>,
+    driver: DriverFlag,
     receiver: Option<ReceiverSnapshot>,
     pub phone_answers: bool,
     /// Seconds after start before the phone connects.
@@ -43,7 +64,13 @@ pub struct DemoEngine {
 
 impl Default for DemoEngine {
     fn default() -> Self {
-        Self { sender: None, receiver: None, phone_answers: true, connect_after: 1.5 }
+        Self::with_driver(Arc::new(Mutex::new(Some(DEMO_DRIVER_VERSION))))
+    }
+}
+
+impl DemoEngine {
+    pub fn with_driver(driver: DriverFlag) -> Self {
+        Self { sender: None, driver, receiver: None, phone_answers: true, connect_after: 1.5 }
     }
 }
 
@@ -62,6 +89,7 @@ impl Engine for DemoEngine {
 
     fn start_sender(&mut self, request: SenderRequest) -> Result<(), String> {
         let selection = SenderSelection { receiver: request.receiver.clone(), ..Default::default() };
+        let follow = request.follow_output;
         self.sender = Some(DemoSender {
             volume: request.volume,
             quality: request.quality,
@@ -69,6 +97,10 @@ impl Engine for DemoEngine {
             started: Instant::now(),
             muted: false,
             selection,
+            follow,
+            output_is_ours: false,
+            released: false,
+            streaming_since: Instant::now(),
         });
         Ok(())
     }
@@ -95,7 +127,7 @@ impl Engine for DemoEngine {
     fn sender_snapshot(&mut self) -> Option<SenderSnapshot> {
         let sender = self.sender.as_ref()?;
         let elapsed = sender.started.elapsed().as_secs_f64();
-        let connected = elapsed >= self.connect_after;
+        let connected = sender.streaming() && sender.streaming_since.elapsed().as_secs_f64() >= self.connect_after;
         let answering = connected && self.phone_answers;
         let datagrams = if answering { ((elapsed - self.connect_after) * 50.0) as u64 } else { 0 };
         let bytes = datagrams * 520;
@@ -113,6 +145,14 @@ impl Engine for DemoEngine {
             megabytes_per_hour: if answering { 86.4 } else { 0.0 },
             tailscale: TailscaleState::Running,
             path: connected.then_some(bridge_proto::quality::StreamPath::Local),
+            released: sender.released,
+            output: sender.follow.then(|| OutputState {
+                follow_default: true,
+                driver_installed: true,
+                output_is_ours: sender.output_is_ours,
+                default_output_name: Some(if sender.output_is_ours { DEMO_BRIDGE.into() } else { "Built-in Speakers".into() }),
+                ..Default::default()
+            }),
             ..Default::default()
         };
         Some(SenderSnapshot {
@@ -159,12 +199,42 @@ impl Engine for DemoEngine {
     fn media_note(&self) -> Option<String> {
         None
     }
+
+    fn bridge_output(&mut self) -> BridgeOutput {
+        match *self.driver.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(_) => BridgeOutput::Present,
+            None => BridgeOutput::Missing,
+        }
+    }
+
+    fn sender_output_action(&mut self, action: OutputAction) {
+        let Some(sender) = &mut self.sender else { return };
+        match action {
+            OutputAction::UseBridge => {
+                sender.output_is_ours = true;
+                sender.released = false;
+            }
+            OutputAction::SwitchBack => sender.output_is_ours = false,
+            OutputAction::Resume => sender.released = false,
+        }
+        sender.streaming_since = Instant::now();
+    }
+
+    fn sender_streaming(&mut self) -> bool {
+        self.sender.as_ref().is_some_and(DemoSender::streaming)
+    }
 }
 
 /// Settings kept in memory.
 #[derive(Clone, Default)]
 pub struct MemoryStore {
     saved: Arc<Mutex<Option<Settings>>>,
+}
+
+impl MemoryStore {
+    pub fn with(settings: Settings) -> Self {
+        Self { saved: Arc::new(Mutex::new(Some(settings))) }
+    }
 }
 
 impl SettingsStore for MemoryStore {
@@ -189,14 +259,31 @@ impl LoginItem for NoLoginItem {
 
 /// A driver that installs instantly and never asks for a password.
 pub struct DemoDriver {
-    installed: Mutex<Option<&'static str>>,
+    installed: DriverFlag,
 }
 
 impl DemoDriver {
     /// `installed`: the version present at start (`None`: missing).
     pub fn new(installed: Option<&'static str>) -> Self {
-        Self { installed: Mutex::new(installed) }
+        Self { installed: Arc::new(Mutex::new(installed)) }
     }
+
+    pub fn flag(&self) -> DriverFlag {
+        self.installed.clone()
+    }
+}
+
+pub type DemoBackend = CoreBackend<DemoEngine, MemoryStore, NoLoginItem>;
+
+/// A demo backend: `installed` driver version (`None`: missing), and
+/// automatic mode on or off (the real default is on).
+pub fn backend(installed: Option<&'static str>, automatic: bool) -> DemoBackend {
+    let driver = DemoDriver::new(installed);
+    let engine = DemoEngine::with_driver(driver.flag());
+    let settings = Settings { follow_output: automatic, ..Settings::default() };
+    let mut core = AppCore::new(engine, MemoryStore::with(settings), NoLoginItem);
+    core.launch();
+    CoreBackend::new(core, Box::new(driver))
 }
 
 const DEMO_DRIVER_VERSION: &str = "1.1";

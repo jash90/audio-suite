@@ -67,6 +67,18 @@ pub struct OptionVm {
     pub command: Command,
 }
 
+/// Automatic mode: the sender follows the Mac's default output.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutomaticVm {
+    /// "Output: iPhone (Mac Audio Bridge)".
+    pub output_line: String,
+    pub output_is_ours: bool,
+    /// Another Mac took the phone, or an output switch failed.
+    pub note: Option<String>,
+    /// "Resume streaming to iPhone" applies.
+    pub can_resume: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct StatLine {
     pub label: &'static str,
@@ -80,8 +92,23 @@ pub struct SendVm {
     pub status: Status,
     pub headline: String,
     pub detail: String,
-    /// "Start sending" / "Stop sending".
-    pub toggle_label: &'static str,
+    /// The primary button: "Start sending" / "Stop sending", or in
+    /// automatic mode "Use iPhone as output" / "Switch back to …".
+    pub toggle_label: String,
+    /// What the primary button runs (⌘↩ runs `ToggleSending`, which the
+    /// backend maps to the same action).
+    pub toggle_command: Command,
+    /// `false` when the primary action cannot run (automatic mode without
+    /// the driver).
+    pub toggle_enabled: bool,
+    /// Automatic mode runs (`None`: manual mode).
+    pub automatic: Option<AutomaticVm>,
+    /// The automatic-mode switch applies on this Mac.
+    pub follow_supported: bool,
+    /// The automatic-mode setting.
+    pub follow_on: bool,
+    /// Automatic mode is on but cannot run: why.
+    pub follow_note: Option<String>,
     pub problem: Option<String>,
     pub devices: Vec<OptionVm>,
     pub device_note: &'static str,
@@ -103,7 +130,32 @@ pub fn send_vm(snapshot: &Snapshot) -> SendVm {
     let ui = &snapshot.ui;
     let sender = &ui.sender;
     let problem = snapshot.send_problem();
-    let (status, headline, detail) = if !sender.running {
+    let follow = sender.follow.as_ref().filter(|_| sender.streaming_to.is_none());
+    let (status, headline, detail) = if let Some(f) = follow {
+        // Automatic mode, not streaming: why.
+        if !f.driver_installed {
+            (Status::Problem, "Audio driver missing".to_owned(), "Install it; streaming starts once iPhone (Mac Audio Bridge) is the output.".to_owned())
+        } else if f.released {
+            let headline = match &f.used_by {
+                Some(mac) => format!("Paused: iPhone used by {mac}"),
+                None => "Paused by the phone".to_owned(),
+            };
+            (Status::Attention, headline, "Resume streaming to iPhone to play there again.".to_owned())
+        } else if !f.output_is_ours {
+            (
+                Status::Off,
+                "Waiting: select iPhone (Mac Audio Bridge) as output".to_owned(),
+                "Use iPhone as output, or pick it in the Sound menu. A phone's Connect switches it too.".to_owned(),
+            )
+        } else {
+            let detail = if sender.receivers.is_empty() {
+                "Looking for phones: open Audio Suite on the phone (same Wi-Fi)."
+            } else {
+                "Waiting: pick a receiver or press Connect on the phone."
+            };
+            (Status::Progress, format!("Sending as {}", sender.name), detail.to_owned())
+        }
+    } else if !sender.running {
         let detail = if snapshot.driver.state == DriverState::Missing {
             "Install the audio driver to send what plays on this Mac.".to_owned()
         } else {
@@ -189,12 +241,33 @@ pub fn send_vm(snapshot: &Snapshot) -> SendVm {
         Vec::new()
     };
 
+    let (toggle_label, toggle_command, toggle_enabled) = match &sender.follow {
+        Some(f) if f.output_is_ours => {
+            let back = f.previous_output.clone().unwrap_or_else(|| "built-in output".into());
+            (format!("Switch back to {back}"), Command::SwitchBackOutput, true)
+        }
+        Some(f) => ("Use iPhone as output".to_owned(), Command::UseIphoneOutput, f.driver_installed),
+        None if sender.running => ("Stop sending".to_owned(), Command::StopSending, true),
+        None => ("Start sending".to_owned(), Command::StartSending, true),
+    };
+    let automatic = sender.follow.as_ref().map(|f| AutomaticVm {
+        output_line: format!("Output: {}", f.output_name.clone().unwrap_or_else(|| "none".into())),
+        output_is_ours: f.output_is_ours,
+        note: f.used_by.as_ref().map(|mac| format!("iPhone used by {mac}")).or_else(|| f.problem.clone()),
+        can_resume: f.output_is_ours && f.released,
+    });
     SendVm {
         running: sender.running,
         status,
         headline,
         detail,
-        toggle_label: if sender.running { "Stop sending" } else { "Start sending" },
+        toggle_label,
+        toggle_command,
+        toggle_enabled,
+        automatic,
+        follow_supported: sender.follow_supported,
+        follow_on: ui.settings.follow_output,
+        follow_note: sender.follow_note.clone(),
         problem,
         devices,
         device_note: "An output is captured as it plays (macOS asks for the System Audio Recording permission once).",
@@ -382,12 +455,55 @@ pub mod tests {
         s
     }
 
+    /// Automatic mode running: the output is the bridge (`ours`) or not,
+    /// a phone released this Mac (`released`).
+    pub fn automatic_snapshot(ours: bool, released: bool) -> Snapshot {
+        let mut s = rich_snapshot();
+        s.ui.sender.streaming_to = None;
+        s.ui.sender.name = "Test Mac (1)".into();
+        s.ui.sender.follow_supported = true;
+        s.ui.settings.follow_output = true;
+        s.ui.sender.follow = Some(suite_desktop_core::model::FollowView {
+            driver_installed: true,
+            output_is_ours: ours,
+            output_name: Some(if ours { "iPhone (Mac Audio Bridge)".into() } else { "Built-in Speakers".into() }),
+            previous_output: Some("Built-in Speakers".into()),
+            released,
+            used_by: released.then(|| "Test Mac (2)".into()),
+            problem: None,
+        });
+        s
+    }
+
+    #[test]
+    fn automatic_mode_offers_the_output_buttons() {
+        let vm = send_vm(&automatic_snapshot(false, false));
+        assert_eq!(vm.headline, "Waiting: select iPhone (Mac Audio Bridge) as output");
+        assert_eq!((vm.toggle_label.as_str(), &vm.toggle_command), ("Use iPhone as output", &Command::UseIphoneOutput));
+        assert_eq!(vm.automatic.as_ref().unwrap().output_line, "Output: Built-in Speakers");
+        let vm = send_vm(&automatic_snapshot(true, false));
+        assert_eq!(vm.headline, "Sending as Test Mac (1)");
+        assert_eq!(vm.toggle_label, "Switch back to Built-in Speakers");
+        assert_eq!(vm.toggle_command, Command::SwitchBackOutput);
+        let vm = send_vm(&automatic_snapshot(true, true));
+        assert_eq!(vm.status, Status::Attention);
+        assert_eq!(vm.headline, "Paused: iPhone used by Test Mac (2)");
+        assert!(vm.automatic.as_ref().unwrap().can_resume);
+        let mut s = automatic_snapshot(false, false);
+        s.ui.sender.follow.as_mut().unwrap().driver_installed = false;
+        let vm = send_vm(&s);
+        assert_eq!(vm.status, Status::Problem);
+        assert!(!vm.toggle_enabled);
+    }
+
     #[test]
     fn a_streaming_sender_is_ok_with_stats() {
         let vm = send_vm(&rich_snapshot());
         assert_eq!(vm.status, Status::Ok);
         assert_eq!(vm.headline, "Streaming to Test Phone");
         assert_eq!(vm.toggle_label, "Stop sending");
+        assert_eq!(vm.toggle_command, Command::StopSending);
+        assert!(vm.automatic.is_none());
         assert_eq!(vm.volume_percent, 80);
         assert!(vm.can_mute);
         assert_eq!(vm.stats.len(), 4);

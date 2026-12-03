@@ -186,7 +186,18 @@ impl ActivityFeed {
         if next.ui.save_error.is_none() {
             self.clear("save-error");
         }
+        if next.ui.sender.follow_note.is_none() {
+            self.clear("follow-note");
+        }
+        if !released(next) {
+            self.clear("follow-released");
+        }
     }
+}
+
+/// Automatic mode is paused by a phone.
+fn released(snapshot: &Snapshot) -> bool {
+    snapshot.ui.sender.follow.as_ref().is_some_and(|f| f.released)
 }
 
 fn diff(previous: Option<&Snapshot>, next: &Snapshot) -> Vec<Draft> {
@@ -217,6 +228,28 @@ fn diff(previous: Option<&Snapshot>, next: &Snapshot) -> Vec<Draft> {
                     .primary("Show settings", Command::Navigate(Area::Settings)),
             );
         }
+    }
+
+    let note_before = previous.and_then(|p| p.ui.sender.follow_note.clone());
+    if let Some(note) = &next.ui.sender.follow_note {
+        if note_before.as_ref() != Some(note) {
+            out.push(
+                draft(Status::Attention, Area::Send, "Automatic streaming is not running", note.clone())
+                    .key("follow-note")
+                    .primary("Show stream", Command::Navigate(Area::Send)),
+            );
+        }
+    }
+    if released(next) && !previous.is_some_and(released) {
+        let title = match next.ui.sender.follow.as_ref().and_then(|f| f.used_by.clone()) {
+            Some(mac) => format!("Paused: iPhone used by {mac}"),
+            None => "Paused by the phone".to_owned(),
+        };
+        out.push(
+            draft(Status::Attention, Area::Send, title, "Resume streaming to iPhone to play there again.")
+                .key("follow-released")
+                .primary("Resume", Command::ResumeStreaming),
+        );
     }
 
     let driver_changed = previous.is_none_or(|p| p.driver.state != next.driver.state);
@@ -392,6 +425,21 @@ mod tests {
         let order = feed.order();
         assert_eq!(order.len(), 3);
         assert_eq!(feed.get(order[0]).unwrap().status, Status::Problem);
+    }
+
+    #[test]
+    fn a_phone_that_takes_over_pauses_automatic_mode() {
+        use crate::core::view_model::tests::automatic_snapshot;
+        let mut feed = ActivityFeed::new();
+        let streaming = automatic_snapshot(true, false);
+        let paused = automatic_snapshot(true, true);
+        feed.observe(Some(&streaming), &paused, 1.0);
+        assert_eq!(feed.events()[0].title, "Paused: iPhone used by Test Mac (2)");
+        assert_eq!(feed.events()[0].primary, Some(("Resume".into(), Command::ResumeStreaming)));
+        feed.observe(Some(&paused), &paused, 2.0);
+        assert_eq!(feed.needs_look(), 1, "no duplicate while it lasts");
+        feed.observe(Some(&paused), &streaming, 3.0);
+        assert_eq!(feed.needs_look(), 0, "cleared when streaming resumes");
     }
 
     #[test]

@@ -129,8 +129,15 @@ The default look is the "P3 · Command centre" design.
   - Lasting conditions (driver missing, phone not answering, settings not
     saved, Tailscale off) replace their earlier line instead of piling up,
     and they go away when the condition ends.
-- **Stream (Send area, fully working)**:
-  - a status card with Start/Stop;
+- **Stream (Send area, fully working)**, in both of the core's modes:
+  - **automatic mode** (the default since #28): the sender follows the
+    Mac's output. The primary button and ⌘↩ become "Use iPhone as output"
+    or "Switch back to …"; an output card shows the current output, which
+    Mac took the phone over, and "Resume streaming to iPhone". The
+    inspector has the "Stream when the output is iPhone" switch. When
+    automatic mode cannot run (no driver, failed start), a banner says why
+    and manual mode applies;
+  - **manual mode**: a status card with Start/Stop;
   - a problem banner with recovery copy;
   - the driver card (install, update or remove, with a confirmation sheet
     before the administrator prompt);
@@ -145,8 +152,7 @@ The default look is the "P3 · Command centre" design.
     - Mute ⌘M (only while sending);
     - the media-control switch;
     - link stats: phones, link, packets, data;
-    - the designed but not built rows: auto-stream, volume keys, use the
-      iPhone as output, talk through the iPhone.
+    - the designed but not built row: talk through the iPhone.
 - **Inspector** (344 px, ⌘I): the selected line's detail and actions, or a
   summary (open counts, live stats, now) when nothing is selected.
 - **Status bar** (30 px): Send, Listen, Path, Network (Tailscale) and
@@ -243,7 +249,7 @@ never take keys away from a text field.
   is a complete working UI on its own.
 
 ## Tests
-64 tests in the crate:
+69 tests in the crate:
 - **Core (pure):**
   - the command registry: every command is reachable in every look, the
     palette alone runs everything a look could show, the
@@ -253,9 +259,11 @@ never take keys away from a text field.
   - the view models: Send states, the bridge default, a receiver that is
     away, the driver states, the status bar;
   - the activity feed: first poll, transitions, keyed replacement, problem
-    clear, grouping and order, done marks, the cap;
+    clear, automatic mode paused by another Mac, grouping and order, done
+    marks, the cap;
   - the list fallback, the tray model, the look settings file, and the
-    backend over the demo engine.
+    backend over the demo engine (manual and automatic mode, the tray's
+    Stop switching the output back).
 - **Theme:**
   - WCAG contrast of text, muted text, button labels, status glyphs (3:1
     on window and sidebar), focus ring and check-mark ink, in light and
@@ -270,6 +278,8 @@ never take keys away from a text field.
   - every palette command runs in each look, with the sender stopped and
     running, and the window survives;
   - the feed rows and the J, E, Space, Esc, ⌘1 and ⌘2 keys;
+  - automatic mode: the waiting headline, the output card and switch, and
+    ⌘↩ switching the output to the iPhone;
   - the driver sheet;
   - the accessible names of the tabs, the volume slider and the switch.
 - **Tray:** the bundled icons decode, and the problem badge changes only
@@ -293,8 +303,7 @@ never take keys away from a text field.
   - launch at login, which needs a `LoginItem` (SMAppService or a
     LaunchAgent) because the GPUI binary has no Tauri autostart plugin;
   - latency defaults.
-- [ ] **Coming-soon rows** in the Stream inspector: auto-stream, volume
-  keys, use the iPhone as the Mac's output, talk through the iPhone.
+- [ ] **Coming-soon row** in the Stream inspector: talk through the iPhone.
 - [ ] **Packaging**: an `.app` bundle with `LSUIElement`, signing, and the
   release script (`scripts/release-macos-tray.sh` builds the Tauri app
   today). After that, retire the Tauri shell.

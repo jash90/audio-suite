@@ -254,14 +254,10 @@ impl gpui::Global for GlobalModel {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::backend::CoreBackend;
-    use crate::core::demo::{DemoDriver, DemoEngine, MemoryStore, NoLoginItem};
     use gpui::{AppContext as _, Entity, TestAppContext};
-    use suite_desktop_core::AppCore;
 
     fn demo_model_with(cx: &mut TestAppContext, store: WindowSettingsStore) -> Entity<AppModel> {
-        let core = AppCore::new(DemoEngine::default(), MemoryStore::default(), NoLoginItem);
-        let backend = Arc::new(CoreBackend::new(core, Box::new(DemoDriver::new(Some("1.0")))));
+        let backend = Arc::new(crate::core::demo::backend(Some("1.0"), false));
         cx.new(|_| AppModel::new(backend, store))
     }
 

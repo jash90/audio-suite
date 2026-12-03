@@ -69,8 +69,28 @@ pub fn fallback_sections(snapshot: &Snapshot, feed: &ActivityFeed) -> Vec<Fallba
     let send = send_vm(snapshot);
     let mut rows = vec![{
         let detail = send.problem.clone().unwrap_or_else(|| send.detail.clone());
-        row("send", Area::Send, send.status, send.headline.clone(), detail).action(send.toggle_label, Command::ToggleSending)
+        let r = row("send", Area::Send, send.status, send.headline.clone(), detail);
+        if send.toggle_enabled { r.action(send.toggle_label.clone(), send.toggle_command.clone()) } else { r }
     }];
+    if let Some(auto) = &send.automatic {
+        let mut r = row("automatic", Area::Send, Status::Info, auto.output_line.clone(), auto.note.clone().unwrap_or_default());
+        if auto.can_resume {
+            r = r.action("Resume streaming to iPhone", Command::ResumeStreaming);
+        }
+        rows.push(r);
+    }
+    if send.follow_supported {
+        rows.push(
+            row(
+                "follow",
+                Area::Send,
+                if send.follow_note.is_some() { Status::Attention } else { Status::Info },
+                format!("Stream automatically when the output is iPhone: {}", if send.follow_on { "on" } else { "off" }),
+                send.follow_note.clone().unwrap_or_default(),
+            )
+            .action(if send.follow_on { "Turn off" } else { "Turn on" }, Command::SetFollowOutput(!send.follow_on)),
+        );
+    }
     let device = send.devices.iter().find(|d| d.selected).map(|d| d.label.clone()).unwrap_or_default();
     let (label, command) = change_in_palette();
     rows.push(row("send-from", Area::Send, Status::Info, format!("Send from: {device}"), send.device_note).action(label.clone(), command.clone()));
@@ -164,7 +184,7 @@ mod tests {
         assert_eq!(sections[0].id, "needs");
         let send = sections.iter().find(|s| s.id == "send").unwrap();
         assert_eq!(send.rows[0].title, "Streaming to Test Phone");
-        assert_eq!(send.rows[0].actions[0], ("Stop sending".to_owned(), Command::ToggleSending));
+        assert_eq!(send.rows[0].actions[0], ("Stop sending".to_owned(), Command::StopSending));
         assert_eq!(send.rows[1].title, "Send from: iPhone (Mac Audio Bridge)");
         assert_eq!(send.rows[1].actions[0].1, Command::OpenPalette);
         assert!(send.rows[1].actions[0].0.ends_with("⌘K"));

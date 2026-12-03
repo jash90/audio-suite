@@ -77,6 +77,11 @@ pub enum Command {
     ToggleMute,
     SetMediaControl(bool),
     RefreshDevices,
+    // Automatic mode: streams while the Mac's output is the bridge
+    SetFollowOutput(bool),
+    UseIphoneOutput,
+    SwitchBackOutput,
+    ResumeStreaming,
     // Driver
     InstallDriver,
     RemoveDriver,
@@ -126,6 +131,10 @@ pub enum CommandKind {
     ToggleMute,
     SetMediaControl,
     RefreshDevices,
+    SetFollowOutput,
+    UseIphoneOutput,
+    SwitchBackOutput,
+    ResumeStreaming,
     InstallDriver,
     RemoveDriver,
     StopAll,
@@ -148,7 +157,7 @@ pub enum CommandKind {
 }
 
 impl CommandKind {
-    pub const ALL: [CommandKind; 29] = [
+    pub const ALL: [CommandKind; 33] = [
         CommandKind::ToggleSending,
         CommandKind::StartSending,
         CommandKind::StopSending,
@@ -159,6 +168,10 @@ impl CommandKind {
         CommandKind::ToggleMute,
         CommandKind::SetMediaControl,
         CommandKind::RefreshDevices,
+        CommandKind::SetFollowOutput,
+        CommandKind::UseIphoneOutput,
+        CommandKind::SwitchBackOutput,
+        CommandKind::ResumeStreaming,
         CommandKind::InstallDriver,
         CommandKind::RemoveDriver,
         CommandKind::StopAll,
@@ -211,6 +224,10 @@ impl Command {
             Command::ToggleMute => CommandKind::ToggleMute,
             Command::SetMediaControl(_) => CommandKind::SetMediaControl,
             Command::RefreshDevices => CommandKind::RefreshDevices,
+            Command::SetFollowOutput(_) => CommandKind::SetFollowOutput,
+            Command::UseIphoneOutput => CommandKind::UseIphoneOutput,
+            Command::SwitchBackOutput => CommandKind::SwitchBackOutput,
+            Command::ResumeStreaming => CommandKind::ResumeStreaming,
             Command::InstallDriver => CommandKind::InstallDriver,
             Command::RemoveDriver => CommandKind::RemoveDriver,
             Command::StopAll => CommandKind::StopAll,
@@ -245,6 +262,10 @@ impl Command {
             | CommandKind::ToggleMute
             | CommandKind::SetMediaControl
             | CommandKind::RefreshDevices
+            | CommandKind::SetFollowOutput
+            | CommandKind::UseIphoneOutput
+            | CommandKind::SwitchBackOutput
+            | CommandKind::ResumeStreaming
             | CommandKind::InstallDriver
             | CommandKind::RemoveDriver
             | CommandKind::StopAll => Target::Backend,
@@ -289,6 +310,11 @@ impl Command {
             Command::SetMediaControl(true) => "Let the phone control this Mac's player".into(),
             Command::SetMediaControl(false) => "Stop the phone controlling this Mac's player".into(),
             Command::RefreshDevices => "Look for devices again".into(),
+            Command::SetFollowOutput(true) => "Stream automatically when the output is iPhone (Mac Audio Bridge)".into(),
+            Command::SetFollowOutput(false) => "Stop streaming automatically".into(),
+            Command::UseIphoneOutput => "Use iPhone as output".into(),
+            Command::SwitchBackOutput => "Switch the output back".into(),
+            Command::ResumeStreaming => "Resume streaming to iPhone".into(),
             Command::InstallDriver => "Install the audio driver".into(),
             Command::RemoveDriver => "Remove the audio driver".into(),
             Command::StopAll => "Stop sending and receiving".into(),
@@ -358,12 +384,35 @@ pub fn palette_entries(snapshot: &Snapshot, current_look: LookId) -> Vec<Palette
     let sender = &ui.sender;
     let mut out = Vec::new();
 
-    // Stream
-    out.push(if sender.running {
-        entry(Command::StopSending, "Stream", "Stop sending").keywords(&["send", "stream", "off"])
+    // Stream. Automatic mode replaces Start / Stop and the device pick
+    // with the output buttons.
+    if let Some(follow) = &sender.follow {
+        if follow.driver_installed {
+            out.push(if follow.output_is_ours {
+                let back = follow.previous_output.clone().unwrap_or_else(|| "built-in output".into());
+                entry(Command::SwitchBackOutput, "Stream", format!("Switch back to {back}")).keywords(&["stop", "output", "speakers"])
+            } else {
+                entry(Command::UseIphoneOutput, "Stream", "Use iPhone as output").keywords(&["start", "send", "stream", "output"])
+            });
+        }
+        if follow.output_is_ours && follow.released {
+            out.push(entry(Command::ResumeStreaming, "Stream", "Resume streaming to iPhone").keywords(&["play", "continue"]));
+        }
     } else {
-        entry(Command::StartSending, "Stream", "Start sending").keywords(&["send", "stream", "on", "play"])
-    });
+        out.push(if sender.running {
+            entry(Command::StopSending, "Stream", "Stop sending").keywords(&["send", "stream", "off"])
+        } else {
+            entry(Command::StartSending, "Stream", "Start sending").keywords(&["send", "stream", "on", "play"])
+        });
+    }
+    if sender.follow_supported {
+        let on = ui.settings.follow_output;
+        out.push(
+            entry(Command::SetFollowOutput(!on), "Stream", "Stream automatically when the output is iPhone")
+                .keywords(&["automatic", "follow", "output", "bridge"])
+                .checked(on),
+        );
+    }
     if sender.running {
         let label = if sender.muted { "Unmute the stream" } else { "Mute the stream" };
         out.push(entry(Command::ToggleMute, "Stream", label).keywords(&["silence", "sound"]));
@@ -507,13 +556,18 @@ mod tests {
 
     #[test]
     fn every_command_kind_is_reachable_in_every_look() {
-        // State-dependent entries: look at a running and a stopped sender.
+        // State-dependent entries: a running and a stopped sender, and
+        // automatic mode waiting for the output and paused by a phone.
         let running = rich_snapshot();
         let mut stopped = running.clone();
         stopped.ui.sender.running = false;
+        let waiting = crate::core::view_model::tests::automatic_snapshot(false, false);
+        let released = crate::core::view_model::tests::automatic_snapshot(true, true);
         for look in LookId::ALL {
             let mut entries = palette_entries(&running, look);
-            entries.extend(palette_entries(&stopped, look));
+            for state in [&stopped, &waiting, &released] {
+                entries.extend(palette_entries(state, look));
+            }
             for kind in CommandKind::ALL {
                 let in_palette = entries.iter().any(|e| e.command.kind() == kind);
                 let on_key = KEYMAP.iter().any(|binding| binding.command.kind() == kind);

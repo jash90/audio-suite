@@ -113,14 +113,16 @@ where
         let ui = {
             let mut core = lock(&self.core);
             match command {
-                Command::ToggleSending => {
-                    if core.activity().0 {
-                        core.stop_sending()
-                    } else {
+                // ⌘↩: Start / Stop, or in automatic mode the output button.
+                Command::ToggleSending => match core.state().sender.follow {
+                    Some(follow) if follow.output_is_ours => core.switch_back_output(),
+                    Some(_) => core.use_iphone_output(),
+                    None if core.activity().0 => core.stop_sending(),
+                    None => {
                         let device = core.settings().sender_device.clone();
                         core.start_sending(device)
                     }
-                }
+                },
                 Command::StartSending => {
                     let device = core.settings().sender_device.clone();
                     core.start_sending(device)
@@ -136,8 +138,12 @@ where
                 }
                 Command::SetMediaControl(enabled) => core.set_media_control(*enabled),
                 Command::RefreshDevices => core.refresh_devices(),
+                Command::SetFollowOutput(enabled) => core.set_follow_output(*enabled),
+                Command::UseIphoneOutput => core.use_iphone_output(),
+                Command::SwitchBackOutput => core.switch_back_output(),
+                Command::ResumeStreaming => core.resume_streaming(),
                 Command::StopAll => {
-                    core.shutdown();
+                    core.stop_all();
                     Ok(core.state())
                 }
                 _ => unreachable!("every backend command is handled above"),
@@ -154,12 +160,37 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::demo::{DemoDriver, DemoEngine, MemoryStore, NoLoginItem, DEMO_BRIDGE};
+    use crate::core::demo::{self, DemoBackend, DEMO_BRIDGE};
     use suite_desktop_core::driver::DriverState;
 
-    fn backend() -> CoreBackend<DemoEngine, MemoryStore, NoLoginItem> {
-        let core = AppCore::new(DemoEngine::default(), MemoryStore::default(), NoLoginItem);
-        CoreBackend::new(core, Box::new(DemoDriver::new(Some("1.0"))))
+    fn backend() -> DemoBackend {
+        demo::backend(Some("1.0"), false)
+    }
+
+    #[test]
+    fn automatic_mode_maps_the_toggle_to_the_output_buttons() {
+        let b = demo::backend(Some("1.0"), true);
+        let s = b.snapshot();
+        let follow = s.ui.sender.follow.expect("automatic mode runs at launch");
+        assert!(!follow.output_is_ours);
+        assert!(b.run(&Command::StartSending).is_err(), "manual Start is refused");
+        let s = b.run(&Command::ToggleSending).unwrap();
+        assert!(s.ui.sender.follow.unwrap().output_is_ours, "⌘↩ uses the iPhone as output");
+        assert!(b.activity().0);
+        let s = b.run(&Command::ToggleSending).unwrap();
+        assert!(!s.ui.sender.follow.unwrap().output_is_ours, "⌘↩ again switches back");
+        let s = b.run(&Command::SetFollowOutput(false)).unwrap();
+        assert!(s.ui.sender.follow.is_none());
+        assert!(b.run(&Command::StartSending).unwrap().ui.sender.running);
+    }
+
+    #[test]
+    fn stop_all_in_automatic_mode_switches_the_output_back() {
+        let b = demo::backend(Some("1.0"), true);
+        b.run(&Command::UseIphoneOutput).unwrap();
+        let s = b.run(&Command::StopAll).unwrap();
+        let follow = s.ui.sender.follow.expect("the automatic sender keeps waiting");
+        assert!(!follow.output_is_ours);
     }
 
     #[test]

@@ -17,12 +17,7 @@ use crate::ui::theme::{hsla, Tokens};
 use crate::ui::widgets::{banner, fallback_row, kbd, run_command, status_glyph};
 
 /// Send features that are designed but not built yet.
-pub const SEND_LATER: [&str; 4] = [
-    "Start sending when a phone appears",
-    "Mac volume keys control the phone",
-    "Use the iPhone as this Mac's output",
-    "Talk through the iPhone",
-];
+pub const SEND_LATER: [&str; 1] = ["Talk through the iPhone"];
 
 fn heading(text: impl Into<SharedString>, t: &Tokens) -> AnyElement {
     let text: SharedString = text.into();
@@ -292,8 +287,44 @@ impl CommandCentre {
                         )
                         .child(muted(send.detail.clone(), t)),
                 )
-                .child(self.command_button("send-toggle", send.toggle_label, Command::ToggleSending).primary().loading(f.busy)),
+                .child(
+                    self.command_button("send-toggle", send.toggle_label.clone(), send.toggle_command.clone())
+                        .primary()
+                        .loading(f.busy)
+                        .disabled(!send.toggle_enabled),
+                ),
         );
+        if let Some(auto) = &send.automatic {
+            let mut card = div()
+                .id("automatic")
+                .role(Role::Group)
+                .aria_label(SharedString::from(format!("Automatic streaming. {}", auto.output_line)))
+                .test_support()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .p(px(12.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(hsla(t.line))
+                .child(status_glyph(if auto.output_is_ours { Status::Ok } else { Status::Off }, t, 13.))
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(auto.output_line.clone())
+                        .child(muted(auto.note.clone().unwrap_or_else(|| "Streams while the Mac's output is iPhone (Mac Audio Bridge).".into()), t)),
+                );
+            if auto.can_resume {
+                card = card.child(self.command_button("resume", "Resume streaming to iPhone", Command::ResumeStreaming).primary());
+            }
+            col = col.child(card);
+        }
+        if let Some(note) = &send.follow_note {
+            col = col.child(banner("follow-note", Status::Attention, "Automatic streaming is not running", note.clone(), t));
+        }
         if let Some(problem) = &send.problem {
             col = col.child(banner("send-problem", Status::Problem, problem.clone(), "Audio Suite keeps the stream ready and resumes when the phone answers. Check that the phone is on the same Wi-Fi or on Tailscale.", t));
         }
@@ -304,6 +335,9 @@ impl CommandCentre {
             col = col.child(self.driver_card(f));
         }
         col = col.child(heading("Send from", t));
+        if send.automatic.is_some() {
+            col = col.child(muted("Used when automatic streaming is off; automatic streaming captures iPhone (Mac Audio Bridge).", t));
+        }
         let devices = send.devices.iter().enumerate().map(|(i, option)| {
             let command = option.command.clone();
             let keyboard = self.selected_device == Some(i);
@@ -401,6 +435,16 @@ impl CommandCentre {
                 .child(kbd(mute_keys, t))
                 .when(!send.can_mute, |d| d.child(muted("While sending", t))),
             )
+            .when(send.follow_supported, |d| {
+                let model = self.model.clone();
+                d.child(heading("Automatic streaming", t)).child(
+                    Switch::new("follow-switch")
+                        .checked(send.follow_on)
+                        .label("Stream when the output is iPhone")
+                        .accessibility_label("Stream automatically when the Mac's output is iPhone (Mac Audio Bridge)")
+                        .on_click(move |checked, _, cx| run_command(&model, Command::SetFollowOutput(*checked), cx)),
+                )
+            })
             .child(heading("Media control", t))
             .child(
                 Switch::new("media-switch")

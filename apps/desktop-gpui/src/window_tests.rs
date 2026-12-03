@@ -6,11 +6,8 @@ use std::sync::Arc;
 use gpui::{px, size, AnyWindowHandle, AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use suite_desktop_core::AppCore;
 
-use crate::core::backend::CoreBackend;
 use crate::core::command::{Area, Command, CommandKind};
-use crate::core::demo::{DemoDriver, DemoEngine, MemoryStore, NoLoginItem};
 use crate::core::fallback::fallback_sections;
 use crate::core::look_id::{LookId, WindowSettingsStore};
 use crate::core::status::Status;
@@ -26,9 +23,12 @@ struct Opened {
 }
 
 fn open(cx: &mut TestAppContext, look: LookId) -> Opened {
+    open_with(cx, look, false)
+}
+
+fn open_with(cx: &mut TestAppContext, look: LookId, automatic: bool) -> Opened {
     cx.update(crate::ui::app::init);
-    let core = AppCore::new(DemoEngine::default(), MemoryStore::default(), NoLoginItem);
-    let backend = Arc::new(CoreBackend::new(core, Box::new(DemoDriver::new(Some("1.0")))));
+    let backend = Arc::new(crate::core::demo::backend(Some("1.0"), automatic));
     let model = cx.new(|_| AppModel::new(backend, WindowSettingsStore::memory()));
     model.update(cx, |m, cx| m.run(Command::SwitchLook(look), cx));
     let shell_model = model.clone();
@@ -168,6 +168,22 @@ fn the_feed_lists_events_and_the_keys_work_on_it(cx: &mut TestAppContext) {
     cx.update_window(o.window, |_, window, cx| window.press("escape", cx)).unwrap();
     assert!(!exists(cx, o.window, "inspector-title"), "nothing selected");
     assert!(exists(cx, o.window, "summary"), "the summary shows");
+}
+
+#[gpui::test]
+fn automatic_mode_puts_the_output_buttons_on_the_primary_action(cx: &mut TestAppContext) {
+    let o = open_with(cx, LookId::CommandCentre, true);
+    run(cx, &o.model, Command::Navigate(Area::Send));
+    assert_eq!(label(cx, o.window, "send-headline").as_deref(), Some("Waiting: select iPhone (Mac Audio Bridge) as output"));
+    assert!(exists(cx, o.window, "automatic"));
+    assert!(exists(cx, o.window, "follow-switch"));
+    cx.update_window(o.window, |_, window, cx| window.press("cmd-enter", cx)).unwrap();
+    cx.run_until_parked();
+    let follow = o.model.read_with(cx, |m, _| m.snapshot().ui.sender.follow.clone()).unwrap();
+    assert!(follow.output_is_ours, "⌘↩ uses the iPhone as output");
+    let toggle = o.model.read_with(cx, |m, _| send_vm(m.snapshot()).toggle_label);
+    assert_eq!(toggle, "Switch back to built-in output");
+    assert_eq!(label(cx, o.window, "title-toggle").as_deref(), Some(toggle.as_str()));
 }
 
 #[gpui::test]

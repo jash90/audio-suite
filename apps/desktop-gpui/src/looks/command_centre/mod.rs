@@ -10,7 +10,7 @@ use gpui::{div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, Foc
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
-use gpui_kit::component::Sizable as _;
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::TestSupportExt as _;
 
 use crate::core::activity::ActivityFeed;
@@ -260,10 +260,11 @@ impl CommandCentre {
             .child(div().w(px(200.)).child(Input::new(&self.search).id("search").aria_label("Filter the list").small()))
             .child(self.command_button("title-commands", format!("Commands {palette_keys}"), Command::OpenPalette).ghost())
             .child(
-                self.command_button("title-toggle", format!("{}  {toggle_keys}", f.send.toggle_label), Command::ToggleSending)
+                self.command_button("title-toggle", format!("{}  {toggle_keys}", f.send.toggle_label), f.send.toggle_command.clone())
                     .primary()
                     .loading(f.busy)
-                    .accessibility_label(f.send.toggle_label),
+                    .disabled(!f.send.toggle_enabled)
+                    .accessibility_label(f.send.toggle_label.clone()),
             )
             .into_any_element()
     }

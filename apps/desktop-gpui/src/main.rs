@@ -12,19 +12,22 @@ use suite_desktop_core::driver::DriverManager;
 use suite_desktop_core::live::LiveEngine;
 use suite_desktop_core::{AppCore, FileSettingsStore};
 use suite_desktop_gpui::core::backend::{Backend, CoreBackend};
-use suite_desktop_gpui::core::demo::{DemoDriver, DemoEngine, MemoryStore, NoLoginItem};
+use suite_desktop_gpui::core::demo::{self, NoLoginItem};
 use suite_desktop_gpui::core::look_id::WindowSettingsStore;
 use suite_desktop_gpui::ui::{app, tray};
 
 fn demo_backend() -> Arc<dyn Backend> {
-    let core = AppCore::new(DemoEngine::default(), MemoryStore::default(), NoLoginItem);
-    Arc::new(CoreBackend::new(core, Box::new(DemoDriver::new(None))))
+    // Automatic mode, as the real default, with the driver to install.
+    Arc::new(demo::backend(None, true))
 }
 
 fn live_backend() -> Result<(Arc<dyn Backend>, WindowSettingsStore), String> {
     let settings = FileSettingsStore::default_path().ok_or("no settings directory")?;
     let engine = LiveEngine::start().map_err(|e| format!("could not start the audio engine: {e}"))?;
     let mut core = AppCore::new(engine, FileSettingsStore::new(settings.clone()), NoLoginItem);
+    // As the Tauri shell: automatic mode starts, the Bluetooth idle
+    // listener comes back when it was left on.
+    core.launch();
     core.resume_bt_idle();
     let backend = CoreBackend::new(core, Box::new(DriverManager::system()));
     Ok((Arc::new(backend), WindowSettingsStore::beside(&settings)))
