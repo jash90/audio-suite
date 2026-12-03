@@ -242,6 +242,9 @@ impl CommandCentre {
         });
         div()
             .id("summary")
+            .role(Role::Group)
+            .aria_label("Summary")
+            .test_support()
             .flex()
             .flex_col()
             .gap(px(6.))

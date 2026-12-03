@@ -1,0 +1,195 @@
+//! Headless window tests: the real shell and looks in GPUI's test platform,
+//! driven by keys and clicks, observed through accessibility labels.
+
+use std::sync::Arc;
+
+use gpui::{px, size, AnyWindowHandle, AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use suite_desktop_core::AppCore;
+
+use crate::core::backend::CoreBackend;
+use crate::core::command::{Area, Command, CommandKind};
+use crate::core::demo::{DemoDriver, DemoEngine, MemoryStore, NoLoginItem};
+use crate::core::fallback::fallback_sections;
+use crate::core::look_id::{LookId, WindowSettingsStore};
+use crate::core::status::Status;
+use crate::core::view_model::send_vm;
+use crate::ui::model::AppModel;
+use crate::ui::shell::Shell;
+use crate::ui::widgets::row_label;
+
+struct Opened {
+    window: AnyWindowHandle,
+    shell: Entity<Shell>,
+    model: Entity<AppModel>,
+}
+
+fn open(cx: &mut TestAppContext, look: LookId) -> Opened {
+    cx.update(crate::ui::app::init);
+    let core = AppCore::new(DemoEngine::default(), MemoryStore::default(), NoLoginItem);
+    let backend = Arc::new(CoreBackend::new(core, Box::new(DemoDriver::new(Some("1.0")))));
+    let model = cx.new(|_| AppModel::new(backend, WindowSettingsStore::memory()));
+    model.update(cx, |m, cx| m.run(Command::SwitchLook(look), cx));
+    let shell_model = model.clone();
+    let (window, shell) = cx
+        .update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1200.), px(800.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Shell::new(shell_model, window, cx)))
+        })
+        .expect("test window");
+    model.update(cx, |m, cx| m.refresh(cx));
+    cx.run_until_parked();
+    Opened { window, shell, model }
+}
+
+fn run(cx: &mut TestAppContext, model: &Entity<AppModel>, command: Command) {
+    model.update(cx, |m, cx| m.run(command, cx));
+    cx.run_until_parked();
+}
+
+fn label(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id.to_owned()).and_then(|e| e.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+fn exists(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id.to_owned()).is_some()
+    })
+    .unwrap()
+}
+
+#[gpui::test]
+fn both_looks_render_the_same_view_models(cx: &mut TestAppContext) {
+    let o = open(cx, LookId::CommandCentre);
+    run(cx, &o.model, Command::StartSending);
+    run(cx, &o.model, Command::Navigate(Area::Send));
+    let headline = o.model.read_with(cx, |m, _| send_vm(m.snapshot()).headline);
+    assert_eq!(label(cx, o.window, "send-headline").as_deref(), Some(headline.as_str()));
+
+    run(cx, &o.model, Command::SwitchLook(LookId::PlainList));
+    assert_eq!(o.shell.read_with(cx, |s, _| s.look_id()), LookId::PlainList);
+    assert!(!exists(cx, o.window, "send-headline"), "the command centre is gone");
+    let expected = o.model.read_with(cx, |m, _| {
+        let sections = fallback_sections(m.snapshot(), m.feed());
+        row_label(sections.iter().flat_map(|s| &s.rows).find(|r| r.id == "send").unwrap())
+    });
+    let shown = label(cx, o.window, "row-send").expect("the plain list shows the send row");
+    assert_eq!(shown, expected.as_ref());
+    assert!(shown.contains(&headline), "{shown} shows {headline}");
+
+    run(cx, &o.model, Command::SwitchLook(LookId::CommandCentre));
+    assert!(!exists(cx, o.window, "row-send"));
+    assert!(label(cx, o.window, "status-bar").unwrap().starts_with("Send "));
+}
+
+#[gpui::test]
+fn the_palette_opens_filters_and_runs_in_both_looks(cx: &mut TestAppContext) {
+    for look in LookId::ALL {
+        let o = open(cx, look);
+        cx.update_window(o.window, |_, window, cx| window.press("cmd-k", cx)).unwrap();
+        assert!(o.shell.read_with(cx, |s, _| s.palette().is_some()), "⌘K opens the palette in {look:?}");
+        cx.update_window(o.window, |_, window, cx| {
+            window.input("start send", cx);
+            assert_eq!(window.find("palette-entry-0").label(), Some("Start sending"));
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(o.shell.read_with(cx, |s, _| s.palette().is_none()), "running closes the palette");
+        assert!(o.model.read_with(cx, |m, _| m.snapshot().ui.sender.running), "the entry ran in {look:?}");
+
+        // Escape closes without running.
+        cx.update_window(o.window, |_, window, cx| window.press("cmd-k", cx)).unwrap();
+        cx.update_window(o.window, |_, window, cx| window.press("escape", cx)).unwrap();
+        assert!(o.shell.read_with(cx, |s, _| s.palette().is_none()));
+    }
+}
+
+#[gpui::test]
+fn every_palette_command_runs_in_each_look(cx: &mut TestAppContext) {
+    for look in LookId::ALL {
+        let o = open(cx, look);
+        for running in [false, true] {
+            if running {
+                run(cx, &o.model, Command::StartSending);
+            }
+            let entries = o.model.read_with(cx, |m, _| m.palette_entries());
+            for entry in entries {
+                // Closing the window and switching looks are covered elsewhere.
+                if matches!(entry.command.kind(), CommandKind::HideWindow | CommandKind::SwitchLook) {
+                    continue;
+                }
+                run(cx, &o.model, entry.command.clone());
+                cx.update_window(o.window, |_, window, cx| {
+                    window.close_all_dialogs(cx);
+                    window.render_frame(cx);
+                })
+                .unwrap_or_else(|_| panic!("{:?} closed the window in {look:?}", entry.command));
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn the_feed_lists_events_and_the_keys_work_on_it(cx: &mut TestAppContext) {
+    let o = open(cx, LookId::CommandCentre);
+    run(cx, &o.model, Command::StartSending);
+    let started = o.model.read_with(cx, |m, _| m.feed().events()[0].clone());
+    assert_eq!(started.title, "Sending started");
+    assert_eq!(label(cx, o.window, &format!("event-{}", started.id)).as_deref(), Some("In progress: Sending started"));
+
+    // J selects the first line in display order (the driver update needs
+    // attention, so it comes before the sender's progress line).
+    let first = o.model.read_with(cx, |m, _| m.feed().get(m.feed().order()[0]).unwrap().clone());
+    assert_eq!(first.status, Status::Attention);
+    let id = first.id;
+    let row = format!("event-{id}");
+    cx.update_window(o.window, |_, window, cx| window.press("j", cx)).unwrap();
+    cx.update_window(o.window, |_, window, cx| window.press("e", cx)).unwrap();
+    cx.run_until_parked();
+    assert!(o.model.read_with(cx, |m, _| m.feed().get(id).unwrap().done), "J selects, E marks done");
+    assert_eq!(label(cx, o.window, &row), Some(format!("Needs attention: {} (done)", first.title)));
+
+    // ⌘2 goes to Stream, ⌘1 back; Escape clears the selection.
+    cx.update_window(o.window, |_, window, cx| window.press("cmd-2", cx)).unwrap();
+    assert!(exists(cx, o.window, "send-headline"));
+    cx.update_window(o.window, |_, window, cx| window.press("cmd-1", cx)).unwrap();
+    assert!(exists(cx, o.window, &row));
+    cx.update_window(o.window, |_, window, cx| window.press("space", cx)).unwrap();
+    assert!(exists(cx, o.window, &format!("peek-done-{id}")), "Space peeks at the selected line");
+    cx.update_window(o.window, |_, window, cx| window.press("escape", cx)).unwrap();
+    cx.update_window(o.window, |_, window, cx| window.press("escape", cx)).unwrap();
+    assert!(!exists(cx, o.window, "inspector-title"), "nothing selected");
+    assert!(exists(cx, o.window, "summary"), "the summary shows");
+}
+
+#[gpui::test]
+fn driver_actions_open_a_confirmation_first(cx: &mut TestAppContext) {
+    let o = open(cx, LookId::CommandCentre);
+    run(cx, &o.model, Command::InstallDriver);
+    let open = cx.update_window(o.window, |_, window, cx| window.has_active_dialog(cx)).unwrap();
+    assert!(open, "the sheet asks before the administrator prompt");
+    assert_eq!(o.model.read_with(cx, |m, _| m.snapshot().driver.state), suite_desktop_core::driver::DriverState::Outdated);
+}
+
+#[gpui::test]
+fn controls_have_accessible_names(cx: &mut TestAppContext) {
+    let o = open(cx, LookId::CommandCentre);
+    run(cx, &o.model, Command::Navigate(Area::Send));
+    cx.update_window(o.window, |_, window, cx| {
+        window.render_frame(cx);
+        let tabs = window.find_all_by_role(gpui::Role::Tab);
+        assert_eq!(tabs.len(), Area::ALL.len());
+        assert!(tabs.iter().all(|t| t.label().is_some_and(|l| !l.is_empty())));
+        assert!(window.try_find_by_label("Send volume").is_some());
+        assert!(window.try_find_by_label("The phone controls this Mac's player").is_some());
+    })
+    .unwrap();
+}

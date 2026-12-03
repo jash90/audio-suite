@@ -10,3 +10,6 @@
 pub mod core;
 pub mod looks;
 pub mod ui;
+
+#[cfg(test)]
+mod window_tests;

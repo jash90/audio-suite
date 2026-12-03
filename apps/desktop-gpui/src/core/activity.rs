@@ -219,7 +219,7 @@ fn diff(previous: Option<&Snapshot>, next: &Snapshot) -> Vec<Draft> {
         }
     }
 
-    let driver_changed = previous.map_or(true, |p| p.driver.state != next.driver.state);
+    let driver_changed = previous.is_none_or(|p| p.driver.state != next.driver.state);
     if driver_changed {
         match next.driver.state {
             DriverState::Missing => out.push(

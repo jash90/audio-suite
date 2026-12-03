@@ -290,7 +290,7 @@ mod tests {
             assert!(m.snapshot().ui.sender.running);
             assert!(!m.busy());
             assert_eq!(m.feed().events()[0].title, "Sending started");
-            assert_eq!(m.tray().stop_enabled, true);
+            assert!(m.tray().stop_enabled);
         });
     }
 
