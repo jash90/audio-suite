@@ -358,3 +358,40 @@ fn the_stream_toggle_is_in_the_title_bar_only(cx: &mut TestAppContext) {
     let (entries, command) = o.model.read_with(cx, |m, _| (m.palette_entries(), send_vm(m.snapshot()).toggle_command));
     assert!(entries.iter().any(|e| e.command == command), "{command:?} is a palette entry");
 }
+
+#[gpui::test]
+fn a_shortcut_works_right_after_a_look_switch(cx: &mut TestAppContext) {
+    // Through the palette's row, and through the command alone.
+    for through_palette in [true, false] {
+        let o = open(cx, LookId::CommandCentre);
+        if through_palette {
+            cx.update_window(o.window, |_, window, cx| window.press("cmd-k", cx)).unwrap();
+            cx.update_window(o.window, |_, window, cx| window.input("switch look: plain", cx)).unwrap();
+            cx.update_window(o.window, |_, window, cx| window.press("enter", cx)).unwrap();
+        } else {
+            run(cx, &o.model, Command::SwitchLook(LookId::PlainList));
+        }
+        cx.run_until_parked();
+        assert_eq!(o.shell.read_with(cx, |s, _| s.look_id()), LookId::PlainList);
+        cx.update_window(o.window, |_, window, cx| window.press("cmd-k", cx)).unwrap();
+        assert!(o.shell.read_with(cx, |s, _| s.palette().is_some()), "⌘K opens the palette in the new look (through the palette: {through_palette})");
+    }
+}
+
+#[gpui::test]
+fn long_secondary_text_wraps_inside_its_form(cx: &mut TestAppContext) {
+    for (look, size) in [(LookId::CommandCentre, (1200., 800.)), (LookId::PlainList, crate::core::window_place::WindowSize::NARROW.min)] {
+        let o = open_sized(cx, look, false, size);
+        run(cx, &o.model, Command::Navigate(Area::Devices));
+        cx.update_window(o.window, |_, window, cx| {
+            window.render_frame(cx);
+            let detail = window.find("handoff-detail").bounds();
+            let (container, name) = match look {
+                LookId::CommandCentre => (window.find("main-list").bounds(), "the main panel"),
+                LookId::PlainList => (window.find("form-devices").bounds(), "the form"),
+            };
+            assert!(detail.right() <= container.right(), "the text ends at {:?}, {name} at {:?} in {look:?}", detail.right(), container.right());
+        })
+        .unwrap();
+    }
+}

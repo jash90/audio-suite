@@ -121,6 +121,8 @@ impl Shell {
             self.size_only = true;
             self.content = view;
             self.content_focus = focus;
+            // The old look's handle is gone with it: keys must reach the new one.
+            window.focus(&self.content_focus, cx);
             self.apply_theme(window, cx);
             // The new look's size (GPUI can resize an open window, not move it;
             // the place comes back when the window next opens).

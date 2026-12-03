@@ -66,6 +66,7 @@ pub fn heading(id: &str, text: &str, t: &Tokens) -> AnyElement {
 
 pub fn note(text: impl Into<SharedString>, t: &Tokens) -> AnyElement {
     div()
+        .min_w_0()
         .text_size(px(12.))
         .text_color(hsla(t.muted_text))
         .child(text.into())
@@ -116,7 +117,9 @@ pub fn subheading(text: impl Into<SharedString>, t: &Tokens) -> AnyElement {
 }
 
 pub fn muted(text: impl Into<SharedString>, t: &Tokens) -> AnyElement {
-    div().text_size(px(12.)).text_color(hsla(t.muted_text)).child(text.into()).into_any_element()
+    // `min_w_0`: in a row, long text shrinks and wraps instead of running
+    // out of its card.
+    div().min_w_0().text_size(px(12.)).text_color(hsla(t.muted_text)).child(text.into()).into_any_element()
 }
 
 /// A button that runs `command`; its label is its accessible name unless
