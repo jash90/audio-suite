@@ -151,3 +151,16 @@ fn the_service_streams_while_the_bridge_is_the_default_output_and_opens_the_capt
     client.stop();
     service.stop();
 }
+
+#[test]
+fn a_switch_back_asked_for_right_before_the_stop_still_restores_the_output() {
+    let Setup { service, client, events, fake, _sink, .. } = follow_service();
+    service.use_bridge_output();
+    wait_for_status(&events, "streaming", |s| s.streaming_to_you);
+    assert_eq!(fake.state().default_uid.as_deref(), Some(BRIDGE_OUTPUT_UID));
+    // The tray turns automatic mode off: switch back, then stop at once.
+    service.switch_back_output();
+    service.stop();
+    assert_ne!(fake.state().default_uid.as_deref(), Some(BRIDGE_OUTPUT_UID), "the Mac got its output back");
+    client.stop();
+}

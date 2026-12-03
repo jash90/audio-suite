@@ -152,7 +152,12 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     /// (the tray polls this while the window may never open).
     /// In automatic mode the sender runs all the time: "sending" is
     /// streaming then.
+    /// A lost automatic sender is restarted from here too: the window is
+    /// usually closed.
     pub fn activity(&mut self) -> (bool, bool) {
+        if self.follow_running && !self.engine.sender_running() {
+            self.ensure_follow();
+        }
         let sending = if self.follow_running { self.engine.sender_streaming() } else { self.engine.sender_running() };
         (sending, self.engine.receiver_running())
     }
@@ -331,12 +336,22 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     }
 
     /// "Stream when the Mac's output is iPhone (Mac Audio Bridge)".
+    /// Turned off while the bridge is the Mac's output, the output switches
+    /// back first (as the tray's Stop does): nothing would capture the
+    /// bridge any more and the Mac would go silent.
     pub fn set_follow_output(&mut self, enabled: bool) -> CommandResult {
+        if !enabled && self.follow_running && self.output_is_ours() {
+            self.engine.sender_output_action(OutputAction::SwitchBack);
+        }
         self.settings.follow_output = enabled;
         self.follow_error = None;
         self.save();
         self.ensure_follow();
         Ok(self.state())
+    }
+
+    fn output_is_ours(&mut self) -> bool {
+        self.engine.sender_snapshot().is_some_and(|s| s.status.output.as_ref().is_some_and(|o| o.output_is_ours))
     }
 
     fn output_action(&mut self, action: OutputAction) -> CommandResult {

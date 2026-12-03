@@ -81,6 +81,7 @@ fn the_toggle_stops_and_starts_the_automatic_sender_and_is_saved() {
     assert!(!state.sender.running, "off: nothing streams until Start");
     assert_eq!(core.engine().calls.last().unwrap(), "stop_sender");
     assert!(state.sender.follow.is_none() && state.sender.follow_note.is_none());
+    assert!(core.engine().output_actions.is_empty(), "the output was not the bridge: left alone");
     core.start_sending(None).unwrap();
     let state = core.set_follow_output(true).unwrap();
     assert!(saved(&store).follow_output);
@@ -242,4 +243,34 @@ fn a_capture_failure_in_automatic_mode_says_what_to_do_there() {
     core.engine.sender.as_mut().unwrap().capture_failed = true;
     let warning = core.state().sender.warning.unwrap();
     assert!(warning.contains("switch the output away"), "{warning}");
+}
+
+#[test]
+fn turning_automatic_mode_off_on_the_bridge_switches_the_output_back_first() {
+    let (mut core, _) = core_with(BridgeOutput::Present, Settings::default());
+    core.launch();
+    core.engine.sender.as_mut().unwrap().status.output.as_mut().unwrap().output_is_ours = true;
+    core.set_follow_output(false).unwrap();
+    let calls = &core.engine().calls;
+    let switch = calls.iter().position(|c| c == "sender_output_action SwitchBack").expect("switched back");
+    let stop = calls.iter().position(|c| c == "stop_sender").expect("stopped");
+    assert!(switch < stop, "the switch back goes before the stop: {calls:?}");
+}
+
+#[test]
+fn the_tray_poll_restarts_a_lost_automatic_sender_with_the_window_closed() {
+    let (mut core, _) = core_with(BridgeOutput::Present, Settings::default());
+    core.launch();
+    let lookups = core.engine().bridge_lookups;
+    core.activity();
+    assert_eq!(core.engine().bridge_lookups, lookups, "a running sender costs the poll no device lookup");
+    core.engine.sender = None;
+    core.activity();
+    assert_eq!(starts(&core).len(), 2);
+    // A failed restart is not retried on every poll.
+    core.engine.sender = None;
+    core.engine.fail_start = Some("device busy".into());
+    core.activity();
+    core.activity();
+    assert_eq!(starts(&core).len(), 3);
 }

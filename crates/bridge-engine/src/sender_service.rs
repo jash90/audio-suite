@@ -874,10 +874,21 @@ impl ControlRunner {
     /// not carried out.
     fn final_selection(&mut self, events: &Receiver<ServerEvent>, requests: &Receiver<ServiceRequest>) {
         let now = self.clock.now();
+        let pending: Vec<ServiceRequest> = requests.try_iter().collect();
+        // A switch back asked for right before the stop (automatic mode
+        // turned off) still gives the Mac its output back: nothing will
+        // capture the bridge any more.
+        if pending.iter().any(|r| matches!(r, ServiceRequest::SwitchBackOutput)) {
+            self.log_event("switchBackOutput", None, None, None);
+            let _ = self.controller.switch_back_output(now);
+        }
         // A Connect replayed here must not switch the Mac's output with no
         // sender left to stream.
         self.controller.detach_output();
-        while let Ok(request) = requests.try_recv() {
+        for request in pending {
+            if matches!(request, ServiceRequest::SwitchBackOutput) {
+                continue;
+            }
             let (_, ticket) = self.request(request, now);
             self.publish_selection(ticket);
         }
