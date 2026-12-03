@@ -6,7 +6,9 @@
 # (compat, apple-bridge) stay GitHub-hosted. The Swift tree under apple/ is
 # not part of the Cargo workspace, so the Linux and Windows jobs ignore it.
 # The self-hosted runner has the Linux build dependencies, rustup (stable +
-# nightly) and cargo-fuzz preinstalled and has no sudo.
+# nightly) and cargo-fuzz preinstalled and has no sudo. The fuzz job is the
+# exception to the self-hosted rule (it needs ptrace, see below), so on
+# GitHub-hosted it restores cargo-fuzz from the cache instead.
 name: ci
 
 on:
@@ -203,7 +205,14 @@ jobs:
   fuzz:
     # GitHub-hosted on purpose: LeakSanitizer needs ptrace, which the
     # unprivileged self-hosted container lacks; leak detection stays on.
+    # So the runner's preinstalled cargo-fuzz is not available here: it is
+    # restored from the cache and only installed on a cache miss. A
+    # preinstalled one is used as it is whenever the job finds one.
     runs-on: ubuntu-24.04
+    env:
+      # The release to install on a cache miss (the latest one when this was
+      # written); it is also what keys the cache.
+      CARGO_FUZZ_VERSION: 0.13.2
     steps:
       - uses: actions/checkout@v4
       - name: Linux audio dependencies
@@ -213,7 +222,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates/bridge-proto/fuzz
-      - run: cargo install cargo-fuzz --locked
+          cache-bin: false
+      - name: Look for a preinstalled cargo-fuzz
+        id: preinstalled
+        run: |
+          if command -v cargo-fuzz >/dev/null; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            cargo fuzz --version
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore cargo-fuzz
+        id: cargo-fuzz-cache
+        if: steps.preinstalled.outputs.found != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ env.CARGO_FUZZ_VERSION }}
+      - name: Install cargo-fuzz
+        if: steps.preinstalled.outputs.found != 'true' && steps.cargo-fuzz-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
       - name: control frame decoder
         working-directory: crates/bridge-proto
         # 60 s on every push, 10 min on the weekly schedule.
