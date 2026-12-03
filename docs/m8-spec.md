@@ -1,7 +1,8 @@
 # M8 spec: peer handoff (`peer-link`)
 
-Status: M8.1 (protocol, pairing, state machine, macOS adapters, CLI). macOS
-first; Windows and Linux are paused. Clean-room: every source is listed in
+Status: M8.1 (protocol, pairing, state machine, macOS adapters, CLI) and
+M8.2 (long-lived node with reconnecting sessions, the tray app's "Devices"
+tab; sections 6.1, 6.2 and 9). macOS first; Windows and Linux are paused. Clean-room: every source is listed in
 [clean-room.md](clean-room.md), section M8.
 
 Tags follow [architecture.md](architecture.md): **[Certain]** read or run
@@ -371,6 +372,50 @@ Rules [Derived]:
 - **RollbackFailed** is its own terminal state: the device may be connected
   nowhere. The CLI says so and tells the user how to reconnect by hand.
 
+### 6.1 Sessions in the app (M8.2) [Derived]
+
+The CLI opens one session per command. The tray app keeps one
+authenticated session per paired peer instead (`supervisor.rs`, driven by
+`net::Node`), so the window can show which Macs are online and where each
+device is, and a move starts without a handshake:
+
+- **Who dials.** Both Macs learn each other's address from discovery (or
+  from pairing). The peer with the **lower peer id** dials at once; the
+  other waits 3 s (`higher_id_grace_ms`) and then dials too, so a link
+  comes up even when only one side can see the other.
+- **Crossing sessions.** If both dial at the same time, two sessions come
+  up. Each side keeps the session dialed by the lower peer id and closes
+  the other with `Bye`; two sessions dialed by the same side mean that side
+  gave up the old one, so the newer wins. Both sides apply the same rule,
+  so they agree without a further message.
+- **Retry.** A failed dial waits 1 s, doubling up to 30 s. A session that
+  closes within 15 s of opening counts as a failure (a peer that keeps
+  closing does not cause a dial loop); one that lived longer is redialed at
+  once. New addresses from discovery restart the wait.
+- **Liveness.** A `Ping` goes out when nothing was heard for 5 s; with
+  nothing heard for 15 s the session is closed and the link-loss rules of
+  section 6 apply (the releaser rolls back after `Released`).
+- **Handoffs wait for the link.** A move started while the peer is not
+  connected waits up to 8 s for a session (dialing at once, without grace
+  or backoff), then fails with "could not reach". A move that reached a
+  session just as it dropped is queued for the next one.
+- **The pairing connection stays open** as the first session, so a fresh
+  pair is online at once.
+- **Pairing window across connections.** All connections accepted while a
+  window is open share it: the first pairing `Hello` burns the code, a
+  session `Hello` from an already paired peer does not touch it.
+- **No new messages.** The device list a peer shows is built from this
+  Mac's paired devices and `DeviceQuery`/`DeviceState` for each, sent when
+  a session opens, every 10 s, and after each handoff.
+
+### 6.2 One handoff per device per computer [Derived]
+
+`HandoffManager` guards one session. A node can have several (two peers,
+or an old session still rolling back next to its replacement), so a
+process-wide claim table (`net::DeviceClaims`) allows one handoff per
+device address across all of them: a `TakeRequest` or `GiveOffer` for a
+device another session works on is answered `Refused(busy)`.
+
 ## 7. Failure cases
 
 | Case | Behaviour |
@@ -415,3 +460,33 @@ without its keyboard.
 | L7 | pull the network cable on A after `Released` | A rolls back within 20 s |
 | L8 | both Macs run `handoff` of the same device at once | one wins, the other reports Conflict |
 | L9 | IOBluetooth calls run on a worker thread of the CLI, which has no run loop | `openConnection`/`closeConnection` return and take effect; if not, move device calls to the main thread with a run loop |
+
+## 9. The "Devices" tab (M8.2)
+
+The tray app's window has a third tab, "Devices" (`apps/desktop/ui/peers.js`,
+`suite_desktop_core::peers`):
+
+- **Off by default.** "Move Bluetooth devices between my Macs" starts the
+  node (keychain identity, a TCP listener on any port, Bonjour
+  `_audiosuite-peer._tcp`). The switch is saved in `peer-link.json` next to
+  the app's settings. A failure (keychain denied) shows "Not available"
+  with the reason; the rest of the app is unaffected.
+- **Pair a Mac**: shows the six-digit code and its remaining time on this
+  Mac; the other Mac types it under "Or type the code shown on the other
+  Mac" (a picker appears when several Macs show a code).
+- **My Macs**: each paired Mac with online / connecting / offline and the
+  last connection error; "Forget" (two clicks) deletes its key here.
+- **Bluetooth devices**: this Mac's paired devices, where each one is
+  (here, on another Mac, moving), and per online Mac "Move to <Mac>" (when
+  it is here) or "Bring here from <Mac>" (when that Mac has it, or has not
+  answered yet).
+- **Activity**: the last five handoffs, with the HID re-pair hint of
+  section 2.3 when an Apple peripheral did not come over.
+- **Dry run**: with `AUDIO_SUITE_PEER_DRY_RUN=1` in the app's environment
+  every disconnect and connect is only logged, as with the CLI's
+  `--dry-run`.
+
+The app's `Info.plist` lists `_audiosuite-peer._tcp` under
+`NSBonjourServices` and carries `NSBluetoothAlwaysUsageDescription`. The
+app and `suite peer` on the same Mac share one keychain identity: they are
+the same peer, so only one of them should listen at a time.
