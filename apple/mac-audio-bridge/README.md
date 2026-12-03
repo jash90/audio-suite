@@ -14,6 +14,10 @@ retired in M5 ([parity report](../../docs/reports/m5-sender-parity.md)).
 - `ThirdParty/mediaremote-adapter`: ungive/mediaremote-adapter (BSD-3-Clause),
   built by the `MediaRemoteAdapter` target. The tray app runs it for Now
   Playing.
+- `ThirdParty/opus`: the Swift package for libopus 1.5.2 that `BridgeCore`
+  links. Its `Sources/COpus` is a symlink to `third_party/opus` at the
+  repository root, the one copy, which `crates/bridge-opus` builds for the
+  Rust side too (`vendor.sh` here re-creates that tree).
 - `Packages/BridgeCore`: the Swift wire format, used by the Receiver. The Rust
   crates are golden-tested against it (`scripts/compat-check.sh` at the
   repository root).

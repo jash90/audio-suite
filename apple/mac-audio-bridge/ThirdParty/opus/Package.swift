@@ -5,7 +5,11 @@ import PackageDescription
 // (https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz, sha256
 // 65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1;
 // BSD-3-Clause style licence in Sources/COpus/COPYING). `vendor.sh`
-// re-creates Sources/COpus from that tarball and documents the pruning.
+// re-creates the tree from that tarball and documents the pruning.
+//
+// Sources/COpus is a symlink to third_party/opus at the repo root: the one
+// copy of libopus, also built by crates/bridge-opus for the Rust side. A
+// target path may not leave the package, a symlink inside it is followed.
 //
 // Build: the portable float path (no SIMD / fixed-point variants), no
 // dnn/ features (Deep PLC, DRED, OSCE are opt-in and never enabled), stack

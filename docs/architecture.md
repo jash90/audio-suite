@@ -174,7 +174,9 @@ libopus decision:
 - **What we use:** our own `bridge-opus` crate. It builds the same vendored
   libopus 1.5.2 sources as the Swift package, with the same defines
   (`OPUS_BUILD USE_ALLOCA HAVE_LRINT(F)`, `-O2`, float path, no dnn/), through
-  the `cc` crate, with 9 handwritten FFI function declarations.
+  the `cc` crate, with 9 handwritten FFI function declarations. It is one
+  tree: `apple/mac-audio-bridge/ThirdParty/opus/Sources/COpus` is a symlink
+  to `third_party/opus`.
   - Rust and Swift run the same codec version and flags, which made the
     output bit-identical on this Mac [Certain].
   - No cmake, no libclang, no system libopus.

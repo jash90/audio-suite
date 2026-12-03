@@ -11,7 +11,7 @@ handoff (both clean-room), for macOS, Windows, Linux, iOS and Android.
 ## Crates
 
 - `crates/bridge-core`: wire format v6, redundancy packer, jitter buffer, SPSC ring (pure Rust)
-- `crates/bridge-opus`: vendored libopus 1.5.2 (`third_party/opus`, BSD licence in its COPYING)
+- `crates/bridge-opus`: vendored libopus 1.5.2 (`third_party/opus`, BSD licence in its COPYING; the Swift package under `apple/` builds the same tree through a symlink)
 
 ## Apple apps (`apple/`)
 
@@ -30,7 +30,9 @@ handoff (both clean-room), for macOS, Windows, Linux, iOS and Android.
   this repository, MIT OR Apache-2.0 (see [License](#license)). Third-party
   code it vendors keeps its own licence files in
   `apple/mac-audio-bridge/ThirdParty` (libASPL: MIT, mediaremote-adapter:
-  BSD-3-Clause, libopus: BSD).
+  BSD-3-Clause; libopus: BSD, kept once in `third_party/opus` at the
+  repository root and reached through the `ThirdParty/opus/Sources/COpus`
+  symlink).
 - [`apple/SuiteCore`](apple/SuiteCore): the Swift package around the
   `suite-ffi` XCFramework: the iOS receiver's playback engine.
 
