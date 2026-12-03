@@ -2,9 +2,10 @@
 //! sender's `BridgeDevice` calls and its listeners on the default output,
 //! the device list and the bridge's volume and mute.
 //!
-//! The bridge is resolved by UID on every read (its device id changes when
-//! coreaudiod restarts, e.g. after a driver install) and the volume
-//! listeners follow it.
+//! The bridge is resolved by UID on every [`OutputSystem::bridge_present`]
+//! (the first read of each pass; its device id changes when coreaudiod
+//! restarts, e.g. after a driver install) and the volume listeners follow
+//! it; the volume and mute calls of the same pass reuse that id.
 
 use std::sync::mpsc::{self, Receiver};
 
@@ -18,12 +19,14 @@ pub struct CoreAudioOutputs {
     /// re-reads everything.
     watcher: Option<OutputWatcher>,
     events: Receiver<OutputEvent>,
+    /// The bridge's device id at the last lookup.
+    bridge: Option<u32>,
 }
 
 impl CoreAudioOutputs {
     pub fn new() -> Self {
         let (tx, events) = mpsc::channel();
-        let mut outputs = Self { watcher: OutputWatcher::new(tx).ok(), events };
+        let mut outputs = Self { watcher: OutputWatcher::new(tx).ok(), events, bridge: None };
         outputs.bridge();
         outputs
     }
@@ -34,7 +37,14 @@ impl CoreAudioOutputs {
         if let Some(watcher) = &mut self.watcher {
             watcher.watch_device(id);
         }
+        self.bridge = id;
         id
+    }
+
+    /// The id from this pass's lookup (a stale one fails the call, and the
+    /// next pass looks it up again).
+    fn known_bridge(&mut self) -> Option<u32> {
+        self.bridge.or_else(|| self.bridge())
     }
 }
 
@@ -69,19 +79,19 @@ impl OutputSystem for CoreAudioOutputs {
     }
 
     fn bridge_volume(&mut self) -> Option<f32> {
-        self.bridge().and_then(core_audio::volume_scalar)
+        self.known_bridge().and_then(core_audio::volume_scalar)
     }
 
     fn bridge_muted(&mut self) -> Option<bool> {
-        self.bridge().and_then(core_audio::is_muted)
+        self.known_bridge().and_then(core_audio::is_muted)
     }
 
     fn set_bridge_volume(&mut self, volume: f32) -> bool {
-        self.bridge().is_some_and(|id| core_audio::set_volume_scalar(id, volume))
+        self.known_bridge().is_some_and(|id| core_audio::set_volume_scalar(id, volume))
     }
 
     fn set_bridge_muted(&mut self, muted: bool) -> bool {
-        self.bridge().is_some_and(|id| core_audio::set_muted(id, muted))
+        self.known_bridge().is_some_and(|id| core_audio::set_muted(id, muted))
     }
 
     fn take_changes(&mut self) -> bool {

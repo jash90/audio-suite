@@ -498,7 +498,8 @@ impl SenderController {
         }
         self.used_by = by_name;
         self.claim.clear();
-        // No previous output to restore: pause until the next connect.
+        // Switch the output back; with nothing to restore (no output that
+        // follows, or nowhere to go) pause until the next connect.
         if self.release_output(now) {
             self.released_hold = true;
         }
