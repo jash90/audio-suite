@@ -97,6 +97,13 @@ final class RustPlaybackEngine: PlaybackEngine, @unchecked Sendable {
         set { events.onSourceAdopted = newValue }
     }
 
+    /// Called on the session's event thread after it replaced a dead UDP
+    /// socket, with the port it bound (the same one when it was free).
+    var onSocketRebound: (@Sendable (UInt16) -> Void)? {
+        get { events.onSocketRebound }
+        set { events.onSocketRebound = newValue }
+    }
+
     /// Which source tags play (from the arbiter, main actor).
     func setGateMode(_ mode: SourceGateMode) {
         let session = sessionLock.withLock {
@@ -350,22 +357,31 @@ final class RenderSlot: Sendable {
     }
 }
 
-/// The session's listener: logs its events and forwards gate adoptions.
-/// Called on the session's event thread.
+/// The session's listener: logs its events and forwards gate adoptions and
+/// socket rebinds. Called on the session's event thread.
 private final class RustEventRelay: SuiteCore.ReceiverListener, @unchecked Sendable {
     private let logger = Logger(subsystem: "dev.jash90.MacAudioBridge", category: "rust-engine")
     private let lock = NSLock()
     private var adoptionHandler: (@Sendable (UInt32) -> Void)?
+    private var reboundHandler: (@Sendable (UInt16) -> Void)?
 
     var onSourceAdopted: (@Sendable (UInt32) -> Void)? {
         get { lock.withLock { adoptionHandler } }
         set { lock.withLock { adoptionHandler = newValue } }
     }
 
+    var onSocketRebound: (@Sendable (UInt16) -> Void)? {
+        get { lock.withLock { reboundHandler } }
+        set { lock.withLock { reboundHandler = newValue } }
+    }
+
     func onEvent(event: SuiteCore.ReceiverEvent) {
         switch event {
         case .sourceAdopted(let tag):
             onSourceAdopted?(tag)
+        case .socketRebound(let port):
+            logger.warning("rust engine: UDP socket died, rebound on port \(port)")
+            onSocketRebound?(port)
         case .senderChanged(let address):
             logger.notice("rust engine: sender changed (\(address == nil ? "none" : "adopted", privacy: .public))")
         case .codecChanged(let codec, let frameMs, let payloadBytes):

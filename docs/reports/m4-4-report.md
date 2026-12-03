@@ -80,5 +80,7 @@ See the PR description for the counts of the pushed commit.
 - Live tests on iPhones and two Macs (steps in the PR).
 - Differences from the removed Swift engine are listed in `rust-engine.md`:
   - no `.interactiveVoice` traffic class on the socket;
-  - a pthread mutex on the render path;
-  - the socket is bound once.
+  - a pthread mutex on the render path.
+- A dead UDP socket is rebound on the same port, as the Swift listener was
+  recreated. Whether iOS lets the app take the port back after it reclaimed
+  the socket is still to be confirmed on a device (live test step 5).

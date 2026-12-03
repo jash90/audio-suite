@@ -60,6 +60,8 @@ final class ReceiverModel: ObservableObject {
     private let engine: RustPlaybackEngine
     /// Advertises the session's UDP port over Bonjour.
     private let advertiser = RustServiceAdvertiser()
+    /// The port `advertiser` registered.
+    private var advertisedPort: UInt16?
     /// Owns the audio engine and keeps it running across interruptions,
     /// route changes and media-services resets.
     private let playback: PlaybackController
@@ -114,6 +116,33 @@ final class ReceiverModel: ObservableObject {
         sources.onMacPlaybackReport = { [weak playback] in
             playback?.macPlaybackChanged()
         }
+        engine.onSocketRebound = Self.makeReboundHandler(model: self)
+    }
+
+    /// Hops to the main actor (the engine calls it on its event thread).
+    nonisolated private static func makeReboundHandler(model: ReceiverModel) -> @Sendable (UInt16) -> Void {
+        { [weak model] port in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { model?.socketRebound(port: port) }
+            }
+        }
+    }
+
+    /// The session replaced a dead UDP socket (iOS can reclaim a suspended
+    /// app's sockets). Same port: the Bonjour registration still points at
+    /// it. Another port (the old one was taken meanwhile): register again,
+    /// as the old `NWListener` did.
+    private func socketRebound(port: UInt16) {
+        let logger = Logger(subsystem: "dev.jash90.MacAudioBridge", category: "rust-engine")
+        logger.notice("receiver UDP socket rebound on port \(port)")
+        guard phase == .running, port != advertisedPort else { return }
+        advertiser.stop()
+        advertise(port: port)
+    }
+
+    private func advertise(port: UInt16) {
+        advertisedPort = port
+        advertiser.start(name: ReceiverIdentity.serviceName(), port: port)
     }
 
     deinit {
@@ -146,7 +175,7 @@ final class ReceiverModel: ObservableObject {
         guard let port = engine.udpPort else { return }
         let logger = Logger(subsystem: "dev.jash90.MacAudioBridge", category: "rust-engine")
         logger.notice("receiver session started (SuiteCore \(RustPlaybackEngine.version, privacy: .public)), UDP port \(port)")
-        advertiser.start(name: ReceiverIdentity.serviceName(), port: port)
+        advertise(port: port)
     }
 
     /// Main-actor loop (the model is @MainActor, so the task inherits it):

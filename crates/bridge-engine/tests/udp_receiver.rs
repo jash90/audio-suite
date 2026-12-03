@@ -229,3 +229,38 @@ fn replies_go_back_on_the_flow_of_the_source_tag() {
     let mut bytes = [0u8; 64];
     assert!(first.recv_from(&mut bytes).is_err(), "nothing else reaches the first flow");
 }
+
+#[test]
+fn a_dead_socket_is_reported_and_rebound_on_the_same_port() {
+    let (mut receiver, buffer) = start(UdpReceiverConfig { keepalives: false, ..config() });
+    let port = receiver.port();
+    let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let target = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    sender.send_to(&datagram(1, StreamProfile::Lan, TAG), target).unwrap();
+    wait_for(|| buffer.stats().received == 1);
+    receiver.set_gate_mode(SourceGateMode::Locked(TAG));
+    assert!(!receiver.receive_failed());
+
+    // Every receive fails, as on a socket iOS reclaimed: reported, and
+    // nothing more is received.
+    receiver.inject_receive_failure();
+    wait_for(|| receiver.receive_failed());
+    sender.send_to(&datagram(2, StreamProfile::Lan, TAG), target).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(buffer.stats().received, 1);
+
+    // The rebind takes the same port and keeps the gate and the counters.
+    receiver.rebind().unwrap();
+    assert_eq!(receiver.port(), port);
+    assert!(!receiver.receive_failed());
+    sender.send_to(&datagram(3, StreamProfile::Lan, TAG), target).unwrap();
+    sender.send_to(&datagram(4, StreamProfile::Lan, 9), target).unwrap();
+    wait_for(|| buffer.stats().received == 2);
+    wait_for(|| receiver.counters().foreign == 1);
+    // The mic still goes back on the sender's flow.
+    assert!(receiver.send_to_source(&[b"mic".to_vec()], TAG));
+    sender.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut bytes = [0u8; 64];
+    let (length, from) = sender.recv_from(&mut bytes).unwrap();
+    assert_eq!((&bytes[..length], from.port()), (&b"mic"[..], port));
+}

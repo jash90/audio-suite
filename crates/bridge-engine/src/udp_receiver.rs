@@ -32,6 +32,13 @@ const OPUS_MAX_PACKET_BYTES: usize = 1275;
 const RECEIVE_BUFFER_BYTES: usize = 2048;
 /// How often blocked threads look at the stop flag.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// Hard receive errors in a row (no datagram and no timeout between them)
+/// after which the socket counts as dead: its receive thread ends and
+/// [`UdpReceiver::receive_failed`] turns true. With the backoff below that
+/// is about half a second of nothing but errors.
+const DEAD_SOCKET_ERRORS: u32 = 12;
+/// Longest pause between two failed receives.
+const MAX_ERROR_BACKOFF: Duration = Duration::from_millis(100);
 /// Attempts to find an ephemeral port that is free on both families.
 const EPHEMERAL_BIND_ATTEMPTS: usize = 16;
 
@@ -145,6 +152,10 @@ struct Inner {
     keepalive_flags: AtomicU8,
     on_source_adopted: Option<SourceAdoptedCallback>,
     stopping: AtomicBool,
+    /// A receive thread gave up on its socket (see `DEAD_SOCKET_ERRORS`).
+    receive_failed: AtomicBool,
+    /// Test hook: every receive fails until the next rebind.
+    fail_receives: AtomicBool,
     /// Wakes the keepalive thread on stop.
     wake: (Mutex<()>, Condvar),
 }
@@ -157,6 +168,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct UdpReceiver {
     inner: Arc<Inner>,
     port: u16,
+    ipv6: bool,
+    keepalives: bool,
     local_addresses: Vec<SocketAddr>,
     /// The bound sockets, for replies on a sender's flow (the phone mic).
     sockets: Vec<Arc<UdpSocket>>,
@@ -193,29 +206,84 @@ impl UdpReceiver {
             keepalive_flags: AtomicU8::new(flags.0),
             on_source_adopted: config.on_source_adopted,
             stopping: AtomicBool::new(false),
+            receive_failed: AtomicBool::new(false),
+            fail_receives: AtomicBool::new(false),
             wake: (Mutex::new(()), Condvar::new()),
         });
-        let sockets: Vec<Arc<UdpSocket>> = sockets.into_iter().map(Arc::new).collect();
-        let mut threads = Vec::new();
-        for socket in &sockets {
-            let inner = Arc::clone(&inner);
+        let mut receiver = Self {
+            inner,
+            port,
+            ipv6: config.ipv6,
+            keepalives: config.keepalives,
+            local_addresses,
+            sockets: sockets.into_iter().map(Arc::new).collect(),
+            threads: Vec::new(),
+        };
+        receiver.spawn_threads()?;
+        Ok(receiver)
+    }
+
+    fn spawn_threads(&mut self) -> io::Result<()> {
+        for socket in &self.sockets {
+            let inner = Arc::clone(&self.inner);
             let socket = Arc::clone(socket);
-            threads.push(
+            self.threads.push(
                 std::thread::Builder::new()
                     .name("udp-receive".into())
                     .spawn(move || receive_loop(&inner, &socket))?,
             );
         }
-        if config.keepalives {
-            let inner = Arc::clone(&inner);
-            let sockets = sockets.clone();
-            threads.push(
+        if self.keepalives {
+            let inner = Arc::clone(&self.inner);
+            let sockets = self.sockets.clone();
+            self.threads.push(
                 std::thread::Builder::new()
                     .name("udp-keepalive".into())
                     .spawn(move || keepalive_loop(&inner, &sockets))?,
             );
         }
-        Ok(Self { inner, port, local_addresses, sockets, threads })
+        Ok(())
+    }
+
+    /// True once a receive thread gave up on its socket after a run of
+    /// hard errors (iOS can reclaim a suspended app's sockets). Nothing is
+    /// received until [`UdpReceiver::rebind`].
+    pub fn receive_failed(&self) -> bool {
+        self.inner.receive_failed.load(Ordering::Acquire)
+    }
+
+    /// Closes the sockets and binds new ones, on the same port when it is
+    /// free (else any free port: check [`UdpReceiver::port`] and advertise
+    /// it again). The gate, the known senders, the profile and the counters
+    /// carry over. On an error nothing is bound and
+    /// [`UdpReceiver::receive_failed`] stays true, so the owner can retry.
+    pub fn rebind(&mut self) -> io::Result<()> {
+        self.shutdown();
+        // The old sockets close here (their threads are joined), so the
+        // port is free for the new ones.
+        self.sockets.clear();
+        self.inner.receive_failed.store(true, Ordering::Release);
+        let sockets = bind_sockets(self.port, self.ipv6)?;
+        self.port = sockets[0].local_addr()?.port();
+        self.local_addresses = sockets.iter().filter_map(|s| s.local_addr().ok()).collect();
+        self.sockets = sockets.into_iter().map(Arc::new).collect();
+        self.inner.fail_receives.store(false, Ordering::Relaxed);
+        self.inner.stopping.store(false, Ordering::Relaxed);
+        self.inner.receive_failed.store(false, Ordering::Release);
+        if let Err(error) = self.spawn_threads() {
+            self.shutdown();
+            self.sockets.clear();
+            self.inner.receive_failed.store(true, Ordering::Release);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Test hook: makes every receive fail as on a reclaimed socket, until
+    /// the next [`UdpReceiver::rebind`].
+    #[doc(hidden)]
+    pub fn inject_receive_failure(&self) {
+        self.inner.fail_receives.store(true, Ordering::Relaxed);
     }
 
     /// The bound port (advertise this one).
@@ -378,20 +446,42 @@ fn bind_sockets(preferred_port: u16, ipv6: bool) -> io::Result<Vec<UdpSocket>> {
 
 fn receive_loop(inner: &Inner, socket: &UdpSocket) {
     let mut buffer = [0u8; RECEIVE_BUFFER_BYTES];
+    let mut errors = 0u32;
     while !inner.stopping.load(Ordering::Relaxed) {
-        match socket.recv_from(&mut buffer) {
+        let received = if inner.fail_receives.load(Ordering::Relaxed) {
+            Err(io::Error::other("injected receive failure"))
+        } else {
+            socket.recv_from(&mut buffer)
+        };
+        match received {
             Ok((length, from)) => {
+                errors = 0;
                 if ingest(inner, &buffer[..length], from) {
                     Counters::add(&inner.counters.datagrams, 1);
                     Counters::add(&inner.counters.bytes, length as u64);
                 }
             }
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+            // A timeout means the socket works: it just had nothing.
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => errors = 0,
             // ICMP port unreachable from a vanished sender (Windows reports it
-            // on the next receive) and similar transient errors.
-            Err(_) => std::thread::sleep(Duration::from_millis(1)),
+            // on the next receive) is transient and followed by a timeout or a
+            // datagram. Only an unbroken run of errors means a dead socket.
+            Err(_) => {
+                errors += 1;
+                if errors >= DEAD_SOCKET_ERRORS {
+                    inner.receive_failed.store(true, Ordering::Release);
+                    return;
+                }
+                std::thread::sleep(error_backoff(errors));
+            }
         }
     }
+}
+
+/// 1, 2, 4 … ms after the first, second, third … error in a row, at most
+/// `MAX_ERROR_BACKOFF`.
+fn error_backoff(errors: u32) -> Duration {
+    Duration::from_millis(1 << errors.saturating_sub(1).min(7)).min(MAX_ERROR_BACKOFF)
 }
 
 /// A mic datagram (`MABA`, version 5) or a keepalive: not for a receiver.

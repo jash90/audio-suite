@@ -8,7 +8,7 @@
 //! audio thread.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::{JoinHandle, ThreadId};
@@ -34,6 +34,8 @@ use crate::types::{
 
 /// Event-thread tick: control events, sender and codec changes.
 const TICK: Duration = Duration::from_millis(20);
+/// Pause before trying again when a dead socket could not be rebound.
+const REBIND_RETRY: Duration = Duration::from_secs(1);
 /// Watchdog cadence (Swift `PlaybackController.superviseInterval`).
 const WATCHDOG_INTERVAL: f64 = 0.25;
 
@@ -68,7 +70,8 @@ struct Inner {
     buffer: Arc<JitterBuffer>,
     renderer: Arc<Renderer>,
     udp: Mutex<Option<UdpReceiver>>,
-    port: u16,
+    /// The bound UDP port; changes only when a rebind cannot get it back.
+    port: AtomicU16,
     control: Mutex<ControlSlot>,
     state: Mutex<ControlState>,
     listener: Mutex<Option<Arc<dyn ReceiverListener>>>,
@@ -214,6 +217,29 @@ impl Inner {
         lock(&self.udp).as_ref().and_then(UdpReceiver::current_sender)
     }
 
+    /// When the UDP socket died, binds a new one (the gate, the senders and
+    /// the counters carry over). `SocketRebound` on success, `Error` when
+    /// the bind failed (tried again after `REBIND_RETRY`).
+    fn rebind_if_dead(&self) -> Option<ReceiverEvent> {
+        let mut udp = lock(&self.udp);
+        let udp = udp.as_mut().filter(|udp| udp.receive_failed())?;
+        Some(match udp.rebind() {
+            Ok(()) => {
+                self.port.store(udp.port(), Ordering::Relaxed);
+                ReceiverEvent::SocketRebound { port: udp.port() }
+            }
+            Err(error) => ReceiverEvent::Error { message: format!("UDP socket rebind failed: {error}") },
+        })
+    }
+
+    /// Test hook: see [`UdpReceiver::inject_receive_failure`].
+    #[cfg(feature = "test-support")]
+    fn inject_receive_failure(&self) {
+        if let Some(udp) = lock(&self.udp).as_ref() {
+            udp.inject_receive_failure();
+        }
+    }
+
     /// Session bookkeeping for one control event (no listener calls here).
     fn note_control(&self, event: &ControlEvent) {
         let mut send_connect = false;
@@ -263,8 +289,17 @@ fn run_events(inner: Arc<Inner>) {
     let mut next_watch = WATCHDOG_INTERVAL;
     let mut sender: Option<SocketAddr> = None;
     let mut stream_key: Option<(Codec, usize)> = None;
+    let mut next_rebind = Instant::now();
     while !inner.stopping.load(Ordering::Relaxed) {
         let mut out = Vec::new();
+        if Instant::now() >= next_rebind {
+            if let Some(event) = inner.rebind_if_dead() {
+                if matches!(event, ReceiverEvent::Error { .. }) {
+                    next_rebind = Instant::now() + REBIND_RETRY;
+                }
+                out.push(event);
+            }
+        }
         let drained: Vec<ControlEvent> =
             lock(&inner.control).events.as_ref().map(|events| events.try_iter().collect()).unwrap_or_default();
         for event in &drained {
@@ -339,7 +374,7 @@ impl Receiver {
         )?;
         let renderer = Arc::new(Renderer::new(Arc::clone(&buffer)));
         let inner = Arc::new(Inner {
-            port: udp.port(),
+            port: AtomicU16::new(udp.port()),
             buffer,
             renderer,
             udp: Mutex::new(Some(udp)),
@@ -419,8 +454,10 @@ impl Receiver {
     }
 
     /// The bound UDP port; the app advertises it as `_macaudiobridge._udp`.
+    /// It changes only after a rebind that could not get it back (see
+    /// [`ReceiverEvent::SocketRebound`]).
     pub fn udp_port(&self) -> u16 {
-        self.inner.port
+        self.inner.port.load(Ordering::Relaxed)
     }
 
     /// Replaces the control connection: closes the old one (sending
@@ -719,5 +756,12 @@ impl Receiver {
 impl Drop for Receiver {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Receiver {
+    pub(crate) fn inject_receive_failure(&self) {
+        self.inner.inject_receive_failure();
     }
 }

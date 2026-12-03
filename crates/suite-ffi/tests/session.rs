@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use suite_ffi::test_support::{start_test_tone, FakeMac};
+use suite_ffi::test_support::{inject_receive_failure, start_test_tone, FakeMac};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 
 use bridge_core::{AudioCodec, AudioDatagram, AudioPacket};
@@ -282,7 +282,8 @@ fn the_gate_follows_the_app_and_reopens() {
     first.send(10);
     eventually("the first stream adopted again", || adopted(1) == 2);
     eventually("the first stream plays again", || receiver.stats().received == 40);
-    assert_eq!(receiver.stats().foreign, 20);
+    // Two sockets: the excluded stream may land after the first one's.
+    eventually("the second stream dropped again", || receiver.stats().foreign == 20);
 
     // Cellular: the keepalives to the streaming Mac carry the flag.
     receiver.set_expensive_path(true);
@@ -297,4 +298,37 @@ fn the_gate_follows_the_app_and_reopens() {
     assert!(flagged, "no keepalive with the expensive-path flag");
     receiver.stop();
     assert!(!receiver.send_mic(vec![b"late".to_vec()], 1), "nothing is sent after stop");
+}
+
+/// A socket iOS reclaimed: the session notices the run of receive errors,
+/// binds a new socket on the same port, reports it, and the gate and the
+/// mic flow carry over.
+#[test]
+fn a_dead_socket_is_rebound_and_reported() {
+    let events = Arc::new(Events::default());
+    let mut config = config(SourceTarget::None);
+    config.watchdog = false;
+    let receiver = Receiver::start(config, Some(events.clone() as Arc<dyn ReceiverListener>)).unwrap();
+    let port = receiver.udp_port();
+    let mut mac = FakeStream::new(1, port);
+    mac.send(5);
+    eventually("the stream", || receiver.stats().received == 5);
+    receiver.set_gate_mode(GateMode::Locked { tag: 1 });
+
+    inject_receive_failure(receiver.clone());
+    eventually("the rebind reported", || events.any(|e| *e == ReceiverEvent::SocketRebound { port }));
+    assert_eq!(receiver.udp_port(), port);
+    let mut other = FakeStream::new(2, port);
+    mac.send(5);
+    other.send(3);
+    eventually("the stream plays again", || receiver.stats().received == 10);
+    eventually("the gate kept its lock", || receiver.stats().foreign == 3);
+    assert!(receiver.send_mic(vec![b"mic".to_vec()], 1));
+    let start = Instant::now();
+    let mut got = Vec::new();
+    while !got.iter().any(|d: &Vec<u8>| d == b"mic") && start.elapsed() < DEADLINE {
+        got.extend(mac.drain());
+    }
+    assert!(got.iter().any(|d| d == b"mic"), "the mic reply after the rebind");
+    receiver.stop();
 }

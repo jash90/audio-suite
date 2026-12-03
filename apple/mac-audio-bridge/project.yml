@@ -11,8 +11,11 @@ packages:
   # The Rust receiver engine (crates/suite-ffi) as a Swift package, in this
   # repository at apple/SuiteCore. Its XCFramework is not committed: build
   # it with scripts/build-suitecore.sh before building the Receiver. Without
-  # it the package still resolves (so Sender and Driver build), and only the
-  # Receiver fails to compile, saying so. See docs/rust-engine.md.
+  # it the package does not resolve, so no scheme builds, unless
+  # SUITECORE_VARIANT=none is set in the environment (as the Sender and
+  # Driver scripts do): the package is then a stand-in, the Sender and Driver
+  # build, and only the Receiver fails to compile, saying so. See
+  # docs/rust-engine.md.
   SuiteCore:
     path: ../SuiteCore
 settings:

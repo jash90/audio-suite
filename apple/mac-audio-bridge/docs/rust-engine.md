@@ -53,9 +53,31 @@ Swift `UDPReceiver` gave `SourcesModel`:
 | `sendMic(_:toSource:)` | `send_mic(datagrams, source_tag)` | The mic's datagrams go back on the flow of the Mac with that tag, from the session's own socket, as the keepalives do. |
 | `profile` | `stream_profile()` | The profile the mic encoder follows. |
 | `secondsSinceLastAudio()` | `seconds_since_last_audio()` | Lets an adopted unknown stream go after 3 s of silence. |
+| `onSocketRebound` | event `SocketRebound { port }` | The UDP socket died and the session bound a new one (see below). `ReceiverModel` registers the Bonjour service again if the port changed. |
 
 `bridge-engine`'s `UdpReceiver` gained `send_to_source` for the mic. The gate
 itself (`bridge_proto::arbiter::SourceGate`) is unchanged.
+
+### A dead socket is rebound
+
+iOS can reclaim the sockets of a suspended app, for example after the receiver
+yielded the audio to another app and the screen locked. The Swift `UDPReceiver`
+recreated a failed `NWListener` on the same port. The Rust session does the same:
+
+- A receive thread counts hard errors in a row, with no datagram and no timeout
+  between them. It backs off from 1 ms to 100 ms between them. After 12 of them
+  (about half a second) it treats the socket as dead and ends. A transient error,
+  such as the ICMP "port unreachable" that Windows reports after a sender
+  vanished, is followed by a timeout or a datagram and does not count.
+- The session's event thread then closes the sockets and binds new ones
+  (`UdpReceiver::rebind`). It uses the same port when that port is free, and any
+  free port otherwise. The gate, the known senders (so the mic replies) and the
+  counters carry over. The session reports `SocketRebound { port }`.
+- If the bind fails, the session reports `Error` and tries again every second.
+
+This is tested by injecting receive failures (`inject_receive_failure` in
+`test-support`). Whether iOS lets the app bind the port again after it reclaimed
+the socket can only be checked on a device (live test step 5).
 
 ## Building
 
@@ -112,8 +134,6 @@ Receiver excludes `x86_64` for the simulator.
   thread and the stats calls also take; the Swift engine used `os_unfair_lock`.
   One stats snapshot per UI tick keeps the stats side of that small
   (`withStatsSnapshot`).
-- **The socket is bound once.** The Swift `UDPReceiver` recreated a failed
-  listener; the Rust socket is bound once for the app's lifetime.
 - **Stats log keys.** `stats.jsonl` lines are the session's (desktop receiver
   keys plus `"engine": "rust"`, the render timing `maxRenderMs`,
   `maxCallbackGapMs`, `contendedRenders`) with the app's fields (route,
