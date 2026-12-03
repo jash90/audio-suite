@@ -243,8 +243,14 @@ TEST(RingConcurrentStress)
     constexpr std::int64_t TotalFrames = 3'000'000;
     std::atomic<std::int64_t> published { 0 };
     std::atomic<bool> done { false };
+    // The writer starts once the reader runs: on a loaded machine the reader
+    // could otherwise be scheduled only after all frames were written.
+    std::atomic<bool> readerRunning { false };
 
     std::thread writer([&] {
+        while (!readerRunning.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
         std::mt19937 rng(1);
         std::uniform_int_distribution<int> blockSize(1, 300);
         std::int64_t t = 0;
@@ -271,6 +277,7 @@ TEST(RingConcurrentStress)
         std::uniform_int_distribution<int> lag(-200, 1400);
         std::uniform_int_distribution<int> size(1, 512);
         std::vector<float> out(512);
+        readerRunning.store(true, std::memory_order_release);
         while (!done.load(std::memory_order_acquire)) {
             const std::int64_t head = published.load(std::memory_order_acquire);
             const auto n = std::uint32_t(size(rng));

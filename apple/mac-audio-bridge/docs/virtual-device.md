@@ -1,5 +1,12 @@
 # Virtual output device — "iPhone (Mac Audio Bridge)"
 
+> **Historical (Mac side).** The Swift macOS Sender app (`Apps/Sender-macOS`)
+> this document names was retired in M5: the Rust sender (`crates/bridge-engine`)
+> and the tray app (`apps/desktop`) replace it, see
+> [`docs/reports/m5-sender-parity.md`](../../../docs/reports/m5-sender-parity.md).
+> Its sources are in the git history before that removal. The iOS Receiver,
+> BridgeCore and the driver parts are current.
+
 The user-facing model: the iPhone shows up as a regular output device. Select it in
 System Settings → Sound (or the menu-bar volume menu) and everything the Mac plays is
 streamed to the iPhone; select another device and the stream stops. The Mac speakers

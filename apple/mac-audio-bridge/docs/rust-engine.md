@@ -112,13 +112,12 @@ building the Receiver:
    ```
 
 `project.yml` always references the SuiteCore package, so Xcode resolves it for
-every scheme. The Sender and Driver schemes are in the same project and do not
-need SuiteCore. Their scripts (`install-driver.sh`, `package-sender.sh`,
-`release-sender.sh`, the repo's `scripts/release-macos-tray.sh`) and CI's
-macOS build step run `xcodebuild` with `SUITECORE_VARIANT=none`. With that
-value, `apple/SuiteCore/Package.swift` vends a stand-in `SuiteCore` target whose
-only source is an `#error`, so resolution needs no XCFramework. Build the Sender
-or Driver by hand the same way, or build SuiteCore first. The choice is an
+every scheme. The Driver and MediaRemoteAdapter schemes are in the same project
+and do not need SuiteCore. Their scripts (`install-driver.sh`, the repo's
+`scripts/release-macos-tray.sh`) and CI's macOS build step run `xcodebuild`
+with `SUITECORE_VARIANT=none`. With that value, `apple/SuiteCore/Package.swift` vends a stand-in `SuiteCore` target whose
+only source is an `#error`, so resolution needs no XCFramework. Build the Driver
+or the adapter by hand the same way, or build SuiteCore first. The choice is an
 environment variable, not a check for the built files, because SwiftPM caches
 the evaluated manifest by its environment, not by other files.
 

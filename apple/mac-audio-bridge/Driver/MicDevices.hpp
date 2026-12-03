@@ -7,7 +7,7 @@
 //   controls. Meet, Teams, QuickTime and Voice Memos list it like any mic.
 // - "Mac Audio Bridge Mic Feed" (UID dev.jash90.MacAudioBridge.MicFeed): a
 //   HIDDEN output-only device, 48 kHz mono Float32. It is not in the device
-//   lists and cannot be a default device; the Sender app finds it by UID
+//   lists and cannot be a default device; the Mac sender finds it by UID
 //   (kAudioHardwarePropertyTranslateUIDToDevice) and plays the iPhone's mic
 //   audio into it.
 //

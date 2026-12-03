@@ -3,10 +3,11 @@ import Foundation
 
 // MARK: - Sender golden (M3)
 //
-// The datagrams the Swift Mac sender sends for a scripted input: Swift
+// The datagrams the Swift Mac sender sent for a scripted input: Swift
 // `StreamFrameEncoder` + `RedundancyPacker` (BridgeCore), driven by a copy of
 // the app's framing loop. `FrameConverter.emitCompleteFrames` and
-// `RedundancyPackerBox.pack` live in Apps/Sender-macOS, which is not a
+// `RedundancyPackerBox.pack` lived in Apps/Sender-macOS (the Swift Sender app,
+// retired in M5; see git history before its removal), which was never a
 // package target, so `FramingLoop` below re-creates them line for line:
 // staging buffer, whole 5 ms frames, sequence / sample time that never reset,
 // `.discontinuity` + encoder reset on a run's first frame, a fresh packer per

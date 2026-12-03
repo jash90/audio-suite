@@ -1,5 +1,12 @@
 # Receiver discovery and automatic reconnection (M3)
 
+> **Historical (Mac side).** The Swift macOS Sender app (`Apps/Sender-macOS`)
+> this document names was retired in M5: the Rust sender (`crates/bridge-engine`)
+> and the tray app (`apps/desktop`) replace it, see
+> [`docs/reports/m5-sender-parity.md`](../../../docs/reports/m5-sender-parity.md).
+> Its sources are in the git history before that removal. The iOS Receiver,
+> BridgeCore and the driver parts are current.
+
 Why: the iPhone's DHCP address changed (.151 → .171) while the Mac kept streaming
 to the typed-in old IP — silence, and the IP field was disabled while streaming.
 Now nothing has to be typed and the stream follows the phone.

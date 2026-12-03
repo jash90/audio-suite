@@ -133,9 +133,11 @@ because of cost on desktop.
 **Update 2026-12-02: the desktop app also covers macOS.** The user decided
 on "all apps in Rust where possible", so the Tauri 2 tray app
 (`apps/desktop`) is now the macOS menu-bar app as well, on top of the Rust
-sender and receiver (`bridge-engine`). The Swift Mac sender stays the
-reference until the Tauri app replaces it; the virtual-device driver stays in
-C (see above). iOS and Android keep native UIs over `suite-ffi`.
+sender and receiver (`bridge-engine`). The Swift Mac sender was the
+reference until the Tauri app replaced it; it was retired on 2026-12-03 after
+a parity check ([reports/m5-sender-parity.md](reports/m5-sender-parity.md)).
+The virtual-device driver stays in C++ (see above); the tray app bundles it
+and installs or updates it with the administrator prompt. iOS and Android keep native UIs over `suite-ffi`.
 
 Revisit the decision if:
 

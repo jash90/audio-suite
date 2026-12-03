@@ -1,19 +1,17 @@
 #!/usr/bin/env bash
-# Regenerates the AppIcon asset catalogs for both apps from scripts/icons/render-icon.swift.
+# Regenerates the iOS Receiver's AppIcon asset catalog from scripts/icons/render-icon.swift.
+# (The macOS variant of the icon belonged to the retired Swift Sender app.)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-swift scripts/icons/render-icon.swift ios "$tmp/ios.png"
-swift scripts/icons/render-icon.swift macos "$tmp/macos.png"
+swift scripts/icons/render-icon.swift "$tmp/ios.png"
 
-ios_set="Apps/Receiver-iOS/Assets.xcassets/AppIcon.appiconset"
-mac_set="Apps/Sender-macOS/Assets.xcassets/AppIcon.appiconset"
-mkdir -p "$ios_set" "$mac_set"
-for catalog in Apps/Receiver-iOS/Assets.xcassets Apps/Sender-macOS/Assets.xcassets; do
-  printf '{\n  "info" : { "author" : "xcode", "version" : 1 }\n}\n' > "$catalog/Contents.json"
-done
+catalog="Apps/Receiver-iOS/Assets.xcassets"
+ios_set="$catalog/AppIcon.appiconset"
+mkdir -p "$ios_set"
+printf '{\n  "info" : { "author" : "xcode", "version" : 1 }\n}\n' > "$catalog/Contents.json"
 
 cp "$tmp/ios.png" "$ios_set/icon-1024.png"
 cat > "$ios_set/Contents.json" <<'JSON'
@@ -25,14 +23,4 @@ cat > "$ios_set/Contents.json" <<'JSON'
 }
 JSON
 
-images=""
-for pt in 16 32 128 256 512; do
-  for scale in 1 2; do
-    px=$((pt * scale))
-    name="icon-${pt}@${scale}x.png"
-    sips -z "$px" "$px" "$tmp/macos.png" --out "$mac_set/$name" >/dev/null
-    images+="    { \"filename\" : \"$name\", \"idiom\" : \"mac\", \"scale\" : \"${scale}x\", \"size\" : \"${pt}x${pt}\" },"$'\n'
-  done
-done
-printf '{\n  "images" : [\n%s  ],\n  "info" : { "author" : "xcode", "version" : 1 }\n}\n' "${images%,$'\n'}"$'\n' > "$mac_set/Contents.json"
-echo "App icons generated."
+echo "App icon generated."

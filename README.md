@@ -17,11 +17,15 @@ handoff (both clean-room), for macOS, Windows, Linux, iOS and Android.
 
 - [`apple/mac-audio-bridge`](apple/mac-audio-bridge/README.md): the Swift
   Mac Audio Bridge, imported with its full history. The iOS receiver
-  (`Apps/Receiver-iOS`), the Swift Mac sender (`Apps/Sender-macOS`), the
-  macOS virtual output driver (`Driver`, C++ on libASPL) and the
-  `BridgeCore` Swift package. The Rust crates are a wire-compatible port of
-  `BridgeCore` (checked by `scripts/compat-check.sh`), and the Rust sender
-  (`apps/desktop`) speaks the same wire protocol to the iOS receiver (live
+  (`Apps/Receiver-iOS`), the macOS virtual output driver (`Driver`, C++ on
+  libASPL), the vendored mediaremote-adapter and the `BridgeCore` Swift
+  package. The Swift Mac sender app was retired in M5: the Rust sender and
+  the tray app (`apps/desktop`) replace it, and the tray app bundles the
+  driver and the adapter (`scripts/release-macos-tray.sh`); see
+  [docs/reports/m5-sender-parity.md](docs/reports/m5-sender-parity.md). The
+  Rust crates are a wire-compatible port of `BridgeCore` (checked by
+  `scripts/compat-check.sh`, against Swift golden data built from it), and
+  the Rust sender speaks the same wire protocol to the iOS receiver (live
   test status in `docs/reports`). Its own code is licensed like the rest of
   this repository, MIT OR Apache-2.0 (see [License](#license)). Third-party
   code it vendors keeps its own licence files in
