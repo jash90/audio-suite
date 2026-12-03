@@ -3,9 +3,6 @@
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
-mod core;
-mod link;
-mod runner;
 
 pub const USAGE: &str = "  suite peer pair [--code NNNNNN] [--peer NAME] [--connect HOST:PORT] [--seconds S]
       Without --code: show a one-time code and wait for another computer.
@@ -95,7 +92,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<PeerCommand, Stri
 
 #[cfg(not(target_os = "macos"))]
 pub fn run(_command: PeerCommand) -> Result<(), String> {
-    Err("suite peer is macOS-only in M8.1 (Windows and Linux are paused)".into())
+    Err("suite peer is macOS-only for now (Windows and Linux are paused)".into())
 }
 
 #[cfg(target_os = "macos")]
@@ -118,8 +115,10 @@ mod macos {
     use peer_link::store::local_id_or_create;
     use peer_link::{DeviceControl, KeyStore, OsEntropy, PeerRecord};
 
-    use super::core::{self, Ctx, EntropyFactory, HandoffPlan};
-    use super::link::BoxedEntropy;
+    use peer_link::net::flows::{self as core, Ctx};
+    use peer_link::net::runner::describe;
+    use peer_link::net::{BoxedEntropy, EntropyFactory, Plan};
+
     use super::PeerCommand;
 
     fn context(dry_run: bool) -> Result<Ctx, String> {
@@ -262,7 +261,7 @@ mod macos {
                     let ctx = ctx.clone();
                     std::thread::spawn(move || {
                         let result = core::serve(&ctx, stream, |peer, f| {
-                            println!("{} {}: {}", peer.name, f.address, super::runner::describe(f.outcome, f.role));
+                            println!("{} {}: {}", peer.name, f.address, describe(f.outcome, f.role));
                         });
                         if let Err(e) = result {
                             eprintln!("session: {e}");
@@ -287,7 +286,7 @@ mod macos {
                         socket_addrs(a)
                     }
                 };
-                let plan = if give { HandoffPlan::Give } else { HandoffPlan::Take };
+                let plan = if give { Plan::Give } else { Plan::Take };
                 let report = core::handoff(&ctx, &addresses, &peer, &device, plan, dry_run)?;
                 for line in &report.lines {
                     println!("{line}");

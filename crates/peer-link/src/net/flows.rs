@@ -1,19 +1,18 @@
-//! The `suite peer` flows over explicit dependencies (key store, devices,
-//! entropy), so they run against fakes over loopback TCP in tests.
+//! The one-shot flows of `suite peer` (pair, serve, one handoff) over
+//! explicit dependencies (key store, devices, entropy), so they run
+//! against fakes over loopback TCP in tests.
 
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use peer_link::connection::LocalPeer;
-use peer_link::handoff::{HandoffManager, Outcome, Timeouts};
-use peer_link::pairing::{OneTimeCode, PairingWindow};
-use peer_link::{DeviceControl, DeviceInfo, DeviceKind, HandoffId, KeyStore, Message, Mode, PeerRecord, Reason};
-
-use super::link::{BoxedEntropy, Link};
-use super::runner::{describe, Finished, Runner};
-
-pub type EntropyFactory = Arc<dyn Fn() -> BoxedEntropy + Send + Sync>;
+use super::link::Link;
+use super::runner::{describe, Finished, Plan, Runner, RunnerEvent};
+use super::EntropyFactory;
+use crate::connection::LocalPeer;
+use crate::handoff::{HandoffManager, Outcome, Timeouts};
+use crate::pairing::{OneTimeCode, PairingWindow};
+use crate::{DeviceControl, DeviceInfo, DeviceKind, HandoffId, KeyStore, Message, Mode, PeerRecord, Reason};
 
 #[derive(Clone)]
 pub struct Ctx {
@@ -46,7 +45,7 @@ pub fn pair_show(ctx: &Ctx, listener: &TcpListener, code: OneTimeCode, window_ms
     stream.set_nonblocking(false).map_err(|e| e.to_string())?;
     let known = ctx.store.peers().map_err(|e| e.to_string())?;
     let mode = Mode::Responder { window: Some(window), known };
-    let mut link = Link::start(stream, ctx.local.clone(), mode, (ctx.entropy)())?;
+    let mut link = Link::start(Box::new(stream), ctx.local.clone(), mode, (ctx.entropy)())?;
     let (peer, paired) = link.establish(HANDSHAKE)?;
     if !paired {
         return Err("the peer opened a session instead of pairing".into());
@@ -69,26 +68,20 @@ pub fn pair_join(ctx: &Ctx, addresses: &[SocketAddr], code: OneTimeCode) -> Resu
 /// has ended. `report` sees each finished handoff.
 pub fn serve(ctx: &Ctx, stream: TcpStream, mut report: impl FnMut(&PeerRecord, &Finished)) -> Result<(), String> {
     let known = ctx.store.peers().map_err(|e| e.to_string())?;
-    let mut link = Link::start(stream, ctx.local.clone(), Mode::Responder { window: None, known }, (ctx.entropy)())?;
+    let mut link = Link::start(Box::new(stream), ctx.local.clone(), Mode::Responder { window: None, known }, (ctx.entropy)())?;
     let (peer, _) = link.establish(HANDSHAKE)?;
     let manager = HandoffManager::new(ctx.local.id, peer.id, ctx.timeouts);
     let mut runner = Runner::new(link, manager, Arc::clone(&ctx.devices));
     loop {
-        for f in runner.step(Duration::from_millis(100)) {
-            report(&peer, &f);
+        for event in runner.step(Duration::from_millis(100)) {
+            if let RunnerEvent::Finished(f) = event {
+                report(&peer, &f);
+            }
         }
         if runner.link_lost() && runner.is_quiet() {
             return Ok(());
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HandoffPlan {
-    /// Pull the device here (this computer takes over).
-    Take,
-    /// Push it to the peer (this computer releases).
-    Give,
 }
 
 #[derive(Debug)]
@@ -99,10 +92,10 @@ pub struct HandoffReport {
 
 /// Opens a session with `peer` and moves `device`. With `dry_run` only
 /// the states are read and the plan printed; no handoff message is sent.
-pub fn handoff(ctx: &Ctx, addresses: &[SocketAddr], peer: &PeerRecord, device: &DeviceInfo, plan: HandoffPlan, dry_run: bool) -> Result<HandoffReport, String> {
+pub fn handoff(ctx: &Ctx, addresses: &[SocketAddr], peer: &PeerRecord, device: &DeviceInfo, plan: Plan, dry_run: bool) -> Result<HandoffReport, String> {
     let here = ctx.devices.device(device.address).map_err(|e| format!("{}: {e}", device.address))?;
     let mut lines = Vec::new();
-    if plan == HandoffPlan::Give && !here.connected && !dry_run {
+    if plan == Plan::Give && !here.connected && !dry_run {
         return Err(format!("{} is not connected here, so there is nothing to give", device.name));
     }
     let mut link = Link::connect(addresses, ctx.local.clone(), Mode::SessionInitiator { expected: peer.clone() }, (ctx.entropy)())?;
@@ -125,17 +118,17 @@ pub fn handoff(ctx: &Ctx, addresses: &[SocketAddr], peer: &PeerRecord, device: &
         lines.push(format!("here ({}): paired {}, connected {}", ctx.local.name, yes(here.paired), yes(here.connected)));
         lines.push(format!("{}: paired {}, connected {}", peer.name, yes(paired_there), yes(connected_there)));
         let (from, to) = match plan {
-            HandoffPlan::Take => (peer.name.as_str(), ctx.local.name.as_str()),
-            HandoffPlan::Give => (ctx.local.name.as_str(), peer.name.as_str()),
+            Plan::Take => (peer.name.as_str(), ctx.local.name.as_str()),
+            Plan::Give => (ctx.local.name.as_str(), peer.name.as_str()),
         };
         lines.push(format!("plan: {from} disconnects it, confirms, then {to} connects it; {from} reconnects it if {to} fails"));
         let holder_ok = match plan {
-            HandoffPlan::Take => connected_there,
-            HandoffPlan::Give => here.connected,
+            Plan::Take => connected_there,
+            Plan::Give => here.connected,
         };
         let target_paired = match plan {
-            HandoffPlan::Take => here.paired,
-            HandoffPlan::Give => paired_there,
+            Plan::Take => here.paired,
+            Plan::Give => paired_there,
         };
         if !holder_ok {
             lines.push(format!("warning: {from} does not have it connected now; the real handoff would be refused"));
@@ -152,28 +145,21 @@ pub fn handoff(ctx: &Ctx, addresses: &[SocketAddr], peer: &PeerRecord, device: &
     let mut id = [0u8; 16];
     (ctx.entropy)().fill(&mut id);
     let id = HandoffId(id);
-    let now = runner.now_ms();
-    let started = match plan {
-        HandoffPlan::Take => runner.manager.take(id, device.address, device.kind, now),
-        HandoffPlan::Give => runner.manager.give(id, device.address, device.kind, now),
-    };
-    let actions = started.map_err(|reason| reason.to_string())?;
-    let mut ignored = Vec::new();
-    runner.apply(actions, &mut ignored);
+    runner.start(id, device.address, device.kind, plan).map_err(|reason| reason.to_string())?;
     let t = ctx.timeouts;
     let limit = Duration::from_millis(t.ready_ms + t.await_released_ms + t.acquire_ms + t.await_taken_ms + t.reclaim_ms);
     let finished = runner.run_until_finished(id, limit).ok_or("the handoff did not finish in time")?;
-    let _ = runner.link.send(&Message::Bye);
+    runner.close();
     // Already connected here (multipoint headphones) and the peer has no
     // link to release: the device is where the user wants it.
-    let already_here = plan == HandoffPlan::Take && here.connected && finished.outcome == Outcome::Refused(Reason::NotHolder);
+    let already_here = plan == Plan::Take && here.connected && finished.outcome == Outcome::Refused(Reason::NotHolder);
     if already_here {
         lines.push(format!("{} is already connected here and not on {}", device.name, peer.name));
     } else {
         lines.push(describe(finished.outcome, finished.role));
     }
     let success = finished.outcome == Outcome::Moved || already_here;
-    if !success && device.kind == DeviceKind::Hid && plan == HandoffPlan::Take {
+    if !success && device.kind == DeviceKind::Hid && plan == Plan::Take {
         lines.extend(hid_fallback(&device.name));
     }
     Ok(HandoffReport { lines, success })
@@ -193,14 +179,14 @@ pub fn hid_fallback(name: &str) -> Vec<String> {
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use peer_link::device::FakeDevices;
-    use peer_link::entropy::TestEntropy;
-    use peer_link::handoff::Role;
-    use peer_link::{DeviceAddress, MemoryKeyStore, PeerId};
-
+    use super::super::BoxedEntropy;
     use super::*;
+    use crate::device::FakeDevices;
+    use crate::entropy::TestEntropy;
+    use crate::handoff::Role;
+    use crate::{DeviceAddress, MemoryKeyStore, PeerId};
 
-    const KB: DeviceAddress = DeviceAddress([0x04, 0x52, 0xc7, 0, 0, 1]);
+    const KB: DeviceAddress = DeviceAddress([0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]);
 
     fn kb(connected: bool) -> DeviceInfo {
         DeviceInfo { address: KB, name: "Magic Keyboard".into(), kind: DeviceKind::Hid, paired: true, connected }
@@ -254,7 +240,7 @@ mod tests {
 
         let (addr, served) = listen(&b);
         let peer = a.store.peers().unwrap().remove(0);
-        let report = handoff(&a, &[addr], &peer, &kb(false), HandoffPlan::Take, false).unwrap();
+        let report = handoff(&a, &[addr], &peer, &kb(false), Plan::Take, false).unwrap();
         assert!(report.success, "{:?}", report.lines);
         assert!(a_dev.is_connected(KB) && !b_dev.is_connected(KB));
         let f = served.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -268,7 +254,7 @@ mod tests {
         pair(&a, &b);
         let (addr, _) = listen(&b);
         let peer = a.store.peers().unwrap().remove(0);
-        let report = handoff(&a, &[addr], &peer, &kb(false), HandoffPlan::Take, true).unwrap();
+        let report = handoff(&a, &[addr], &peer, &kb(false), Plan::Take, true).unwrap();
         assert!(report.success, "{:?}", report.lines);
         assert!(report.lines.iter().any(|l| l.contains("Desk: paired yes, connected yes")));
         assert!(a_dev.calls().is_empty() && b_dev.calls().is_empty());
@@ -278,11 +264,11 @@ mod tests {
     fn failed_take_over_rolls_back_and_prints_the_hid_fallback() {
         let (a, a_dev) = ctx(0x10, "Laptop", false, 5);
         let (b, b_dev) = ctx(0xf0, "Desk", true, 6);
-        a_dev.fail_connect(KB, peer_link::DeviceError::Os(-1));
+        a_dev.fail_connect(KB, crate::DeviceError::Os(-1));
         pair(&a, &b);
         let (addr, served) = listen(&b);
         let peer = a.store.peers().unwrap().remove(0);
-        let report = handoff(&a, &[addr], &peer, &kb(false), HandoffPlan::Take, false).unwrap();
+        let report = handoff(&a, &[addr], &peer, &kb(false), Plan::Take, false).unwrap();
         assert!(!report.success);
         assert!(report.lines.iter().any(|l| l.contains("cable")));
         assert!(b_dev.is_connected(KB));
@@ -297,7 +283,7 @@ mod tests {
         pair(&a, &b);
         let (addr, _) = listen(&b);
         let peer = a.store.peers().unwrap().remove(0);
-        let report = handoff(&a, &[addr], &peer, &kb(true), HandoffPlan::Take, false).unwrap();
+        let report = handoff(&a, &[addr], &peer, &kb(true), Plan::Take, false).unwrap();
         assert!(report.success, "{:?}", report.lines);
         assert!(a_dev.is_connected(KB) && !b_dev.is_connected(KB));
     }
@@ -309,7 +295,7 @@ mod tests {
         pair(&a, &b);
         let (addr, _) = listen(&b);
         let peer = a.store.peers().unwrap().remove(0);
-        let report = handoff(&a, &[addr], &peer, &kb(true), HandoffPlan::Take, false).unwrap();
+        let report = handoff(&a, &[addr], &peer, &kb(true), Plan::Take, false).unwrap();
         assert!(report.success);
         assert!(report.lines[0].contains("already connected here"), "{:?}", report.lines);
         assert!(!b_dev.is_connected(KB));
@@ -322,7 +308,7 @@ mod tests {
         pair(&a, &b);
         let (addr, _) = listen(&b);
         let peer = a.store.peers().unwrap().remove(0);
-        let report = handoff(&a, &[addr], &peer, &kb(true), HandoffPlan::Give, false).unwrap();
+        let report = handoff(&a, &[addr], &peer, &kb(true), Plan::Give, false).unwrap();
         assert!(report.success, "{:?}", report.lines);
         assert!(!a_dev.is_connected(KB) && b_dev.is_connected(KB));
     }
@@ -345,8 +331,8 @@ mod tests {
         let (a, _) = ctx(0x10, "Laptop", false, 11);
         let (b, b_dev) = ctx(0xf0, "Desk", true, 12);
         let (addr, _) = listen(&b);
-        let fake_peer = PeerRecord { id: b.local.id, name: "Desk".into(), key: peer_link::PairingKey([1; 32]) };
-        assert!(handoff(&a, &[addr], &fake_peer, &kb(false), HandoffPlan::Take, false).is_err());
+        let fake_peer = PeerRecord { id: b.local.id, name: "Desk".into(), key: crate::PairingKey([1; 32]) };
+        assert!(handoff(&a, &[addr], &fake_peer, &kb(false), Plan::Take, false).is_err());
         assert!(b_dev.calls().is_empty());
     }
 }

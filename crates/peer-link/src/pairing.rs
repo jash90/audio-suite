@@ -3,6 +3,8 @@
 //! confirmation keys and the pairing key, HMAC-SHA256 key confirmation
 //! checked in constant time.
 
+use std::sync::{Arc, Mutex};
+
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
@@ -69,30 +71,57 @@ impl Drop for OneTimeCode {
 }
 
 /// The responder's open pairing window: one code, one attempt, an expiry.
-#[derive(Debug)]
+///
+/// Clones share one window, so a listener that hands a clone to every
+/// accepted connection still gives the code out once: a session `Hello`
+/// from an already paired peer does not touch it, the first pairing
+/// `Hello` burns it.
+#[derive(Debug, Clone)]
 pub struct PairingWindow {
+    inner: Arc<Mutex<WindowState>>,
+}
+
+#[derive(Debug)]
+struct WindowState {
     code: Option<OneTimeCode>,
     expires_at_ms: u64,
 }
 
 impl PairingWindow {
     pub fn open(code: OneTimeCode, now_ms: u64) -> Self {
-        Self { code: Some(code), expires_at_ms: now_ms.saturating_add(CODE_LIFETIME_MS) }
+        let state = WindowState { code: Some(code), expires_at_ms: now_ms.saturating_add(CODE_LIFETIME_MS) };
+        Self { inner: Arc::new(Mutex::new(state)) }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, WindowState> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Open and not expired; does not use the code up.
     pub fn is_open(&self, now_ms: u64) -> bool {
-        self.code.is_some() && now_ms < self.expires_at_ms
+        let state = self.state();
+        state.code.is_some() && now_ms < state.expires_at_ms
+    }
+
+    /// When the code stops working (the clock of `open`).
+    pub fn expires_at_ms(&self) -> u64 {
+        self.state().expires_at_ms
     }
 
     /// Hands out the code for one attempt and burns it, whatever the
     /// attempt's outcome.
-    pub fn take_attempt(&mut self, now_ms: u64) -> Result<OneTimeCode, Reason> {
-        if !self.is_open(now_ms) {
-            self.code = None;
+    pub fn take_attempt(&self, now_ms: u64) -> Result<OneTimeCode, Reason> {
+        let mut state = self.state();
+        if !(state.code.is_some() && now_ms < state.expires_at_ms) {
+            state.code = None;
             return Err(Reason::NotPairing);
         }
-        self.code.take().ok_or(Reason::NotPairing)
+        state.code.take().ok_or(Reason::NotPairing)
+    }
+
+    /// Burns the code without an attempt (the user closed the window).
+    pub fn close(&self) {
+        self.state().code = None;
     }
 }
 
@@ -311,13 +340,26 @@ mod tests {
     }
 
     #[test]
+    fn clones_share_one_attempt_and_close_burns_the_code() {
+        let w = PairingWindow::open(OneTimeCode::parse("123456").unwrap(), 0);
+        let other = w.clone();
+        assert!(other.take_attempt(1).is_ok());
+        assert_eq!(w.take_attempt(2), Err(Reason::NotPairing));
+        assert!(!w.is_open(3) && !other.is_open(3));
+        let closed = PairingWindow::open(OneTimeCode::parse("654321").unwrap(), 0);
+        assert_eq!(closed.expires_at_ms(), CODE_LIFETIME_MS);
+        closed.clone().close();
+        assert_eq!(closed.take_attempt(1), Err(Reason::NotPairing));
+    }
+
+    #[test]
     fn window_gives_one_attempt_and_expires() {
         let code = OneTimeCode::parse("123456").unwrap();
-        let mut w = PairingWindow::open(code.clone(), 1_000);
+        let w = PairingWindow::open(code.clone(), 1_000);
         assert!(w.is_open(1_000));
         assert_eq!(w.take_attempt(2_000).unwrap(), code);
         assert_eq!(w.take_attempt(2_001), Err(Reason::NotPairing));
-        let mut late = PairingWindow::open(code, 0);
+        let late = PairingWindow::open(code, 0);
         assert!(!late.is_open(CODE_LIFETIME_MS));
         assert_eq!(late.take_attempt(CODE_LIFETIME_MS), Err(Reason::NotPairing));
     }

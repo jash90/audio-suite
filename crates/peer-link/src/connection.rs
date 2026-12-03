@@ -260,7 +260,7 @@ impl Connection {
         match purpose {
             Purpose::Pair => {
                 // The first pairing attempt uses the code up, whatever happens next.
-                let code = window.as_mut().ok_or(Error::Refused(Reason::NotPairing))?.take_attempt(now_ms).map_err(Error::Refused)?;
+                let code = window.as_ref().ok_or(Error::Refused(Reason::NotPairing))?.take_attempt(now_ms).map_err(Error::Refused)?;
                 let start = PairStart::new(PairRole::Responder, &code, peer_id, self.local.id, entropy);
                 let hello = self.hello(Purpose::Pair);
                 self.hello_r = hello.encode();

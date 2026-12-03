@@ -150,6 +150,16 @@ impl HandoffManager {
         self.active.is_empty()
     }
 
+    /// A handoff of `address` is running (including undoing a late connect).
+    pub fn is_busy(&self, address: DeviceAddress) -> bool {
+        self.active.contains_key(&address)
+    }
+
+    /// The id of the running handoff of `address`.
+    pub fn active_id(&self, address: DeviceAddress) -> Option<HandoffId> {
+        self.active.get(&address).map(|h| h.id)
+    }
+
     /// The earliest deadline, for the caller's timer.
     pub fn next_deadline(&self) -> Option<u64> {
         self.active.values().filter_map(Handoff::deadline).min()

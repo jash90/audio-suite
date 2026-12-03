@@ -11,6 +11,9 @@ publish.workspace = true
 default = []
 # The OS random number generator (`getrandom`) as an `Entropy` source.
 os-rng = ["dep:getrandom"]
+# The blocking I/O shell over std::net: sessions, the handoff runner, the
+# long-lived node (listener, reconnecting sessions per peer). Reads the clock.
+net = []
 # Deterministic `TestEntropy` for tests in other crates.
 test-support = []
 # macOS adapters: keychain (Security.framework) and IOBluetooth device control.
