@@ -1425,6 +1425,24 @@ fn the_internet_quality_is_saved_sent_and_used_at_the_next_start() {
 }
 
 #[test]
+fn an_internet_quality_a_phone_picks_is_saved() {
+    let (mut core, store, _) = core();
+    core.start_sending(None).unwrap();
+    core.state();
+    core.engine.sender.as_mut().unwrap().status.internet_quality = InternetQuality::Saver;
+    core.state();
+    assert_eq!(saved(&store).internet_quality, "saver", "the phone's pick is kept");
+    // A pick here is saved at once; the sender may still report the old
+    // rung for a poll, which must not undo it.
+    core.set_internet_quality("high").unwrap();
+    core.state();
+    assert_eq!(saved(&store).internet_quality, "high");
+    core.engine.sender.as_mut().unwrap().status.internet_quality = InternetQuality::Floor;
+    core.stop_sending().unwrap();
+    assert_eq!(saved(&store).internet_quality, "floor", "a pick just before the stop");
+}
+
+#[test]
 fn the_tailnet_address_book_is_kept_across_starts() {
     let (mut core, store, _) = core();
     core.start_sending(None).unwrap();

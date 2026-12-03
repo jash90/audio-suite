@@ -9,6 +9,9 @@
 //!   Silence is normal when nothing plays, so it counts only while an app
 //!   plays to "iPhone (Mac Audio Bridge)" (`DeviceIsRunningSomewhere`) and
 //!   nothing audible arrived for [`RECORDING_GRACE`] seconds of the run.
+//!   "Running" means an app has the device open, not that it plays sound
+//!   (a call app idles with its output running), so the warning reads as a
+//!   possibility, not a verdict.
 //!
 //! Pure logic; the engine supplies the device check.
 
@@ -48,8 +51,8 @@ pub fn local_network_view() -> PermissionView {
 pub fn recording_view() -> PermissionView {
     PermissionView {
         kind: "recording".into(),
-        title: "No sound is captured".into(),
-        detail: "An app plays to iPhone (Mac Audio Bridge), but only silence arrives. Allow Audio Suite in System Settings → Privacy & Security → Screen & System Audio Recording."
+        title: "Only silence is captured".into(),
+        detail: "An app has iPhone (Mac Audio Bridge) open, but only silence arrives. If it is playing and the phone hears nothing, allow Audio Suite in System Settings → Privacy & Security → Screen & System Audio Recording."
             .into(),
         settings_url: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture".into(),
     }

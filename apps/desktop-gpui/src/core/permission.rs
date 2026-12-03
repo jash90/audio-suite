@@ -4,10 +4,14 @@
 //! feed line.
 
 use crate::core::command::Command;
+use crate::core::status::Status;
 use crate::core::view_model::Snapshot;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PermissionVm {
+    /// A problem when it surely blocks (Local Network); attention when it
+    /// may be a false alarm (silence from a bridge an app holds open).
+    pub status: Status,
     pub title: String,
     pub detail: String,
     /// Opens the System Settings pane that fixes it.
@@ -23,6 +27,11 @@ pub fn permission_vm(snapshot: &Snapshot) -> Option<PermissionVm> {
         .permission
         .as_ref()
         .map(|p| PermissionVm {
+            status: if p.kind == "recording" {
+                Status::Attention
+            } else {
+                Status::Problem
+            },
             title: p.title.clone(),
             detail: p.detail.clone(),
             command: Command::OpenSystemSettings(p.settings_url.clone()),
@@ -51,6 +60,14 @@ pub mod tests {
         assert_eq!(permission_vm(&rich_snapshot()), None);
         let vm = permission_vm(&permission_snapshot()).unwrap();
         assert_eq!(vm.title, "Local Network access is off");
+        assert_eq!(vm.status, Status::Problem);
+        let mut s = rich_snapshot();
+        s.ui.sender.permission = Some(suite_desktop_core::permissions::recording_view());
+        assert_eq!(
+            permission_vm(&s).unwrap().status,
+            Status::Attention,
+            "it may be a false alarm"
+        );
         let Command::OpenSystemSettings(url) = vm.command else {
             panic!()
         };

@@ -84,10 +84,13 @@ impl ActivityHold for SystemHold {
     }
 }
 
-/// No App Nap here.
+/// No App Nap here. (Not a unit struct, so `SystemHold::default()` reads
+/// the same on every target.)
 #[cfg(not(target_os = "macos"))]
 #[derive(Default)]
-pub struct SystemHold;
+pub struct SystemHold {
+    _none: (),
+}
 
 #[cfg(not(target_os = "macos"))]
 impl ActivityHold for SystemHold {

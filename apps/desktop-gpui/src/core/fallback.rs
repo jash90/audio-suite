@@ -74,7 +74,7 @@ pub fn fallback_sections(snapshot: &Snapshot, feed: &ActivityFeed) -> Vec<Fallba
     }];
     if let Some(p) = crate::core::permission::permission_vm(snapshot) {
         rows.push(
-            row("permission", Area::Send, Status::Problem, p.title, p.detail)
+            row("permission", Area::Send, p.status, p.title, p.detail)
                 .action(crate::core::permission::OPEN_SETTINGS, p.command),
         );
     }

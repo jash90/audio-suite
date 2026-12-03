@@ -5,7 +5,6 @@ use gpui::{div, prelude::*, px, AnyElement, Entity};
 use gpui_kit::component::button::ButtonVariants as _;
 
 use crate::core::permission::{PermissionVm, OPEN_SETTINGS};
-use crate::core::status::Status;
 use crate::ui::forms::command_button;
 use crate::ui::model::AppModel;
 use crate::ui::theme::Tokens;
@@ -18,7 +17,7 @@ pub fn permission_banner(vm: &PermissionVm, model: &Entity<AppModel>, t: &Tokens
         .gap(px(6.))
         .child(banner(
             "permission",
-            Status::Problem,
+            vm.status,
             vm.title.clone(),
             vm.detail.clone(),
             t,

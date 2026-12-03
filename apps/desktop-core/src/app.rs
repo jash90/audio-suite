@@ -54,6 +54,9 @@ pub struct AppCore<E, S, L> {
     /// The [`SenderSelection::generation`] the settings follow (`None`:
     /// no sender running).
     selection_seen: Option<u64>,
+    /// The running sender's Internet quality at the last poll (`None`: no
+    /// sender polled yet).
+    internet_quality_seen: Option<InternetQuality>,
     /// Why the last settings write failed (`None`: it succeeded).
     save_error: Option<String>,
     /// Why the Bluetooth idle listener could not start at launch.
@@ -112,6 +115,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             packets_per_second: 0.0,
             media_note: None,
             selection_seen: None,
+            internet_quality_seen: None,
             save_error: None,
             bt_idle_error: None,
             artwork: None,
@@ -187,7 +191,8 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         if let Some(snapshot) = &snapshot {
             self.follow_selection(&snapshot.selection);
             let output = self.adopt_output(snapshot);
-            if self.adopt_book(snapshot) || output {
+            let quality = self.adopt_internet_quality(snapshot);
+            if self.adopt_book(snapshot) || output || quality {
                 self.save();
             }
         }
@@ -276,10 +281,26 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         let last = if self.engine.sender_running() { self.engine.sender_snapshot() } else { None };
         let output = self.follow_running && last.as_ref().is_some_and(|s| self.adopt_output(s));
         let book = last.as_ref().is_some_and(|s| self.adopt_book(s));
+        let quality = last.as_ref().is_some_and(|s| self.adopt_internet_quality(s));
         let changed = self.engine.stop_sender().is_some_and(|selection| self.adopt_selection(&selection));
         self.selection_seen = None;
+        self.internet_quality_seen = None;
         self.follow_running = false;
-        changed || output || book
+        changed || output || book || quality
+    }
+
+    /// An Internet quality a phone picked goes to the settings, so the next
+    /// start keeps it. Only a change in the sender counts: a pick made here
+    /// is saved at once and may reach the sender a poll later. True when
+    /// the settings changed.
+    fn adopt_internet_quality(&mut self, snapshot: &SenderSnapshot) -> bool {
+        let now = snapshot.status.internet_quality;
+        let before = self.internet_quality_seen.replace(now);
+        if before.map_or(true, |b| b == now) || self.settings.internet_quality() == now {
+            return false;
+        }
+        self.settings.internet_quality = now.raw_value().to_owned();
+        true
     }
 
     /// The tailnet address book the sender learnt goes to the settings, so

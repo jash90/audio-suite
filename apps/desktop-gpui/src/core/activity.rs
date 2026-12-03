@@ -212,7 +212,7 @@ fn permission_observe(feed: &mut ActivityFeed, next: &Snapshot, at: f64) {
             let shown = feed.events.iter().any(|e| e.key == Some("permission") && e.title == p.title);
             if !shown {
                 feed.push(
-                    draft(Status::Problem, Area::Send, p.title, p.detail)
+                    draft(p.status, Area::Send, p.title, p.detail)
                         .key("permission")
                         .primary(crate::core::permission::OPEN_SETTINGS, p.command),
                     at,
