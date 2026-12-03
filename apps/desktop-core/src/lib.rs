@@ -9,10 +9,12 @@
 //! or a webview.
 
 pub mod app;
+pub mod bt_idle;
 pub mod driver;
 pub mod engine;
 pub mod live;
 pub mod model;
+pub mod peers;
 pub mod settings;
 pub mod tray;
 

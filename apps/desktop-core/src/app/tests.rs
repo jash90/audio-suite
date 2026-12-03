@@ -112,6 +112,15 @@ struct FakeEngine {
     /// A phone's Connect the next started engine applies before anything
     /// polls it.
     connect_on_start: Option<String>,
+    /// The parsed `tailscale status` the peer picker reads.
+    tailscale_status: Option<bridge_proto::tailscale::TailscaleStatus>,
+    /// Bluetooth idle listener: timeouts it was started with, stops, whether
+    /// it supports the platform, and a start that fails.
+    bt_starts: Vec<f64>,
+    bt_stops: usize,
+    bt_supported: bool,
+    bt_fail: Option<String>,
+    bt_report: crate::bt_idle::BtIdleReport,
 }
 
 impl Engine for FakeEngine {
@@ -197,6 +206,25 @@ impl Engine for FakeEngine {
     }
     fn tailscale(&mut self) -> TailscaleState {
         self.tailscale.clone()
+    }
+    fn tailscale_status(&mut self) -> Option<bridge_proto::tailscale::TailscaleStatus> {
+        self.tailscale_status.clone()
+    }
+    fn bt_idle_supported(&self) -> bool {
+        self.bt_supported
+    }
+    fn bt_idle_start(&mut self, minutes: f64) -> Result<(), String> {
+        if let Some(why) = &self.bt_fail {
+            return Err(why.clone());
+        }
+        self.bt_starts.push(minutes);
+        Ok(())
+    }
+    fn bt_idle_stop(&mut self) {
+        self.bt_stops += 1;
+    }
+    fn bt_idle_report(&mut self) -> crate::bt_idle::BtIdleReport {
+        self.bt_report.clone()
     }
     fn media_note(&self) -> Option<String> {
         self.media_note_asks.set(self.media_note_asks.get() + 1);
@@ -1312,4 +1340,116 @@ fn choosing_default_input_on_purpose_is_kept() {
     core.start_sending(None).unwrap();
     let start = core.engine().calls.iter().rev().find(|c| c.starts_with("start_sender")).unwrap().clone();
     assert!(start.contains("device: None"), "{start}");
+}
+
+// MARK: - Tailnet peers
+
+const FAKE_TAILNET: &str = r#"{"BackendState":"Running","Self":{"TailscaleIPs":["100.64.0.1"]},"Peer":{
+    "k1":{"ID":"n1","HostName":"peer-a","DNSName":"peer-a.tailnet-example.ts.net.","OS":"android","TailscaleIPs":["100.64.0.10"],"Online":true},
+    "k2":{"ID":"n2","HostName":"peer-b","DNSName":"peer-b.tailnet-example.ts.net.","OS":"iOS","TailscaleIPs":["100.64.0.20"],"Online":false}}}"#;
+
+#[test]
+fn the_window_lists_tailnet_peers_and_a_pick_is_a_valid_manual_address() {
+    let (mut core, store, _) = core();
+    assert!(core.state().internet.peers.is_empty(), "no Tailscale answer: no peers");
+    core.engine.tailscale_status = bridge_proto::tailscale::TailscaleStatus::parse(FAKE_TAILNET.as_bytes());
+    let peers = core.state().internet.peers;
+    assert_eq!(peers.iter().map(|p| (p.name.as_str(), p.online)).collect::<Vec<_>>(), [("peer-a", true), ("peer-b", false)]);
+    // The window fills the field with the peer's address and presses Use.
+    let state = core.use_manual_address(&peers[0].address).unwrap();
+    assert_eq!(state.internet.manual_address.as_deref(), Some("100.64.0.10:49000"));
+    assert_eq!(saved(&store).manual_address.as_deref(), Some("100.64.0.10:49000"));
+    // The manual address validation is unchanged: names are still refused.
+    assert!(core.use_manual_address(&peers[0].dns_name).is_err());
+}
+
+// MARK: - Bluetooth idle
+
+#[test]
+fn bluetooth_idle_is_off_until_toggled_and_the_choice_is_saved() {
+    let (mut core, store, _) = core();
+    core.engine.bt_supported = true;
+    let view = core.state().bluetooth_idle;
+    assert!(view.supported && !view.enabled);
+    assert_eq!(view.minutes, 10.0);
+    assert_eq!(view.status, "Bluetooth idle disconnect: off");
+    assert!(core.engine.bt_starts.is_empty(), "nothing starts on its own");
+
+    let view = core.set_bt_idle(true, 25.0).unwrap().bluetooth_idle;
+    assert!(view.enabled);
+    assert_eq!(view.minutes, 25.0);
+    assert_eq!(core.engine.bt_starts, [25.0]);
+    assert!(saved(&store).bt_idle_enabled);
+    assert_eq!(saved(&store).bt_idle_minutes, 25.0);
+
+    // A new timeout restarts the listener with it.
+    core.set_bt_idle(true, 5.0).unwrap();
+    assert_eq!(core.engine.bt_starts, [25.0, 5.0]);
+
+    let view = core.set_bt_idle(false, 5.0).unwrap().bluetooth_idle;
+    assert!(!view.enabled);
+    assert_eq!(core.engine.bt_stops, 1);
+    assert!(!saved(&store).bt_idle_enabled);
+    assert_eq!(saved(&store).bt_idle_minutes, 5.0, "the timeout is kept");
+}
+
+#[test]
+fn bluetooth_idle_refuses_a_bad_timeout_and_changes_nothing() {
+    let (mut core, store, _) = core();
+    for bad in [0.0, 0.5, 241.0, f64::NAN, f64::INFINITY] {
+        assert!(core.set_bt_idle(true, bad).is_err(), "{bad}");
+    }
+    assert!(core.engine.bt_starts.is_empty());
+    assert!(store.saved.lock().unwrap().is_none());
+}
+
+#[test]
+fn a_failed_listener_start_leaves_it_off_and_reports_why() {
+    let (mut core, store, _) = core();
+    core.engine.bt_fail = Some("no CoreAudio".into());
+    assert_eq!(core.set_bt_idle(true, 10.0).unwrap_err(), "no CoreAudio");
+    assert!(!saved(&store).bt_idle_enabled);
+    assert!(!core.state().bluetooth_idle.enabled);
+}
+
+#[test]
+fn the_listener_resumes_at_launch_only_when_it_was_left_on() {
+    let store = MemoryStore { initial: Settings { bt_idle_enabled: true, bt_idle_minutes: 20.0, ..Settings::default() }, ..MemoryStore::default() };
+    let mut resumed: Core = AppCore::new(FakeEngine::default(), store.clone(), FakeLogin::default());
+    resumed.engine.bt_supported = true;
+    resumed.resume_bt_idle();
+    assert_eq!(resumed.engine.bt_starts, [20.0]);
+
+    let (mut idle, _, _) = self::core();
+    idle.resume_bt_idle();
+    assert!(idle.engine.bt_starts.is_empty());
+}
+
+#[test]
+fn a_failed_resume_keeps_the_setting_and_shows_the_error() {
+    let store = MemoryStore { initial: Settings { bt_idle_enabled: true, ..Settings::default() }, ..MemoryStore::default() };
+    let mut core: Core = AppCore::new(FakeEngine::default(), store, FakeLogin::default());
+    core.engine.bt_supported = true;
+    core.engine.bt_fail = Some("no CoreAudio".into());
+    core.resume_bt_idle();
+    let view = core.state().bluetooth_idle;
+    assert!(view.enabled, "the choice survives a failed start");
+    assert_eq!(view.error.as_deref(), Some("no CoreAudio"));
+    assert!(view.status.contains("stopped"));
+}
+
+#[test]
+fn the_menu_line_follows_the_listener() {
+    use bt_idle::{IdlePhase, IdleStatus};
+    let (mut core, _, _) = core();
+    core.engine.bt_supported = true;
+    assert_eq!(core.bt_idle_menu_line(), "Bluetooth idle disconnect: off");
+    core.set_bt_idle(true, 10.0).unwrap();
+    core.engine.bt_report = crate::bt_idle::BtIdleReport {
+        running: true,
+        status: IdleStatus { phase: IdlePhase::Counting, devices: vec!["Test Headphones".into()], remaining_seconds: Some(300.0) },
+        error: None,
+    };
+    assert_eq!(core.bt_idle_menu_line(), "Test Headphones disconnects in 5 min");
+    assert_eq!(core.state().bluetooth_idle.status, "Test Headphones disconnects in 5 min");
 }

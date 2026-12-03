@@ -170,6 +170,42 @@ function renderInternet(i) {
   if (document.activeElement !== input && !input.dataset.dirty) input.value = i.manualAddress ?? "";
   $("manual-tag").textContent = i.manualInUse ? "in use" : i.useManualAddress ? "chosen" : "";
   $("manual-back").hidden = !i.useManualAddress;
+  renderPeers(i.peers ?? []);
+}
+
+// The tailnet peers: a pick fills the manual address with the peer's IP
+// and applies it like a typed one. Rebuilt only when the list changes, so
+// a poll cannot swallow a click.
+let peersKey = null;
+function renderPeers(peers) {
+  const key = JSON.stringify(peers);
+  if (key === peersKey) return;
+  peersKey = key;
+  const list = $("peers");
+  list.replaceChildren();
+  if (!peers.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "No Tailscale devices (Tailscale is not running).";
+    list.append(li);
+    return;
+  }
+  for (const peer of peers) {
+    const li = document.createElement("li");
+    li.title = peer.dnsName || peer.name;
+    if (!peer.online) li.className = "offline";
+    const name = document.createElement("span");
+    name.textContent = peer.name;
+    const tag = document.createElement("span");
+    tag.className = "tag";
+    tag.textContent = `${peer.address}${peer.online ? "" : " · offline"}`;
+    li.append(name, tag);
+    li.addEventListener("click", () => {
+      $("manual-address").value = peer.address;
+      useManualAddress();
+    });
+    list.append(li);
+  }
 }
 
 // Shows the saved address again and forgets what was typed (Escape, Back,
@@ -300,12 +336,21 @@ function renderReceiver(r) {
   $("recv-note").hidden = !r.note;
 }
 
+function renderBluetoothIdle(b) {
+  $("bt-idle-settings").hidden = !b.supported;
+  $("bt-idle").checked = b.enabled;
+  const minutes = $("bt-idle-minutes");
+  if (document.activeElement !== minutes) minutes.value = String(b.minutes);
+  $("bt-idle-status").textContent = b.status;
+}
+
 function render(next) {
   state = next;
   renderSender(next.sender, next.settings, next.captureDevices);
   renderInternet(next.internet);
   renderMedia(next.media, next.sender.running);
   renderReceiver(next.receiver);
+  renderBluetoothIdle(next.bluetoothIdle);
   $("login").checked = next.settings.launchAtLogin;
   renderSaveError(next.saveError);
 }
@@ -479,6 +524,11 @@ $("driver-remove").addEventListener("click", () => {
 
 // App.
 $("login").addEventListener("change", (e) => call("set_launch_at_login", { enabled: e.target.checked }));
+function applyBluetoothIdle() {
+  call("set_bt_idle", { enabled: $("bt-idle").checked, minutes: Number($("bt-idle-minutes").value) });
+}
+$("bt-idle").addEventListener("change", applyBluetoothIdle);
+$("bt-idle-minutes").addEventListener("change", applyBluetoothIdle);
 $("quit").addEventListener("click", () => invoke("quit"));
 
 // Poll only while the window is shown (Rust emits this on show; a window

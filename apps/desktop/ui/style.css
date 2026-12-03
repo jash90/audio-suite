@@ -76,3 +76,8 @@ input[type="text"][aria-invalid="true"] { border-color: var(--bad); }
 .card.driver { margin-bottom: 12px; }
 .card.driver .hint { margin: 4px 0 0; }
 .card.driver .row { margin-top: 6px; }
+
+.bt { padding: 6px 14px 0; }
+.bt .hint { margin: 2px 0 6px; }
+input[type="number"] { width: 52px; font: inherit; padding: 2px 4px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--text); }
+.list li.offline { color: var(--muted); }

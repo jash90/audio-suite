@@ -39,11 +39,13 @@ use bridge_engine::{
 };
 use bridge_proto::control::{ControlMessage, ControlProtocol, PhoneHello, SourceStatus};
 use bridge_proto::selection::ReceiverService;
+use bridge_proto::tailscale::TailscaleStatus;
 use discovery::{
     Advertisement, AdvertisementHandle, BrowseEvent, Discovery, MdnsDiscovery, ServiceInstance,
     RECEIVER_SERVICE_TYPE, SOURCE_SERVICE_TYPE,
 };
 
+use crate::bt_idle::{BtIdleReport, BtIdleRunner};
 use crate::engine::{Engine, ReceiverRequest, ReceiverSnapshot, SenderRequest, SenderSnapshot};
 use crate::identity::{device_name, load_or_create_source_id, Identity};
 use crate::model::{CaptureDevice, DeviceKind, MacEntry};
@@ -59,6 +61,8 @@ type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 pub struct LiveEngine {
     jobs: Option<Sender<Job>>,
     thread: Option<JoinHandle<()>>,
+    /// The idle Bluetooth listener (its own thread, not the worker's).
+    bt_idle: BtIdleRunner,
 }
 
 impl LiveEngine {
@@ -70,7 +74,7 @@ impl LiveEngine {
             worker.stop_sender();
             worker.stop_receiver();
         })?;
-        Ok(Self { jobs: Some(jobs), thread: Some(thread) })
+        Ok(Self { jobs: Some(jobs), thread: Some(thread), bt_idle: BtIdleRunner::default() })
     }
 
     /// Runs `job` on the worker and waits for its result (`None`: the
@@ -180,6 +184,30 @@ impl Engine for LiveEngine {
         .unwrap_or_default()
     }
 
+    fn tailscale_status(&mut self) -> Option<TailscaleStatus> {
+        self.call(|w| {
+            w.ensure_tailscale();
+            w.tailscale_status.clone()
+        })
+        .flatten()
+    }
+
+    fn bt_idle_supported(&self) -> bool {
+        self.bt_idle.supported()
+    }
+
+    fn bt_idle_start(&mut self, minutes: f64) -> Result<(), String> {
+        self.bt_idle.start(minutes)
+    }
+
+    fn bt_idle_stop(&mut self) {
+        self.bt_idle.stop();
+    }
+
+    fn bt_idle_report(&mut self) -> BtIdleReport {
+        self.bt_idle.report()
+    }
+
     fn media_note(&self) -> Option<String> {
         media_note()
     }
@@ -249,6 +277,8 @@ struct Worker {
     /// its own monitor for its path decisions).
     tailscale: Option<TailscaleMonitor>,
     tailscale_state: TailscaleState,
+    /// The peers behind it (the last poll that parsed).
+    tailscale_status: Option<TailscaleStatus>,
 }
 
 impl Worker {
@@ -263,6 +293,7 @@ impl Worker {
             receiver: None,
             tailscale: None,
             tailscale_state: TailscaleState::Unknown,
+            tailscale_status: None,
         }
     }
 
@@ -323,7 +354,12 @@ impl Worker {
 
     /// Discovery events, the receiver's control events, the capture check.
     fn pump(&mut self) {
-        if let Some((state, _)) = self.tailscale.as_ref().and_then(TailscaleMonitor::latest) {
+        if let Some((state, status)) = self.tailscale.as_ref().and_then(TailscaleMonitor::latest) {
+            // Peers follow the newest poll that parsed; none when Tailscale
+            // is gone (not installed or not running).
+            if state.is_definite() {
+                self.tailscale_status = status;
+            }
             // A failed poll keeps the last answer (as `InternetMode` does).
             if state.is_definite() || matches!(self.tailscale_state, TailscaleState::Unknown | TailscaleState::ProbeFailed) {
                 self.tailscale_state = state;
