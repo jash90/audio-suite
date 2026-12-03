@@ -45,6 +45,10 @@ pub struct Settings {
     /// Now Playing to the phone and its play / pause / next / previous to
     /// this computer's player (`suite send` without `--no-media-control`).
     pub media_control: bool,
+    /// Write the sender's 1 Hz stats and its events to JSONL files in the
+    /// log folder (`suite send --log-dir`). Off by default; read at the
+    /// next start of the sender.
+    pub stats_log: bool,
     /// Disconnect idle Bluetooth headphones (`bt-idle`) while the app runs.
     /// Off by default; resumed at launch when it was left on.
     pub bt_idle_enabled: bool,
@@ -86,6 +90,7 @@ impl Default for Settings {
             manual_address: None,
             use_manual_address: false,
             media_control: true,
+            stats_log: false,
             bt_idle_enabled: false,
             bt_idle_minutes: BT_IDLE_DEFAULT_MINUTES,
             follow_output: true,
@@ -294,6 +299,7 @@ mod tests {
             manual_address: Some("100.64.0.10:49000".into()),
             use_manual_address: true,
             media_control: false,
+            stats_log: true,
             bt_idle_enabled: true,
             bt_idle_minutes: 25.0,
             follow_output: false,

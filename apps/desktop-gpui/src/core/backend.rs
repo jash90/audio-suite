@@ -206,6 +206,7 @@ where
                     core.set_sender_muted(!muted)
                 }
                 Command::SetMediaControl(enabled) => core.set_media_control(*enabled),
+                Command::SetStatsLog(enabled) => core.set_stats_log(*enabled),
                 Command::RefreshDevices => core.refresh_devices(),
                 Command::SetFollowOutput(enabled) => core.set_follow_output(*enabled),
                 Command::UseIphoneOutput => core.use_iphone_output(),

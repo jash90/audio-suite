@@ -126,6 +126,16 @@ pub fn fallback_sections(snapshot: &Snapshot, feed: &ActivityFeed) -> Vec<Fallba
         )
         .action(if send.media_control { "Turn off" } else { "Turn on" }, Command::SetMediaControl(!send.media_control)),
     );
+    rows.push(
+        row(
+            "stats-log",
+            Area::Send,
+            Status::Info,
+            format!("Stats log: {}", if send.stats_log { "on" } else { "off" }),
+            "Writes sender-stats.jsonl and sender-events.jsonl in the log folder; read at the next start.",
+        )
+        .action(if send.stats_log { "Turn off" } else { "Turn on" }, Command::SetStatsLog(!send.stats_log)),
+    );
     if let Some(mic) = &send.mic {
         let detail = match &mic.note {
             Some(note) => format!("{} · {note}", mic.text),

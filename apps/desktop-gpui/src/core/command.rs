@@ -82,6 +82,8 @@ pub enum Command {
     SetSendVolume(f32),
     ToggleMute,
     SetMediaControl(bool),
+    /// Write the sender's stats and event JSONL files (from the next start).
+    SetStatsLog(bool),
     RefreshDevices,
     // Automatic mode: streams while the Mac's output is the bridge
     SetFollowOutput(bool),
@@ -156,6 +158,7 @@ pub enum CommandKind {
     SetSendVolume,
     ToggleMute,
     SetMediaControl,
+    SetStatsLog,
     RefreshDevices,
     SetFollowOutput,
     UseIphoneOutput,
@@ -194,7 +197,7 @@ pub enum CommandKind {
 }
 
 impl CommandKind {
-    pub const ALL: [CommandKind; 44] = [
+    pub const ALL: [CommandKind; 45] = [
         CommandKind::ToggleSending,
         CommandKind::StartSending,
         CommandKind::StopSending,
@@ -204,6 +207,7 @@ impl CommandKind {
         CommandKind::SetSendVolume,
         CommandKind::ToggleMute,
         CommandKind::SetMediaControl,
+        CommandKind::SetStatsLog,
         CommandKind::RefreshDevices,
         CommandKind::SetFollowOutput,
         CommandKind::UseIphoneOutput,
@@ -271,6 +275,7 @@ impl Command {
             Command::SetSendVolume(_) => CommandKind::SetSendVolume,
             Command::ToggleMute => CommandKind::ToggleMute,
             Command::SetMediaControl(_) => CommandKind::SetMediaControl,
+            Command::SetStatsLog(_) => CommandKind::SetStatsLog,
             Command::RefreshDevices => CommandKind::RefreshDevices,
             Command::SetFollowOutput(_) => CommandKind::SetFollowOutput,
             Command::UseIphoneOutput => CommandKind::UseIphoneOutput,
@@ -320,6 +325,7 @@ impl Command {
             | CommandKind::SetSendVolume
             | CommandKind::ToggleMute
             | CommandKind::SetMediaControl
+            | CommandKind::SetStatsLog
             | CommandKind::RefreshDevices
             | CommandKind::SetFollowOutput
             | CommandKind::UseIphoneOutput
@@ -411,6 +417,8 @@ impl Command {
             Command::ToggleMute => "Mute or unmute the stream".into(),
             Command::SetMediaControl(true) => "Let the phone control this Mac's player".into(),
             Command::SetMediaControl(false) => "Stop the phone controlling this Mac's player".into(),
+            Command::SetStatsLog(true) => "Write the stream's stats log".into(),
+            Command::SetStatsLog(false) => "Stop writing the stream's stats log".into(),
             Command::RefreshDevices => "Look for devices again".into(),
             Command::SetFollowOutput(true) => "Stream automatically when the output is iPhone (Mac Audio Bridge)".into(),
             Command::SetFollowOutput(false) => "Stop streaming automatically".into(),
@@ -589,6 +597,15 @@ pub fn palette_entries(snapshot: &Snapshot, current_look: LookId) -> Vec<Palette
             if media { "Phone controls this Mac's player: turn off" } else { "Phone controls this Mac's player: turn on" },
         )
         .keywords(&["media", "now playing", "play", "pause"]),
+    );
+    let stats_log = ui.settings.stats_log;
+    out.push(
+        entry(
+            Command::SetStatsLog(!stats_log),
+            "Stream",
+            if stats_log { "Stats log: turn off" } else { "Stats log: turn on (from the next start)" },
+        )
+        .keywords(&["log", "stats", "jsonl", "diagnostics"]),
     );
     out.push(entry(Command::RefreshDevices, "Stream", "Look for devices again").keywords(&["refresh", "rescan"]));
     if snapshot.sending() || ui.receiver.running {
