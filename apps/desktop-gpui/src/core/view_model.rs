@@ -2,7 +2,9 @@
 //! `suite-desktop-core` state. No GPUI types; every look renders from these,
 //! so two looks cannot disagree about a label or a status.
 
+use suite_desktop_core::apps::AppsView;
 use suite_desktop_core::driver::{DriverState, DriverView};
+use suite_desktop_core::handoff::PeersView;
 use suite_desktop_core::model::{latency_choices, quality_choices, UiState};
 use suite_desktop_core::Settings;
 
@@ -14,6 +16,10 @@ use crate::core::status::Status;
 pub struct Snapshot {
     pub ui: UiState,
     pub driver: DriverView,
+    /// Per-app volume and EQ (its own lock in the backend).
+    pub apps: AppsView,
+    /// Handoff between Macs (its own lock in the backend).
+    pub peers: PeersView,
 }
 
 impl Snapshot {
@@ -40,6 +46,8 @@ impl Snapshot {
                 can_install: false,
                 can_remove: false,
             },
+            apps: AppsView::default(),
+            peers: PeersView::default(),
         }
     }
 
@@ -507,6 +515,7 @@ pub mod tests {
             can_install: true,
             can_remove: true,
         };
+        crate::core::fixtures::areas(&mut s);
         s
     }
 

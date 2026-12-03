@@ -5,11 +5,14 @@
 //! choice survives new looks being added; an unknown id falls back to the
 //! default look.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::core::window_place::Rect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum LookId {
@@ -59,6 +62,8 @@ impl LookId {
 pub struct WindowSettings {
     /// [`LookId::key`]; `None` or unknown: the default look.
     pub look: Option<String>,
+    /// Where the window was last, per look ([`LookId::key`]).
+    pub windows: BTreeMap<String, Rect>,
 }
 
 impl WindowSettings {
@@ -94,6 +99,14 @@ impl WindowSettingsStore {
         fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
     }
 
+    /// Reads the file, changes it with `change` and writes it back, so the
+    /// look choice and the window places never overwrite each other.
+    pub fn update(&self, change: impl FnOnce(&mut WindowSettings)) -> io::Result<()> {
+        let mut settings = self.load();
+        change(&mut settings);
+        self.save(&settings)
+    }
+
     pub fn save(&self, settings: &WindowSettings) -> io::Result<()> {
         let Some(path) = &self.path else { return Ok(()) };
         if let Some(dir) = path.parent() {
@@ -113,7 +126,7 @@ mod tests {
         for look in LookId::ALL {
             assert_eq!(LookId::from_key(look.key()), Some(look));
         }
-        let settings = WindowSettings { look: Some("orbit-map".into()) };
+        let settings = WindowSettings { windows: BTreeMap::new(), look: Some("orbit-map".into()) };
         assert_eq!(settings.look(), LookId::CommandCentre);
         assert_eq!(WindowSettings::default().look(), LookId::CommandCentre);
     }
@@ -122,15 +135,31 @@ mod tests {
     fn the_choice_survives_a_restart() {
         let dir = std::env::temp_dir().join(format!("suite-gpui-look-{}", std::process::id()));
         let store = WindowSettingsStore::beside(&dir.join("desktop.json"));
-        store.save(&WindowSettings { look: Some(LookId::PlainList.key().into()) }).unwrap();
+        store.save(&WindowSettings { windows: BTreeMap::new(), look: Some(LookId::PlainList.key().into()) }).unwrap();
         assert_eq!(store.load().look(), LookId::PlainList);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn look_and_window_places_do_not_overwrite_each_other() {
+        let dir = std::env::temp_dir().join(format!("suite-gpui-window-{}", std::process::id()));
+        let store = WindowSettingsStore::beside(&dir.join("desktop.json"));
+        let place = Rect::new(40.0, 60.0, 900.0, 600.0);
+        store.update(|s| {
+            s.windows.insert(LookId::PlainList.key().into(), place);
+        })
+        .unwrap();
+        store.update(|s| s.look = Some(LookId::PlainList.key().into())).unwrap();
+        let again = WindowSettingsStore::beside(&dir.join("desktop.json")).load();
+        assert_eq!(again.look(), LookId::PlainList);
+        assert_eq!(again.windows.get("plain-list"), Some(&place));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn memory_store_never_writes() {
         let store = WindowSettingsStore::memory();
-        store.save(&WindowSettings { look: Some("plain-list".into()) }).unwrap();
+        store.save(&WindowSettings { windows: BTreeMap::new(), look: Some("plain-list".into()) }).unwrap();
         assert_eq!(store.load(), WindowSettings::default());
     }
 }

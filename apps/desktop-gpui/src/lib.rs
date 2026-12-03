@@ -16,4 +16,6 @@ mod coverage_tests;
 #[cfg(test)]
 mod forms_tests;
 #[cfg(test)]
+mod form_window_tests;
+#[cfg(test)]
 mod window_tests;

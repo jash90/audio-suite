@@ -8,11 +8,15 @@
 use std::sync::Arc;
 
 use gpui::ActivationPolicy;
+use suite_desktop_core::apps::AppsPanel;
 use suite_desktop_core::driver::DriverManager;
+use suite_desktop_core::handoff;
 use suite_desktop_core::live::LiveEngine;
+use suite_desktop_core::login_item::SystemLoginItem;
 use suite_desktop_core::{AppCore, FileSettingsStore};
 use suite_desktop_gpui::core::backend::{Backend, CoreBackend};
-use suite_desktop_gpui::core::demo::{self, NoLoginItem};
+use suite_desktop_gpui::core::demo;
+use suite_desktop_gpui::core::services::Services;
 use suite_desktop_gpui::core::look_id::WindowSettingsStore;
 use suite_desktop_gpui::ui::{app, tray};
 
@@ -24,12 +28,22 @@ fn demo_backend() -> Arc<dyn Backend> {
 fn live_backend() -> Result<(Arc<dyn Backend>, WindowSettingsStore), String> {
     let settings = FileSettingsStore::default_path().ok_or("no settings directory")?;
     let engine = LiveEngine::start().map_err(|e| format!("could not start the audio engine: {e}"))?;
-    let mut core = AppCore::new(engine, FileSettingsStore::new(settings.clone()), NoLoginItem);
+    // A login item for this binary: the bundle (SMAppService) or, for a
+    // development build, a LaunchAgent of its own.
+    let login = SystemLoginItem::for_current_exe().unwrap_or_else(SystemLoginItem::unavailable);
+    let mut core = AppCore::new(engine, FileSettingsStore::new(settings.clone()), login);
     // As the Tauri shell: automatic mode starts, the Bluetooth idle
     // listener comes back when it was left on.
     core.launch();
     core.resume_bt_idle();
-    let backend = CoreBackend::new(core, Box::new(DriverManager::system()));
+    // Per-app audio and handoff between Macs, as the Tauri shell: handoff
+    // starts on a thread of its own when it was left on (it reads the
+    // keychain).
+    let peers = handoff::system_panel(Some(&settings));
+    let starting = peers.clone();
+    std::thread::spawn(move || starting.start_if_enabled());
+    let services = Services { apps: Box::new(AppsPanel::start(&settings)), handoff: Box::new(peers) };
+    let backend = CoreBackend::new(core, Box::new(DriverManager::system())).with_services(services);
     Ok((Arc::new(backend), WindowSettingsStore::beside(&settings)))
 }
 

@@ -222,7 +222,37 @@ pub fn fallback_row(row: &FallbackRow, model: &Entity<AppModel>, tokens: &Tokens
 
 /// Sections of fallback rows under small headings.
 pub fn fallback_list(sections: &[FallbackSection], model: &Entity<AppModel>, tokens: &Tokens, selected: Option<&str>) -> impl IntoElement {
-    div().flex().flex_col().children(sections.iter().map(|section| {
+    div().flex().flex_col().children(sections.iter().map(|section| fallback_section(section, model, tokens, selected)))
+}
+
+/// One section of fallback rows under its heading; `body` replaces the rows
+/// (a look that shows the area's form there).
+pub fn section_frame(id: &str, title: &str, tokens: &Tokens, body: AnyElement) -> AnyElement {
+    div()
+        .id(ElementId::Name(format!("section-{id}").into()))
+        .role(Role::Group)
+        .aria_label(SharedString::from(title.to_owned()))
+        .test_support()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id(ElementId::Name(format!("heading-{id}").into()))
+                .role(Role::Heading)
+                .px(px(12.))
+                .pt(px(14.))
+                .pb(px(4.))
+                .text_size(px(11.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(hsla(tokens.muted_text))
+                .child(title.to_uppercase()),
+        )
+        .child(div().px(px(12.)).pb(px(8.)).child(body))
+        .into_any_element()
+}
+
+/// One section of fallback rows under a small heading.
+pub fn fallback_section(section: &FallbackSection, model: &Entity<AppModel>, tokens: &Tokens, selected: Option<&str>) -> AnyElement {
         div()
             .id(ElementId::Name(format!("section-{}", section.id).into()))
             .role(Role::List)
@@ -243,5 +273,5 @@ pub fn fallback_list(sections: &[FallbackSection], model: &Entity<AppModel>, tok
                     .child(section.title.to_uppercase()),
             )
             .children(section.rows.iter().map(|row| fallback_row(row, model, tokens, selected == Some(row.id.as_str()))))
-    }))
+            .into_any_element()
 }

@@ -26,6 +26,7 @@ use crate::looks::{Look, LookView};
 use crate::ui::forms::listen::ListenForm;
 use crate::ui::forms::mic_meter::MicMeter;
 use crate::ui::forms::network::NetworkForm;
+use crate::ui::forms::apps::AppsForm;
 use crate::ui::model::{AppModel, ModelEvent};
 use crate::ui::theme::{hsla, tokens, Tokens};
 use crate::ui::widgets::{run_command, status_glyph};
@@ -77,6 +78,8 @@ pub struct CommandCentre {
     pub(crate) listen_form: Entity<ListenForm>,
     pub(crate) network_form: Entity<NetworkForm>,
     pub(crate) mic_meter: Entity<MicMeter>,
+    /// The Apps area's shared form (it keeps a slider per app).
+    pub(crate) apps_form: Entity<AppsForm>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -106,6 +109,7 @@ impl CommandCentre {
                 }
             }),
         ];
+        let apps_form = cx.new(|cx| AppsForm::new(model.clone(), window, cx));
         Self {
             model,
             area: Area::Activity,
@@ -121,6 +125,7 @@ impl CommandCentre {
             listen_form,
             network_form,
             mic_meter,
+            apps_form,
             _subscriptions: subscriptions,
         }
     }

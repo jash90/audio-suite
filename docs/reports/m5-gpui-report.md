@@ -183,17 +183,21 @@ The default look is the "P3 · Command centre" design.
 - **Status bar** (30 px): Send, Listen, Path, Network (Tailscale) and
   Driver with status glyphs; while sending, the live bitrate, packets per
   second and session data; Activity and Inspector toggles.
-- **Other areas** show their purpose, a "coming to this window" banner,
-  and their working rows from the list fallback. For example, Settings
-  shows the driver. Listen and Network have their forms (stage 2).
+- **Every other area places its shared forms** (`ui::forms`) in the main
+  column: Listen and Network (stage 2), Apps the per-app volume and EQ,
+  Devices the Bluetooth handoff between Macs, and Settings the driver
+  card, launch at login, the latency and Bluetooth idle disconnect. The
+  "coming to this window" banner is left for an area added later.
 
 ### Plain list (second look)
-One column made only from the list fallback. Every row shows a status
+One column made from the list fallback. Every row shows a status
 glyph, a title, a detail and its action buttons. Pick lists (device,
 receiver, quality) offer "Change… ⌘K", which opens the palette. J/K, ↩,
 ⌥↩, Escape and the ⌘1…⌘7 jumps work here too. It proves the seam: the
-look is about 130 lines and uses nothing but layers 1 and 2 (stage 2 added
-only the shared mic meter to it).
+look is about 200 lines and uses nothing but layers 1 and 2. Stage 2 added
+the shared mic meter under its rows; in its Now Playing, Apps, Devices and
+Settings sections it places the same shared forms as the command centre
+instead of rows.
 
 ### One command registry
 - `Command` (in `core::command`) is the single list of actions.
@@ -234,7 +238,7 @@ the field and is not also taken as the list's ↩.
 
 | Part | Where | What |
 |---|---|---|
-| Listen | `core/listen.rs`, `ui/forms/listen.rs` | View model (status, headline, Macs with Play here / Play here instead / Stop, latency, volume), palette group "Listen", list rows, feed lines (the receiver's note, no audio for two polls, the Mac streaming elsewhere). |
+| Listen | `core/listen.rs`, `ui/forms/listen.rs` | View model (status, headline, Macs with Play here / Play here instead / Stop, volume; the latency is in Settings), palette group "Listen", list rows, feed lines (the receiver's note, no audio for two polls, the Mac streaming elsewhere). |
 | Network | `core/network.rs`, `ui/forms/network.rs` | Tailscale state, the path, the manual address (typed in the form, or "Stream to an address…" from the palette, a sheet in any look), Use receivers, the tailnet peers (neutral "No Tailscale devices." while the state is unknown), the Internet quality and the profile line. |
 | Mic meter | `core/mic_meter.rs`, `ui/forms/mic_meter.rs` | Its own entity: reads `Backend::mic_level` every 100 ms only while mic audio arrives and the window is open, so only the meter redraws. AccessKit `Meter` with the dB value. |
 | Permissions | `suite-desktop-core` `permissions.rs`, `core/permission.rs`, `ui/forms/permission.rs` | A banner, a palette entry, a list row and a feed line with "Open System Settings" (only `x-apple.systempreferences:` URLs are opened). |
@@ -251,6 +255,10 @@ the field and is not also taken as the list's ↩.
 3. **Implement `Look`** (`src/looks/mod.rs`):
    - `id()` returns your `LookId`;
    - `tokens(dark)` is optional; the standard palette is the default;
+   - `window_size()` is optional: the default size the window opens with
+     the first time in your look, and its minimum (`WindowSize::WIDE`
+     unless you say otherwise; the plain list is `NARROW`). The window
+     comes back at the size and place it was left in each look;
    - `build(model, window, cx)` creates your root view and returns
      `LookView { view, focus }`, where `focus` is the element that gets
      focus back after the palette closes.
@@ -268,19 +276,26 @@ the field and is not also taken as the list's ↩.
      `FocusSearch`) and ignore the others;
    - put `key_context("AudioSuiteList")` on your focusable list so the
      single-letter keys reach it;
-   - for an area with a shared form (`src/ui/forms/`: Listen, Network,
-     the mic meter, the permission banner), create the form entity once
-     and place it; forward J/K and ↩ to its `move_row` / `run_row`. Do not
-     rebuild an area's controls in the look.
+   - **place the shared forms** (`src/ui/forms/`) for each area instead of
+     building controls. `forms::listen::ListenForm`,
+     `forms::network::NetworkForm`, `forms::mic_meter::MicMeter` and
+     `forms::apps::AppsForm` are entities your view creates once and
+     keeps; forward J/K and ↩ to the Listen and Network forms' `move_row`
+     / `run_row`. `forms::now_playing`, `forms::devices`,
+     `forms::settings`, `forms::bt_idle` and
+     `forms::permission::permission_banner` are functions. A look chooses
+     where they go and how wide they are, never what is in them.
 6. **Do not import `suite_desktop_core` or `bridge_*`.** The test
    `looks::tests::looks_do_not_use_desktop_core` checks this; add your
    files to its list.
-7. **Add your look to the tests.** `window_tests.rs`, `forms_tests.rs`
-   and `coverage_tests.rs` loop over `LookId::ALL`, so the palette, "every
-   command runs" and coverage tests cover the new look automatically:
-   `coverage_tests` fails unless the look shows every available area's
-   view model and reaches every command. Add a render test for its own
-   elements.
+7. **Add your look to the tests.** `window_tests.rs`, `forms_tests.rs`,
+   `form_window_tests.rs` and `coverage_tests.rs` loop over
+   `LookId::ALL`, so the palette, "every command runs" and coverage tests
+   cover the new look automatically: `coverage_tests` fails unless the
+   look shows every available area's view model, renders every form in
+   `forms::FORMS` when its area is shown, and reaches every command and
+   every App, Handoff and Preference action. Add a render test for its
+   own elements.
 
 **What you get for free:**
 - the window, the theme (light and dark following the system), and the
@@ -292,10 +307,13 @@ the field and is not also taken as the list's ↩.
 - the activity feed, polling and look persistence;
 - "Switch look" in the palette;
 - the status glyphs, banners, key hints and the whole list fallback, which
-  is a complete working UI on its own.
+  is a complete working UI on its own;
+- the area forms (Now Playing, Apps, Devices, Settings, Bluetooth idle),
+  the text prompt (a pairing code) and the confirmation sheets;
+- the window's place and size per look.
 
 ## Tests
-101 tests in the crate (73 from stage 1):
+133 tests in the crate (73 from stage 1), and 169 in `suite-desktop-core`:
 - **Core (pure):**
   - the command registry: every command is reachable in every look, the
     palette alone runs everything a look could show, the
@@ -310,6 +328,16 @@ the field and is not also taken as the list's ↩.
   - the list fallback, the tray model, the look settings file, and the
     backend over the demo engine (manual and automatic mode, the tray's
     Stop switching the output back).
+  - the area models: Apps (rows per app state, volume clamping, the
+    unsupported and empty states), Devices (devices, Macs, pairing with
+    one join per Mac and a code), Settings (launch at login, latency,
+    Bluetooth idle with an odd saved time, no row without the listener),
+    Now Playing (the track line, untitled, paused, nothing), each with its
+    palette entries;
+  - window placement: first open centred, a saved place restored, an
+    unplugged display, clamping to the minimum and the largest display,
+    a resize after a look switch keeping the saved place;
+  - the default services refuse and say why; the demo apps and handoff.
 - **Theme:**
   - WCAG contrast of text, muted text, button labels, status glyphs (3:1
     on window and sidebar), focus ring and check-mark ink, in light and
@@ -328,8 +356,14 @@ the field and is not also taken as the list's ↩.
     ⌘↩ switching the output to the iPhone;
   - the driver sheet;
   - the accessible names of the tabs, the volume slider and the switch.
+  - the area forms: muting and resetting an app, pairing with a code
+    through the text prompt, the Bluetooth idle and login switches, Now
+    Playing while sending;
+  - the plain list scrolls to the area it goes to, each look gets its own
+    window size back, and a look switch keeps the new look's saved place.
 - **Stage 2 (forms, `forms_tests.rs`, `coverage_tests.rs`):**
-  - Listen: J and ↩ play a Mac, the latency button, "Play here instead",
+  - Listen: J and ↩ play a Mac, "Play here instead", no latency control
+    of its own (it is in Settings),
     the same state in the plain list;
   - Network: J and ↩ stream to a peer, a typed tailnet name in the field
     (E is typed, ↩ submits the field only), an unknown name refused into
@@ -339,28 +373,40 @@ the field and is not also taken as the list's ↩.
     arrives, in both looks, with its `Meter` role and dB value;
   - a permission banner and its fix in both looks, cleared when it ends;
   - App Nap held once while either side streams;
-  - coverage: every look shows every available area's view model and
-    reaches every command kind, over states the demo cannot make.
+  - coverage: every look shows every available area's view
+    model, renders every form when its area is shown, and reaches every
+    command kind and every App, Handoff and Preference action, over states
+    the demo cannot make.
 - **Tray:** the bundled icons decode, and the problem badge changes only
   its corner.
 
 ## Remaining areas (checklist for the next PRs)
 - [x] **Listen** (Receive): the Mac list, Play here / Stop / switch,
-  latency, volume, receiver status lines in the feed (stage 2).
+  volume, receiver status lines in the feed (stage 2). Its latency picker
+  was dropped when Settings got one: one control for one setting.
 - [x] **Network** (stage 2):
   - the Internet section: manual address, `use_receivers`, Internet
     quality;
   - Tailscale peers: the picker from `peers.rs`, as in the Tauri tray
     (#23), and typed MagicDNS names.
-- [ ] **Apps**: per-app volume and EQ (`app-audio`); the Tauri app's
-  `apps.rs` holds the logic to move into the core.
-- [ ] **Devices**: Bluetooth handoff between Macs (`peer-link`).
-- [ ] **Bluetooth idle disconnect**: the settings row plus the menu line
-  (`set_bt_idle`, `bt_idle_menu_line`).
-- [ ] **Now Playing**: artwork and the track line (`AppCore::artwork`).
-- [ ] **Settings**:
-  - launch at login, which needs a `LoginItem` (SMAppService or a
-    LaunchAgent) because the GPUI binary has no Tauri autostart plugin;
+- [x] **Apps**: per-app volume and EQ (`app-audio`). The logic moved from
+  the Tauri app's `apps.rs` into `suite-desktop-core::apps::AppsPanel`;
+  the Tauri app wraps it. A headset or Bluetooth output is still refused
+  before a tap is made.
+- [x] **Devices**: Bluetooth handoff between Macs (`peer-link`), through
+  `suite-desktop-core::handoff::system_panel` (moved from the Tauri app's
+  `peers.rs`). The code from the other Mac is asked for in a text prompt;
+  forgetting a Mac asks first.
+- [x] **Bluetooth idle disconnect**: the switch, the idle time and the
+  status in Settings, and the disabled line above Quit in the tray menu
+  (only where the listener exists).
+- [x] **Now Playing**: the track line and the artwork, fetched by key off
+  the main thread (the bytes stay out of the polled snapshot).
+- [x] **Settings**:
+  - launch at login: `suite-desktop-core::login_item`. From an `.app`
+    bundle it registers the app with `SMAppService`; an unbundled binary
+    gets a LaunchAgent plist (`dev.audiosuite.desktop-gpui`, started with
+    `--background`). The setting is the shared `launch_at_login`;
   - latency defaults.
 - [x] **Talk through iPhone**: the mic level meter (`AppCore::mic_level`,
   read ten times a second only while mic audio arrives; stage 2).
@@ -372,7 +418,9 @@ the field and is not also taken as the list's ↩.
   release script (`scripts/release-macos-tray.sh` builds the Tauri app
   today). After that, retire the Tauri shell.
 - [ ] **A live VoiceOver pass** and a check with Reduce Motion on.
-- [ ] **Window placement**: remember the window size and position.
+- [x] **Window placement**: each look has its default and minimum size
+  (`Look::window_size`); the size and place are kept per look in the
+  window settings file and clamped to the displays on open.
 
 ## Gaps and risks
 - **GPUI snapshot churn.** `gpui-pre` is a weekly snapshot and
@@ -381,8 +429,25 @@ the field and is not also taken as the list's ↩.
 - **Not running beside the Tauri app.** `--live` and the Tauri app would
   both claim the same Bonjour name, control port and settings file. Run
   only one of them. The demo backend is the default for development.
-- **Launch at login is refused** by the native window for now
-  (`NoLoginItem`); the Tauri app's setting stays as it is.
+- **Window position on a look switch.** GPUI can resize an open window
+  but not move it, so a look switch restores that look's size at once and
+  its place the next time the window opens. Until then the window stays
+  where the previous look left it, so only size changes are noted for the
+  new look; its saved place is kept (a look with no saved place takes the
+  window's current one). GPUI also sets the minimum
+  size only when the window opens, so the window's minimum is the
+  smallest of the looks' minimums; a look's own minimum applies to the
+  size it opens or switches to.
+- **Launch at login, until the Tauri app retires.** The setting is shared
+  with the Tauri app, but the switch shows this app's own login item
+  (`LoginItem::is_enabled`, read at start and after each change), so the
+  Tauri app's choice does not show it as on. The Tauri autostart
+  plugin's LaunchAgent (`Audio Suite.plist`) is left as it is; the
+  retire PR should remove it. A bundled SMAppService launch passes no
+  `--background`, so it opens the window; the packaging PR decides.
+- **Latency is set in Settings only** (`PreferenceAction::SetLatency`).
+  Listen shows the measured latency in its status line but has no picker
+  of its own.
 - **The feed is derived from polls.** An event shorter than the poll
   interval (one second) can be missed. `suite-desktop-core` has no event
   stream yet.

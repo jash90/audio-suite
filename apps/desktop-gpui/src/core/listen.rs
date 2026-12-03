@@ -1,14 +1,15 @@
 //! The Listen area (Receive): play another Mac's stream on this Mac. The
 //! view model, its palette entries, its fallback rows and its feed lines,
 //! all from `UiState::receiver`. Every look renders [`listen_vm`]; the core
-//! commands are `AppCore::start_receiving`, `stop_receiving`,
-//! `set_latency` and `set_receiver_volume`.
+//! commands are `AppCore::start_receiving`, `stop_receiving` and
+//! `set_receiver_volume`. The latency is set in Settings only
+//! (`PreferenceAction::SetLatency`), one control for one setting.
 
 use crate::core::activity::{draft, ActivityFeed};
 use crate::core::command::{entry, Area, Command, CommandKind, PaletteEntry};
 use crate::core::fallback::{change_in_palette, row, FallbackSection};
 use crate::core::status::Status;
-use crate::core::view_model::{OptionVm, Snapshot};
+use crate::core::view_model::Snapshot;
 
 /// The palette group of this area.
 pub const GROUP: &str = "Listen";
@@ -38,7 +39,6 @@ pub struct ListenVm {
     pub macs: Vec<MacVm>,
     /// Shown instead of the list while no Mac is found.
     pub empty_text: &'static str,
-    pub latencies: Vec<OptionVm>,
     /// 0 ..= 100.
     pub volume_percent: u8,
     /// The status bar and the sidebar's "Running now" line.
@@ -145,17 +145,6 @@ pub fn listen_vm(snapshot: &Snapshot) -> ListenVm {
         });
     }
 
-    let latencies = ui
-        .latencies
-        .iter()
-        .map(|choice| OptionVm {
-            label: choice.label.clone(),
-            note: None,
-            selected: r.latency == choice.value,
-            command: Command::SetListenLatency(choice.value.clone()),
-        })
-        .collect();
-
     ListenVm {
         running: r.running,
         status,
@@ -164,7 +153,6 @@ pub fn listen_vm(snapshot: &Snapshot) -> ListenVm {
         note: r.note.clone().filter(|n| !n.trim().is_empty()),
         macs,
         empty_text: "Looking for Macs… Macs running Audio Suite on this network show here.",
-        latencies,
         volume_percent: (r.volume.clamp(0.0, 1.0) * 100.0).round() as u8,
         short,
     }
@@ -192,17 +180,6 @@ pub fn palette_entries(snapshot: &Snapshot, out: &mut Vec<PaletteEntry>) {
                 .keywords(&["receive", "stop", "off"]),
         );
     }
-    for latency in &vm.latencies {
-        out.push(
-            entry(
-                latency.command.clone(),
-                GROUP,
-                format!("Listen latency: {}", latency.label),
-            )
-            .keywords(&["buffer", "delay", "jitter", "receive"])
-            .checked(latency.selected),
-        );
-    }
     for percent in VOLUME_STEPS {
         out.push(
             entry(
@@ -222,7 +199,6 @@ pub fn area_of(command: &Command) -> Option<Area> {
         command.kind(),
         CommandKind::StartListening
             | CommandKind::StopListening
-            | CommandKind::SetListenLatency
             | CommandKind::SetListenVolume
     )
     .then_some(Area::Receive)
@@ -273,22 +249,6 @@ pub fn fallback_section(snapshot: &Snapshot) -> FallbackSection {
         );
     }
     let (change, palette) = change_in_palette();
-    let latency = vm
-        .latencies
-        .iter()
-        .find(|l| l.selected)
-        .map(|l| l.label.clone())
-        .unwrap_or_default();
-    rows.push(
-        row(
-            "listen-latency",
-            Area::Receive,
-            Status::Info,
-            format!("Latency: {latency}"),
-            "A running receiver restarts.",
-        )
-        .action(change.clone(), palette.clone()),
-    );
     rows.push(
         row(
             "listen-volume",
@@ -417,7 +377,6 @@ pub mod tests {
         assert_eq!(vm.macs[0].action_label, "Play here");
         assert_eq!(vm.macs[1].note, Some("this Mac"));
         assert_eq!(vm.volume_percent, 50);
-        assert_eq!(vm.latencies.iter().filter(|l| l.selected).count(), 1);
     }
 
     #[test]
@@ -466,19 +425,15 @@ pub mod tests {
     }
 
     #[test]
-    fn palette_offers_every_mac_latency_and_volume() {
+    fn palette_offers_every_mac_and_volume_but_no_latency() {
         let mut out = Vec::new();
         palette_entries(&playing_snapshot(), &mut out);
         let labels: Vec<_> = out.iter().map(|e| e.label.as_str()).collect();
         assert!(labels.contains(&"Stop playing Test Mac (2)"));
         assert!(labels.contains(&"Play Test Mac (1) here"));
         assert!(labels.contains(&"Stop listening"));
-        assert_eq!(
-            out.iter()
-                .filter(|e| e.label.starts_with("Listen latency") && e.checked)
-                .count(),
-            1
-        );
+        // One latency control, in Settings.
+        assert!(!out.iter().any(|e| e.label.contains("atency")));
         assert!(out
             .iter()
             .any(|e| e.label == "Listen volume: 50 %" && e.checked));

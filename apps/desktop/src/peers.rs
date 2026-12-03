@@ -2,22 +2,15 @@
 //! the user's Macs. All logic is in [`PeerPanel`]; each command forwards
 //! off the main thread (pairing and moving block for seconds).
 
-use std::sync::Arc;
-
-use suite_desktop_core::handoff::{system_discovery, system_setup, DiscoveryFn, PanelOptions, PeerPanel, PeersView, SetupFn};
+use suite_desktop_core::handoff::{PeerPanel, PeersView};
 use tauri::State;
 
 type Reply = Result<PeersView, String>;
 
-/// The panel with the real keychain, IOBluetooth and Bonjour.
-/// `AUDIO_SUITE_PEER_DRY_RUN=1` keeps every device where it is (writes are
-/// only logged), for trying the protocol between two Macs safely.
+/// The panel with the real keychain, IOBluetooth and Bonjour
+/// ([`suite_desktop_core::handoff::system_panel`]).
 pub fn panel(settings_path: Option<&std::path::Path>) -> PeerPanel {
-    let dry_run = std::env::var_os("AUDIO_SUITE_PEER_DRY_RUN").is_some_and(|v| v == "1");
-    let setup: Arc<SetupFn> = Arc::new(move || system_setup(dry_run));
-    let discovery: Arc<DiscoveryFn> = Arc::new(system_discovery);
-    let config = settings_path.map(PeerPanel::config_path_near);
-    PeerPanel::new(config, setup, discovery, PanelOptions::default())
+    suite_desktop_core::handoff::system_panel(settings_path)
 }
 
 #[tauri::command(async)]

@@ -48,7 +48,10 @@ impl CommandCentre {
             Area::Activity => self.activity_list(f, list_focused, cx),
             Area::Send => self.send_panel(f, list_focused, cx),
             Area::Receive | Area::Network => self.form_panel(self.area),
-            other => self.later_panel(other, f, cx),
+            other => match self.area_panel(other, f, cx) {
+                Some(panel) => panel,
+                None => self.later_panel(other, f, cx),
+            },
         }
     }
 
@@ -323,6 +326,7 @@ impl CommandCentre {
         if let Some(permission) = &f.permission {
             col = col.child(crate::ui::forms::permission::permission_banner(permission, &self.model, t));
         }
+        col = col.children(crate::ui::forms::now_playing::render(&self.model, t, cx));
         if let Some(note) = &send.follow_note {
             col = col.child(banner("follow-note", Status::Attention, "Automatic streaming is not running", note.clone(), t));
         }
@@ -370,7 +374,7 @@ impl CommandCentre {
             .into_any_element()
     }
 
-    fn driver_card(&self, f: &Frame) -> AnyElement {
+    pub(crate) fn driver_card(&self, f: &Frame) -> AnyElement {
         let t = &f.t;
         let d = &f.driver;
         let mut actions = div().flex().gap(px(6.));

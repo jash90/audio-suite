@@ -4,6 +4,7 @@
 //! but this list. Built from the same view models as every other look.
 
 use crate::core::activity::ActivityFeed;
+use crate::core::{apps_area, devices_area, now_playing, settings_area};
 use crate::core::command::{Area, Command};
 use crate::core::keymap::{display, shortcut_for};
 use crate::core::status::Status;
@@ -137,6 +138,11 @@ pub fn fallback_sections(snapshot: &Snapshot, feed: &ActivityFeed) -> Vec<Fallba
         rows.push(row("stats", Area::Send, Status::Info, "Link", line));
     }
     sections.push(FallbackSection { id: "send", title: "Stream", rows });
+    sections.extend(now_playing::fallback(snapshot));
+    let change = change_in_palette();
+    sections.push(apps_area::fallback(snapshot, &change));
+    sections.push(devices_area::fallback(snapshot));
+    sections.push(settings_area::fallback(snapshot, &change));
 
     let driver = driver_vm(&snapshot.driver);
     let mut driver_row = row("driver", Area::Settings, driver.status, driver.headline, driver.detail);

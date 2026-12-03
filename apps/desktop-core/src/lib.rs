@@ -10,11 +10,13 @@
 
 pub mod app;
 pub mod app_nap;
+pub mod apps;
 pub mod bt_idle;
 pub mod driver;
 pub mod engine;
 pub mod handoff;
 pub mod live;
+pub mod login_item;
 pub mod model;
 pub mod peers;
 pub mod permissions;

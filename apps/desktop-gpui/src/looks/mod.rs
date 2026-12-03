@@ -10,6 +10,7 @@
 use gpui::{AnyView, App, Entity, FocusHandle, Window};
 
 use crate::core::look_id::LookId;
+use crate::core::window_place::WindowSize;
 use crate::ui::model::AppModel;
 use crate::ui::theme::Tokens;
 
@@ -31,10 +32,22 @@ pub trait Look: Sync {
         Tokens::standard(dark)
     }
 
+    /// The window's size the first time it opens in this look, and its
+    /// minimum. The window comes back where it was left in each look.
+    fn window_size(&self) -> WindowSize {
+        WindowSize::WIDE
+    }
+
     /// Builds the root view. It should subscribe to the model's
     /// `ModelEvent::Intent`s for the look commands it supports (navigation,
     /// list keys); the rest stay reachable through the palette.
     fn build(&self, model: Entity<AppModel>, window: &mut Window, cx: &mut App) -> LookView;
+}
+
+/// The smallest minimum of all looks: the window's own minimum, so a
+/// switch to any look fits (GPUI sets it once, when the window opens).
+pub fn window_min_size() -> (f32, f32) {
+    LookId::ALL.iter().map(|id| look(*id).window_size().min).fold((f32::MAX, f32::MAX), |a, b| (a.0.min(b.0), a.1.min(b.1)))
 }
 
 /// The registry: one entry per [`LookId`].
@@ -66,6 +79,18 @@ mod tests {
             ("command_centre/mod.rs", include_str!("command_centre/mod.rs")),
             ("command_centre/panels.rs", include_str!("command_centre/panels.rs")),
             ("command_centre/areas.rs", include_str!("command_centre/areas.rs")),
+            // The shared forms obey the same rule: view models only.
+            ("ui/forms/mod.rs", include_str!("../ui/forms/mod.rs")),
+            ("ui/forms/apps.rs", include_str!("../ui/forms/apps.rs")),
+            ("ui/forms/devices.rs", include_str!("../ui/forms/devices.rs")),
+            ("ui/forms/bt_idle.rs", include_str!("../ui/forms/bt_idle.rs")),
+            ("ui/forms/now_playing.rs", include_str!("../ui/forms/now_playing.rs")),
+            ("ui/forms/settings.rs", include_str!("../ui/forms/settings.rs")),
+            ("ui/forms/listen.rs", include_str!("../ui/forms/listen.rs")),
+            ("ui/forms/network.rs", include_str!("../ui/forms/network.rs")),
+            ("ui/forms/mic_meter.rs", include_str!("../ui/forms/mic_meter.rs")),
+            ("ui/forms/permission.rs", include_str!("../ui/forms/permission.rs")),
+            ("ui/prompt.rs", include_str!("../ui/prompt.rs")),
         ];
         let forbidden = ["suite_desktop", "_core::", "bridge_"];
         // Built at run time so this test's own source does not match.

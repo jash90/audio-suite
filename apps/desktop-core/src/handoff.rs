@@ -625,6 +625,19 @@ pub fn system_setup(_dry_run: bool) -> Result<PeerSetup, String> {
     Err("Handoff between computers is macOS-only for now".into())
 }
 
+/// The panel with the real keychain, IOBluetooth and Bonjour, its switch
+/// saved next to `settings_path` (`None`: not saved). Nothing starts here;
+/// call [`PeerPanel::start_if_enabled`] off the main thread.
+/// `AUDIO_SUITE_PEER_DRY_RUN=1` keeps every device where it is (writes are
+/// only logged), for trying the protocol between two Macs safely.
+pub fn system_panel(settings_path: Option<&std::path::Path>) -> PeerPanel {
+    let dry_run = std::env::var_os("AUDIO_SUITE_PEER_DRY_RUN").is_some_and(|v| v == "1");
+    let setup: Arc<SetupFn> = Arc::new(move || system_setup(dry_run));
+    let discovery: Arc<DiscoveryFn> = Arc::new(system_discovery);
+    let config = settings_path.map(PeerPanel::config_path_near);
+    PeerPanel::new(config, setup, discovery, PanelOptions::default())
+}
+
 /// Bonjour through the `discovery` crate.
 pub fn system_discovery() -> Result<Box<dyn Discovery>, String> {
     discovery::MdnsDiscovery::new().map(|d| Box::new(d) as Box<dyn Discovery>).map_err(|e| e.to_string())

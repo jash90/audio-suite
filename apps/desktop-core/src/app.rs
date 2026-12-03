@@ -35,6 +35,12 @@ pub use mic::{mic_level_view, mic_view, MicLevelView, MicView};
 /// "Launch at login" (the Tauri autostart plugin in the app).
 pub trait LoginItem: Send {
     fn set_enabled(&mut self, enabled: bool) -> Result<(), String>;
+
+    /// Whether the system has this app's login item, when the item can
+    /// tell. `None` (the default) shows the saved setting instead.
+    fn is_enabled(&self) -> Option<bool> {
+        None
+    }
 }
 
 pub struct AppCore<E, S, L> {
@@ -74,6 +80,10 @@ pub struct AppCore<E, S, L> {
     local_network_denied: bool,
     /// The System Audio Recording check of the current stream.
     recording: RecordingCheck,
+    /// What the login item reported at start and after each change; it
+    /// overrides the saved `launch_at_login` on screen. The setting is
+    /// shared with the Tauri app, whose own login item can differ.
+    login_enabled: Option<bool>,
 }
 
 pub type CommandResult = Result<UiState, String>;
@@ -105,6 +115,7 @@ fn join_notes(reason: Option<String>, hint: Option<String>) -> Option<String> {
 impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     pub fn new(engine: E, store: S, login: L) -> Self {
         let settings = store.load().sanitized();
+        let login_enabled = login.is_enabled();
         Self {
             engine,
             store,
@@ -124,6 +135,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             follow_error: None,
             local_network_denied: false,
             recording: RecordingCheck::default(),
+            login_enabled,
         }
     }
 
@@ -209,7 +221,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             bluetooth_idle,
             mic,
             receiver,
-            settings: self.settings.clone(),
+            settings: Settings { launch_at_login: self.login_enabled.unwrap_or(self.settings.launch_at_login), ..self.settings.clone() },
             capture_devices: self.devices(),
             qualities: quality_choices(),
             latencies: latency_choices(),
@@ -659,7 +671,13 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     /// The Now Playing artwork as a `data:` URL, if `key` is still the
     /// current one.
     pub fn artwork(&self, key: &str) -> Option<String> {
-        self.artwork.as_ref().filter(|(current, _)| current == key).map(|(_, bytes)| jpeg_data_url(bytes))
+        self.artwork_bytes(key).map(jpeg_data_url)
+    }
+
+    /// The Now Playing artwork (JPEG bytes) for a native window, if `key`
+    /// is still the current one.
+    pub fn artwork_bytes(&self, key: &str) -> Option<&[u8]> {
+        self.artwork.as_ref().filter(|(current, _)| current == key).map(|(_, bytes)| bytes.as_slice())
     }
 
     fn receiver_view(&mut self) -> ReceiverView {
@@ -966,7 +984,9 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     // MARK: - App
 
     pub fn set_launch_at_login(&mut self, enabled: bool) -> CommandResult {
-        self.login.set_enabled(enabled)?;
+        let result = self.login.set_enabled(enabled);
+        self.login_enabled = self.login.is_enabled();
+        result?;
         self.settings.launch_at_login = enabled;
         self.save();
         Ok(self.state())

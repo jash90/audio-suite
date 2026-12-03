@@ -8704,7 +8704,6 @@ dependencies = [
 name = "suite-desktop"
 version = "0.1.0"
 dependencies = [
- "app-audio",
  "suite-desktop-core",
  "tauri",
  "tauri-build",
@@ -8715,6 +8714,7 @@ dependencies = [
 name = "suite-desktop-core"
 version = "0.1.0"
 dependencies = [
+ "app-audio",
  "audio-io",
  "bridge-core",
  "bridge-engine",
@@ -8723,6 +8723,7 @@ dependencies = [
  "discovery",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+ "objc2-service-management",
  "peer-link",
  "plist",
  "serde",

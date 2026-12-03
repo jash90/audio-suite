@@ -1,10 +1,14 @@
-//! The command centre's Listen and Network areas: the shared forms in the
-//! main panel, with the list keys forwarded to them.
+//! The command centre's areas with shared forms (`ui::forms`): Listen and
+//! Network in the main panel with the list keys forwarded to them, and
+//! Apps, Devices and Settings placed in the main column. No controls are
+//! built here.
 
-use gpui::{div, prelude::*, px, AnyElement, App, ElementId, Window};
+use gpui::{div, prelude::*, px, AnyElement, App, Context, ElementId, Window};
 
-use super::CommandCentre;
+use super::{CommandCentre, Frame};
 use crate::core::command::{Area, Command};
+use crate::ui::forms;
+use crate::ui::theme::hsla;
 
 impl CommandCentre {
     pub(crate) fn form_panel(&self, area: Area) -> AnyElement {
@@ -54,5 +58,32 @@ impl CommandCentre {
     pub(crate) fn clear_form_rows(&mut self, cx: &mut App) {
         self.listen_form.update(cx, |f, cx| f.clear_row(cx));
         self.network_form.update(cx, |f, cx| f.clear_row(cx));
+    }
+
+    /// The area's forms, or `None` for an area without one yet.
+    pub(crate) fn area_panel(&self, area: Area, f: &Frame, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = &f.t;
+        let body: Vec<AnyElement> = match area {
+            Area::Apps => vec![self.apps_form.clone().into_any_element()],
+            Area::Devices => vec![forms::devices::render(&self.model, t, cx)],
+            Area::Settings => {
+                let mut body = vec![self.driver_card(f), forms::settings::render(&self.model, t, cx)];
+                body.extend(forms::bt_idle::render(&self.model, t, cx));
+                body
+            }
+            _ => return None,
+        };
+        Some(
+            div()
+                .id(ElementId::Name(format!("area-{}", area.label().to_lowercase()).into()))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .p(px(16.))
+                .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD).child(area.label()))
+                .child(div().text_size(px(12.)).text_color(hsla(t.muted_text)).child(area.subtitle()))
+                .children(body)
+                .into_any_element(),
+        )
     }
 }

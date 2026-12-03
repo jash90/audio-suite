@@ -14,6 +14,8 @@ use suite_desktop_core::driver::{DriverManager, DriverView, Osascript};
 use suite_desktop_core::{AppCore, Engine, LoginItem, SettingsStore};
 
 use crate::core::command::{Command, Target};
+use crate::core::services::Services;
+use crate::core::settings_area::PreferenceAction;
 use crate::core::view_model::Snapshot;
 
 /// The audio driver actions (the administrator prompt for install/remove).
@@ -42,12 +44,21 @@ pub trait Backend: Send + Sync + 'static {
     fn activity(&self) -> (bool, bool);
     /// Runs a [`Target::Backend`] command; returns the state after it.
     fn run(&self, command: &Command) -> Result<Snapshot, String>;
-    /// Stops both sides (quit, the tray's Stop).
+    /// Stops both sides and releases the services (quit).
     fn shutdown(&self);
     /// The phone mic's level in dBFS (−60 ..= 0) for the meter; cheap, read
     /// several times a second only while the meter shows.
     fn mic_level(&self) -> f32 {
         -60.0
+    }
+    /// The Now Playing artwork (JPEG) for `key`, while it is current.
+    fn artwork(&self, _key: &str) -> Option<Vec<u8>> {
+        None
+    }
+    /// The menu's Bluetooth idle line (`None`: no listener here). Cheap:
+    /// polled with the activity while the window is closed.
+    fn bt_idle_line(&self) -> Option<String> {
+        None
     }
 }
 
@@ -63,6 +74,8 @@ pub struct CoreBackend<E, S, L> {
     closed: AtomicBool,
     /// The last state read, returned (stopped) to readers after shutdown.
     last: Mutex<Option<suite_desktop_core::model::UiState>>,
+    /// Per-app audio and handoff, each under its own lock.
+    services: Services,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -79,11 +92,23 @@ impl<E: Engine + 'static, S: SettingsStore + 'static, L: LoginItem + 'static> Co
             driver_view: Mutex::new(driver_view),
             closed: AtomicBool::new(false),
             last: Mutex::new(None),
+            services: Services::default(),
         }
     }
 
+    /// The same backend with per-app audio and handoff.
+    pub fn with_services(mut self, services: Services) -> Self {
+        self.services = services;
+        self
+    }
+
     fn with_state(&self, ui: suite_desktop_core::model::UiState) -> Snapshot {
-        Snapshot { ui, driver: lock(&self.driver_view).clone() }
+        Snapshot {
+            ui,
+            driver: lock(&self.driver_view).clone(),
+            apps: self.services.apps.view(),
+            peers: self.services.handoff.view(),
+        }
     }
 
     fn driver_action(&self, install: bool) -> Result<Snapshot, String> {
@@ -135,6 +160,15 @@ where
             return Err(format!("\"{}\" is not a backend command", command.title()));
         }
         match command {
+            // Their own locks: a pairing or a move must not hold up the core.
+            Command::App(action) => {
+                self.services.apps.run(action)?;
+                return Ok(self.snapshot());
+            }
+            Command::Handoff(action) => {
+                self.services.handoff.run(action)?;
+                return Ok(self.snapshot());
+            }
             Command::InstallDriver => return self.driver_action(true),
             Command::RemoveDriver => return self.driver_action(false),
             Command::RefreshDevices => {
@@ -183,11 +217,13 @@ where
                 }
                 Command::StartListening(mac) => core.start_receiving(Some(mac.clone())),
                 Command::StopListening => core.stop_receiving(),
-                Command::SetListenLatency(raw) => core.set_latency(raw),
                 Command::SetListenVolume(value) => core.set_receiver_volume(*value),
                 Command::UseManualAddress(text) => core.use_manual_address(text),
                 Command::UseReceivers => core.use_receivers(),
                 Command::SetInternetQuality(raw) => core.set_internet_quality(raw),
+                Command::Preference(PreferenceAction::SetLaunchAtLogin(enabled)) => core.set_launch_at_login(*enabled),
+                Command::Preference(PreferenceAction::SetLatency(raw)) => core.set_latency(raw),
+                Command::Preference(PreferenceAction::SetBtIdle { enabled, minutes }) => core.set_bt_idle(*enabled, *minutes),
                 _ => unreachable!("every backend command is handled above"),
             }
         }?;
@@ -211,7 +247,26 @@ where
                 last.sender.streaming_to = None;
                 last.receiver.running = false;
             }
+            drop(core);
+            self.services.apps.shutdown();
+            self.services.handoff.shutdown();
         }
+    }
+
+    fn artwork(&self, key: &str) -> Option<Vec<u8>> {
+        let core = lock(&self.core);
+        if self.closed.load(Ordering::SeqCst) {
+            return None;
+        }
+        core.artwork_bytes(key).map(<[u8]>::to_vec)
+    }
+
+    fn bt_idle_line(&self) -> Option<String> {
+        let mut core = lock(&self.core);
+        if self.closed.load(Ordering::SeqCst) || !core.bt_idle_supported() {
+            return None;
+        }
+        Some(core.bt_idle_menu_line())
     }
 }
 
