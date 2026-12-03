@@ -107,14 +107,16 @@ pub struct Guard {
 
 impl Guard {
     /// Calls `on_show` (on a thread of its own) each time a later launch
-    /// asks for the window. The lock is held as long as the process runs.
-    /// `Err`: the socket could not be bound, so later launches still exit
-    /// but cannot hand off.
+    /// asks for the window. The lock is held until the process ends, even
+    /// when this fails: `Err` means the socket could not be bound or served,
+    /// so later launches still exit but cannot hand off.
     pub fn serve(self, on_show: impl Fn() + Send + 'static) -> io::Result<()> {
         let Guard { lock, listener } = self;
+        // The lock is the guard: dropping it on an error path below would
+        // let the next launch start a second copy.
+        std::mem::forget(lock);
         let listener = listener?;
         thread::Builder::new().name("single-instance".into()).spawn(move || {
-            let _lock = lock;
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let mut message = [0u8; 16];
@@ -304,6 +306,20 @@ mod tests {
         assert!(instances.socket_path().exists());
         let again = instances.claim().unwrap().expect("the lock went with the guard");
         assert!(again.listener.is_ok(), "the stale socket is replaced");
+    }
+
+    #[test]
+    fn a_socket_that_cannot_be_bound_keeps_the_lock() {
+        let scratch = Scratch::new("nobind");
+        let first = SocketInstances::in_dir(&scratch.0);
+        // A directory where the socket goes: it cannot be removed or bound.
+        fs::create_dir_all(first.socket_path().join("blocker")).unwrap();
+        let guard = first.claim().unwrap().expect("the lock is free");
+        assert!(guard.serve(|| {}).is_err(), "no socket to serve");
+        let second = SocketInstances::in_dir(&scratch.0);
+        assert!(second.claim().unwrap().is_none(), "the lock outlives the failed serve");
+        let mut warned = Vec::new();
+        assert!(matches!(start(&second, Launch::Background, |w| warned.push(w)), Start::Exit { handed_off: false }));
     }
 
     #[test]
