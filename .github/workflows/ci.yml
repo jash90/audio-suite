@@ -39,12 +39,14 @@ jobs:
       # The Tauri shell (suite-desktop) is macOS-only for now (Windows/Linux paused):
       # it needs icon.ico on Windows and gtk/webkit2gtk dev packages on Linux.
       # Its logic lives in suite-desktop-core, which is tested on every OS.
-      - run: cargo test --workspace ${{ matrix.os != 'macos-15' && '--exclude suite-desktop' || '' }}
+      # The native GPUI window (suite-desktop-gpui) is macOS-only too: it is
+      # built, tested and linted on the macOS job alone.
+      - run: cargo test --workspace ${{ matrix.os != 'macos-15' && '--exclude suite-desktop --exclude suite-desktop-gpui' || '' }}
       # Passing tests hide their output; show the Rust-vs-Swift max difference so drift is visible.
       - name: Opus golden drift (max |Rust - Swift|)
         shell: bash
         run: cargo test -p bridge-core -p bridge-opus --test swift_playout --test opus -- --nocapture 2>&1 | grep 'max |Rust - Swift|'
-      - run: cargo clippy --workspace --all-targets ${{ matrix.os != 'macos-15' && '--exclude suite-desktop' || '' }} -- -D warnings
+      - run: cargo clippy --workspace --all-targets ${{ matrix.os != 'macos-15' && '--exclude suite-desktop --exclude suite-desktop-gpui' || '' }} -- -D warnings
 
   compat:
     # Swift BridgeCore golden data, both directions, against the Swift

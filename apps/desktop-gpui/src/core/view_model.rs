@@ -1,0 +1,481 @@
+//! View models: what a look shows, as plain values built from the
+//! `suite-desktop-core` state. No GPUI types; every look renders from these,
+//! so two looks cannot disagree about a label or a status.
+
+use suite_desktop_core::driver::{DriverState, DriverView};
+use suite_desktop_core::model::{latency_choices, quality_choices, UiState};
+use suite_desktop_core::Settings;
+
+use crate::core::command::{receiver_names, selected_device, Command};
+use crate::core::status::Status;
+
+/// Everything the window knows at one moment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snapshot {
+    pub ui: UiState,
+    pub driver: DriverView,
+}
+
+impl Snapshot {
+    /// Before the first poll answers: nothing runs, nothing found.
+    pub fn empty() -> Self {
+        Snapshot {
+            ui: UiState {
+                sender: Default::default(),
+                internet: Default::default(),
+                media: Default::default(),
+                bluetooth_idle: Default::default(),
+                receiver: Default::default(),
+                settings: Settings::default(),
+                capture_devices: Vec::new(),
+                qualities: quality_choices(),
+                latencies: latency_choices(),
+                save_error: None,
+            },
+            driver: DriverView {
+                state: DriverState::Unsupported,
+                installed: None,
+                bundled: None,
+                can_install: false,
+                can_remove: false,
+            },
+        }
+    }
+
+    /// The phone stopped answering, or the sender reported a problem.
+    pub fn send_problem(&self) -> Option<String> {
+        let sender = &self.ui.sender;
+        if !sender.running {
+            return None;
+        }
+        if let Some(warning) = &sender.warning {
+            return Some(warning.clone());
+        }
+        (sender.link.as_deref() == Some("noResponse"))
+            .then(|| "The phone stopped answering. Is Audio Suite open on the phone?".to_owned())
+    }
+}
+
+/// One choice of a picker (device, receiver, quality).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OptionVm {
+    pub label: String,
+    /// A hint after the label ("recommended", "input").
+    pub note: Option<&'static str>,
+    pub selected: bool,
+    /// What choosing it runs.
+    pub command: Command,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatLine {
+    pub label: &'static str,
+    pub value: String,
+}
+
+/// The Send area.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SendVm {
+    pub running: bool,
+    pub status: Status,
+    pub headline: String,
+    pub detail: String,
+    /// "Start sending" / "Stop sending".
+    pub toggle_label: &'static str,
+    pub problem: Option<String>,
+    pub devices: Vec<OptionVm>,
+    pub device_note: &'static str,
+    pub receivers: Vec<OptionVm>,
+    pub qualities: Vec<OptionVm>,
+    /// 0 ..= 100.
+    pub volume_percent: u8,
+    pub muted: bool,
+    /// Mute lasts for the session: only while sending.
+    pub can_mute: bool,
+    pub media_control: bool,
+    pub media_note: Option<String>,
+    pub stats: Vec<StatLine>,
+    /// Shown when the settings file could not be written.
+    pub save_error: Option<String>,
+}
+
+pub fn send_vm(snapshot: &Snapshot) -> SendVm {
+    let ui = &snapshot.ui;
+    let sender = &ui.sender;
+    let problem = snapshot.send_problem();
+    let (status, headline, detail) = if !sender.running {
+        let detail = if snapshot.driver.state == DriverState::Missing {
+            "Install the audio driver to send what plays on this Mac.".to_owned()
+        } else {
+            format!("Sends {}. Pick where to, then Start.", sender.device)
+        };
+        (Status::Off, "Not sending".to_owned(), detail)
+    } else if problem.is_some() {
+        (Status::Problem, "Sending, with a problem".to_owned(), format!("{} · {}", sender.device, link_label(sender.link.as_deref())))
+    } else if let Some(to) = &sender.streaming_to {
+        let playing = if sender.audio_playing { "audio playing" } else { "silent" };
+        (Status::Ok, format!("Streaming to {to}"), format!("{} · {playing}", sender.device))
+    } else {
+        (Status::Progress, "Waiting for a phone".to_owned(), format!("{} · open Audio Suite on the phone", sender.device))
+    };
+
+    let chosen = selected_device(snapshot);
+    let mut devices = vec![OptionVm {
+        label: "Default input".to_owned(),
+        note: Some("microphone"),
+        selected: chosen.is_none(),
+        command: Command::SetSendDevice(None),
+    }];
+    let mut sorted: Vec<_> = ui.capture_devices.iter().collect();
+    // The bridge first: it is the usual pick.
+    sorted.sort_by_key(|d| !d.bridge);
+    for device in sorted {
+        devices.push(OptionVm {
+            label: device.name.clone(),
+            note: if device.bridge {
+                Some("recommended")
+            } else {
+                match device.kind {
+                    suite_desktop_core::model::DeviceKind::Input => Some("input"),
+                    suite_desktop_core::model::DeviceKind::Output => Some("what plays there"),
+                }
+            },
+            selected: chosen.as_deref() == Some(device.name.as_str()),
+            command: Command::SetSendDevice(Some(device.name.clone())),
+        });
+    }
+
+    let mut receivers = vec![OptionVm {
+        label: "Automatic".to_owned(),
+        note: Some("the phone decides"),
+        selected: sender.selected_receiver.is_none(),
+        command: Command::SelectReceiver(None),
+    }];
+    for name in receiver_names(snapshot) {
+        let visible = sender.receivers.contains(&name);
+        receivers.push(OptionVm {
+            selected: sender.selected_receiver.as_deref() == Some(name.as_str()),
+            note: (!visible && sender.running).then_some("not found now"),
+            command: Command::SelectReceiver(Some(name.clone())),
+            label: name,
+        });
+    }
+
+    let qualities = ui
+        .qualities
+        .iter()
+        .map(|q| OptionVm {
+            label: q.label.clone(),
+            note: None,
+            selected: sender.quality == q.value,
+            command: Command::SetQuality(q.value.clone()),
+        })
+        .collect();
+
+    let stats = if sender.running {
+        vec![
+            StatLine { label: "Phones", value: if sender.phones.is_empty() { "none".into() } else { sender.phones.join(", ") } },
+            StatLine { label: "Link", value: link_label(sender.link.as_deref()).to_owned() },
+            StatLine {
+                label: "Packets",
+                value: format!("{:.0}/s · {:.1} kB/s", sender.packets_per_second, sender.kilobytes_per_second),
+            },
+            StatLine {
+                label: "Data",
+                value: format!("{:.1} MB · ≈ {:.0} MB/h", sender.session_megabytes, sender.megabytes_per_hour),
+            },
+        ]
+    } else {
+        Vec::new()
+    };
+
+    SendVm {
+        running: sender.running,
+        status,
+        headline,
+        detail,
+        toggle_label: if sender.running { "Stop sending" } else { "Start sending" },
+        problem,
+        devices,
+        device_note: "An output is captured as it plays (macOS asks for the System Audio Recording permission once).",
+        receivers,
+        qualities,
+        volume_percent: (sender.volume.clamp(0.0, 1.0) * 100.0).round() as u8,
+        muted: sender.muted,
+        can_mute: sender.running,
+        media_control: ui.media.enabled,
+        media_note: ui.media.note.clone(),
+        stats,
+        save_error: ui.save_error.clone(),
+    }
+}
+
+pub fn link_label(link: Option<&str>) -> &'static str {
+    match link {
+        Some("connecting") => "connecting",
+        Some("alive") => "alive",
+        Some("idle") => "idle",
+        Some("noResponse") => "no answer",
+        _ => "-",
+    }
+}
+
+/// The audio driver card.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DriverVm {
+    pub status: Status,
+    pub headline: String,
+    pub detail: String,
+    /// Status bar text.
+    pub short: String,
+    pub primary: Option<(String, Command)>,
+    pub secondary: Option<(String, Command)>,
+}
+
+pub fn driver_vm(driver: &DriverView) -> DriverVm {
+    const ADMIN: &str = "Asks for an administrator password; sound stops for a few seconds while Core Audio restarts.";
+    let installed = driver.installed.clone().unwrap_or_else(|| "unknown".into());
+    let (status, headline, detail, short) = match driver.state {
+        DriverState::Unsupported => (Status::Off, "No audio driver on this system".to_owned(), String::new(), "n/a".to_owned()),
+        DriverState::NotBundled => (
+            Status::Info,
+            match &driver.installed {
+                Some(v) => format!("Audio driver {v}"),
+                None => "Audio driver not installed".to_owned(),
+            },
+            "This build carries no driver to install; use a release build.".to_owned(),
+            driver.installed.clone().unwrap_or_else(|| "none".into()),
+        ),
+        DriverState::Missing => (
+            Status::Problem,
+            "Audio driver not installed".to_owned(),
+            format!("Needed for the \"iPhone (Mac Audio Bridge)\" output. {ADMIN}"),
+            "Missing".to_owned(),
+        ),
+        DriverState::Outdated => (
+            Status::Attention,
+            match &driver.bundled {
+                Some(b) => format!("Audio driver update: {installed} → {b}"),
+                None => "Audio driver update available".to_owned(),
+            },
+            ADMIN.to_owned(),
+            "Update".to_owned(),
+        ),
+        DriverState::Current => (Status::Ok, format!("Audio driver {installed}"), String::new(), installed.clone()),
+    };
+    let primary = driver.can_install.then(|| {
+        let label = if driver.state == DriverState::Outdated { "Update" } else { "Install" };
+        (label.to_owned(), Command::InstallDriver)
+    });
+    let secondary = driver.can_remove.then(|| ("Remove".to_owned(), Command::RemoveDriver));
+    DriverVm { status, headline, detail, short, primary, secondary }
+}
+
+/// One item of the status bar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusItem {
+    pub label: &'static str,
+    pub value: String,
+    pub status: Option<Status>,
+}
+
+/// The status bar: the state in words, then the live numbers the core has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusBarVm {
+    pub items: Vec<StatusItem>,
+    pub live: Vec<StatusItem>,
+}
+
+pub fn status_bar_vm(snapshot: &Snapshot) -> StatusBarVm {
+    let ui = &snapshot.ui;
+    let sender = &ui.sender;
+    let send_value = if !sender.running {
+        "Off"
+    } else if snapshot.send_problem().is_some() {
+        "Problem"
+    } else if sender.streaming_to.is_some() {
+        "Sending"
+    } else {
+        "Waiting"
+    };
+    let send_status = if !sender.running {
+        Status::Off
+    } else if snapshot.send_problem().is_some() {
+        Status::Problem
+    } else if sender.streaming_to.is_some() {
+        Status::Ok
+    } else {
+        Status::Progress
+    };
+    let receiver = &ui.receiver;
+    let (listen_value, listen_status) = if !receiver.running {
+        ("Off", Status::Off)
+    } else if receiver.receiving {
+        ("Playing", Status::Ok)
+    } else {
+        ("Connecting", Status::Progress)
+    };
+    let tailscale_status = match ui.internet.tailscale.as_str() {
+        "on" => Status::Ok,
+        "notRunning" | "notInstalled" => Status::Attention,
+        _ => Status::Off,
+    };
+    let tailscale_value = match ui.internet.tailscale.as_str() {
+        "on" => "Tailscale on",
+        "notRunning" | "notInstalled" => "Wi-Fi only",
+        _ => "Tailscale …",
+    };
+    let driver = driver_vm(&snapshot.driver);
+    let items = vec![
+        StatusItem { label: "Send", value: send_value.into(), status: Some(send_status) },
+        StatusItem { label: "Listen", value: listen_value.into(), status: Some(listen_status) },
+        StatusItem { label: "Path", value: ui.internet.path_label.clone().unwrap_or_else(|| "-".into()), status: None },
+        StatusItem { label: "Network", value: tailscale_value.into(), status: Some(tailscale_status) },
+        StatusItem { label: "Driver", value: driver.short, status: Some(driver.status) },
+    ];
+    let live = if sender.running {
+        vec![
+            StatusItem { label: "Bitrate", value: format!("{:.0} kbit/s", sender.kilobytes_per_second * 8.0), status: None },
+            StatusItem { label: "Packets", value: format!("{:.0} pkt/s", sender.packets_per_second), status: None },
+            StatusItem { label: "Data", value: format!("{:.1} MB", sender.session_megabytes), status: None },
+        ]
+    } else {
+        Vec::new()
+    };
+    StatusBarVm { items, live }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use suite_desktop_core::model::{CaptureDevice, DeviceKind};
+
+    /// A sender running to a phone, two capture devices, the bridge among
+    /// them, an installed driver that can be updated.
+    pub fn rich_snapshot() -> Snapshot {
+        let mut s = Snapshot::empty();
+        s.ui.capture_devices = vec![
+            CaptureDevice { name: "Built-in Microphone".into(), kind: DeviceKind::Input, bridge: false },
+            CaptureDevice { name: "iPhone (Mac Audio Bridge)".into(), kind: DeviceKind::Output, bridge: true },
+        ];
+        s.ui.sender.running = true;
+        s.ui.sender.device = "iPhone (Mac Audio Bridge)".into();
+        s.ui.sender.streaming_to = Some("Test Phone".into());
+        s.ui.sender.link = Some("alive".into());
+        s.ui.sender.receivers = vec!["Test Phone".into()];
+        s.ui.sender.phones = vec!["Test Phone".into()];
+        s.ui.sender.quality = s.ui.qualities[0].value.clone();
+        s.ui.sender.volume = 0.8;
+        s.ui.sender.packets_per_second = 50.0;
+        s.ui.sender.kilobytes_per_second = 24.0;
+        s.ui.sender.session_megabytes = 12.5;
+        s.ui.sender.megabytes_per_hour = 86.4;
+        s.ui.internet.tailscale = "on".into();
+        s.ui.media.enabled = true;
+        s.driver = DriverView {
+            state: DriverState::Outdated,
+            installed: Some("1.0".into()),
+            bundled: Some("1.1".into()),
+            can_install: true,
+            can_remove: true,
+        };
+        s
+    }
+
+    #[test]
+    fn a_streaming_sender_is_ok_with_stats() {
+        let vm = send_vm(&rich_snapshot());
+        assert_eq!(vm.status, Status::Ok);
+        assert_eq!(vm.headline, "Streaming to Test Phone");
+        assert_eq!(vm.toggle_label, "Stop sending");
+        assert_eq!(vm.volume_percent, 80);
+        assert!(vm.can_mute);
+        assert_eq!(vm.stats.len(), 4);
+        assert_eq!(vm.stats[2].value, "50/s · 24.0 kB/s");
+    }
+
+    #[test]
+    fn stopped_sender_is_off_and_cannot_mute() {
+        let mut s = rich_snapshot();
+        s.ui.sender.running = false;
+        let vm = send_vm(&s);
+        assert_eq!(vm.status, Status::Off);
+        assert_eq!(vm.toggle_label, "Start sending");
+        assert!(!vm.can_mute);
+        assert!(vm.stats.is_empty());
+    }
+
+    #[test]
+    fn no_answer_is_a_problem_with_recovery_copy() {
+        let mut s = rich_snapshot();
+        s.ui.sender.link = Some("noResponse".into());
+        let vm = send_vm(&s);
+        assert_eq!(vm.status, Status::Problem);
+        assert!(vm.problem.unwrap().contains("Is Audio Suite open on the phone?"));
+        assert_eq!(status_bar_vm(&s).items[0].value, "Problem");
+    }
+
+    #[test]
+    fn the_bridge_is_listed_first_and_selected_by_default() {
+        let vm = send_vm(&rich_snapshot());
+        assert_eq!(vm.devices[0].label, "Default input");
+        assert_eq!(vm.devices[1].label, "iPhone (Mac Audio Bridge)");
+        assert_eq!(vm.devices[1].note, Some("recommended"));
+        let selected: Vec<_> = vm.devices.iter().filter(|d| d.selected).collect();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].label, "iPhone (Mac Audio Bridge)");
+    }
+
+    #[test]
+    fn a_saved_receiver_that_is_away_stays_listed() {
+        let mut s = rich_snapshot();
+        s.ui.sender.selected_receiver = Some("Away Phone".into());
+        let vm = send_vm(&s);
+        let away = vm.receivers.iter().find(|r| r.label == "Away Phone").unwrap();
+        assert!(away.selected);
+        assert_eq!(away.note, Some("not found now"));
+        assert!(!vm.receivers[0].selected, "automatic is not selected");
+    }
+
+    #[test]
+    fn exactly_one_quality_is_selected() {
+        let vm = send_vm(&rich_snapshot());
+        assert_eq!(vm.qualities.iter().filter(|q| q.selected).count(), 1);
+    }
+
+    #[test]
+    fn driver_states_map_to_status_and_actions() {
+        let mut d = rich_snapshot().driver;
+        let vm = driver_vm(&d);
+        assert_eq!(vm.status, Status::Attention);
+        assert_eq!(vm.headline, "Audio driver update: 1.0 → 1.1");
+        assert_eq!(vm.primary, Some(("Update".into(), Command::InstallDriver)));
+        assert_eq!(vm.secondary, Some(("Remove".into(), Command::RemoveDriver)));
+        d.state = DriverState::Missing;
+        d.installed = None;
+        d.can_remove = false;
+        let vm = driver_vm(&d);
+        assert_eq!(vm.status, Status::Problem);
+        assert_eq!(vm.primary.unwrap().0, "Install");
+        assert!(vm.secondary.is_none());
+        d.state = DriverState::Current;
+        d.installed = Some("1.1".into());
+        d.can_install = false;
+        let vm = driver_vm(&d);
+        assert_eq!(vm.status, Status::Ok);
+        assert!(vm.primary.is_none());
+        assert_eq!(vm.short, "1.1");
+    }
+
+    #[test]
+    fn status_bar_shows_live_numbers_only_while_sending() {
+        let s = rich_snapshot();
+        let vm = status_bar_vm(&s);
+        assert_eq!(vm.items.len(), 5);
+        assert_eq!(vm.live[0].value, "192 kbit/s");
+        let mut idle = s.clone();
+        idle.ui.sender.running = false;
+        assert!(status_bar_vm(&idle).live.is_empty());
+        assert_eq!(status_bar_vm(&idle).items[0].status, Some(Status::Off));
+    }
+}
