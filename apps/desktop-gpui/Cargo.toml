@@ -25,6 +25,10 @@ test = false
 doctest = false
 bench = false
 
+[[test]]
+name = "rack_shots"
+harness = false
+
 [dependencies]
 suite-desktop-core = { path = "../desktop-core" }
 bridge-core = { path = "../../crates/bridge-core" }
