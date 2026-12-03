@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- "Launch at login" for the bundled app, registered with
+	     SMAppService.agent(plistName: "dev.audiosuite.desktop.login.plist").
+	     The release script copies it to Contents/Library/LaunchAgents.
+	     Unlike SMAppService.mainApp, an agent passes arguments, so a login
+	     launch starts in the menu bar (--background) while opening the app
+	     from Finder still shows the window. Nothing loads it until the app
+	     registers it. -->
+	<key>Label</key>
+	<string>dev.audiosuite.desktop.login</string>
+	<key>BundleProgram</key>
+	<string>Contents/MacOS/suite-desktop-gpui</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>suite-desktop-gpui</string>
+		<string>--background</string>
+	</array>
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>dev.audiosuite.desktop</string>
+	</array>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<false/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+</dict>
+</plist>
