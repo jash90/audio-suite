@@ -68,6 +68,10 @@ fn open_capture(options: &SendOptions) -> Result<Capture, String> {
     if options.tone {
         return Ok(Capture { source: Box::new(ToneSource::new()), device: None, label: "Test tone".into() });
     }
+    let checked = options.device.clone().or_else(audio_io::default_input_device_name);
+    if let Some(refusal) = checked.and_then(|device| audio_io::capture_refusal(&device, options.device.is_none())) {
+        return Err(refusal);
+    }
     let mut device = match &options.device {
         Some(name) => CpalSource::named(name.clone()),
         None => CpalSource::default_input(),

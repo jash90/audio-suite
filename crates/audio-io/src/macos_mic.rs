@@ -229,7 +229,7 @@ impl Drop for DeviceWatcher {
 }
 
 /// Mono frames rendered per callback at most (larger device buffers get
-/// the first part and silence; the HAL never asks for this many at 256).
+/// the first part, then silence; the HAL never asks for this many at 256).
 const SCRATCH_FRAMES: usize = 8_192;
 
 /// Fills a mono buffer at 48 kHz, on the IO thread (no locks, no
@@ -279,6 +279,7 @@ extern "C" fn feed_io(
         let samples = target.byte_size as usize / 4;
         // SAFETY: `data` holds `byte_size` bytes of Float32 samples.
         let out = unsafe { std::slice::from_raw_parts_mut(target.data.cast::<f32>(), samples) };
+        out.fill(0.0);
         spread_mono(mono, out, (target.channels as usize).max(1));
     }
     0
@@ -370,6 +371,50 @@ mod tests {
         let watcher = DeviceWatcher::new();
         assert!(watcher.take_changed(), "a fresh watcher reads once");
         assert!(!watcher.take_changed());
+    }
+
+    /// The whole device path: a constant played into the hidden feed comes
+    /// out of "iPhone Mic" (captured with cpal, as a call app would), the
+    /// mic counts as running while captured, and both stop cleanly. Needs
+    /// microphone permission for the terminal running the test.
+    #[cfg(feature = "cpal")]
+    #[test]
+    #[ignore = "needs the HAL driver with the mic devices installed and microphone permission"]
+    fn a_constant_fed_into_the_feed_comes_out_of_iphone_mic() {
+        use crate::{AudioSource, CpalSource, StreamCounters};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let mic = device_id(MIC_DEVICE_UID).expect("iPhone Mic");
+        let mut watcher = DeviceWatcher::new();
+        watcher.watch_running(Some(mic));
+        let _ = watcher.take_changed();
+        let feed = FeedOutput::start(MIC_FEED_DEVICE_UID, 256, Box::new(|out: &mut [f32]| out.fill(0.25))).expect("feed");
+        let (producer, mut consumer) = bridge_core::spsc::spsc_ring(96_000);
+        let mut capture = CpalSource::named("iPhone Mic (Mac Audio Bridge)".to_owned());
+        capture.start(producer, Arc::new(StreamCounters::default())).expect("capture");
+        let start = Instant::now();
+        let mut latest = vec![0f32; 0];
+        let mut buffer = vec![0f32; 4_096];
+        while start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(50));
+            let read = consumer.read(&mut buffer);
+            if read > 0 {
+                latest = buffer[..read].to_vec();
+            }
+        }
+        assert_eq!(is_running_somewhere(mic), Some(true), "captured, so running");
+        assert!(watcher.take_changed(), "the running change was notified");
+        let settled = &latest[latest.len().saturating_sub(256)..];
+        assert!(!settled.is_empty(), "nothing captured (microphone permission?)");
+        assert!(settled.iter().all(|v| (v - 0.25).abs() < 1e-3), "captured {:?}", &settled[..8.min(settled.len())]);
+        capture.stop();
+        drop(feed);
+        let stopped = Instant::now();
+        while is_running_somewhere(mic) == Some(true) {
+            assert!(stopped.elapsed() < Duration::from_secs(3), "the mic still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[cfg(feature = "cpal")]

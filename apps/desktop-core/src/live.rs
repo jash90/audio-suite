@@ -288,10 +288,12 @@ fn capture_devices() -> Vec<CaptureDevice> {
     let mut devices: Vec<CaptureDevice> = audio_io::input_device_names()
         .unwrap_or_default()
         .into_iter()
+        // The phone's own microphone is never sent (it would loop back).
+        .filter(|name| !audio_io::is_bridge_mic_device(name))
         .map(|name| CaptureDevice { bridge: audio_io::is_bridge_virtual_device(&name), name, kind: DeviceKind::Input })
         .collect();
     for name in audio_io::output_device_names().unwrap_or_default() {
-        if devices.iter().any(|d| d.name == name) {
+        if devices.iter().any(|d| d.name == name) || audio_io::is_bridge_mic_device(&name) {
             continue;
         }
         devices.push(CaptureDevice { bridge: audio_io::is_bridge_virtual_device(&name), name, kind: DeviceKind::Output });
@@ -622,6 +624,10 @@ struct Capture {
 
 /// As `suite send --device`: an input, or an output captured as a loopback.
 fn open_capture(name: Option<&str>) -> Result<Capture, String> {
+    let checked = name.map(str::to_owned).or_else(audio_io::default_input_device_name);
+    if let Some(refusal) = checked.and_then(|device| audio_io::capture_refusal(&device, name.is_none())) {
+        return Err(refusal);
+    }
     let mut device = match name {
         Some(name) => CpalSource::named(name.to_owned()),
         None => CpalSource::default_input(),

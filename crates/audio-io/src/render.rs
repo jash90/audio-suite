@@ -226,6 +226,17 @@ mod tests {
         assert!(!crate::is_bridge_virtual_device("MacBook Pro Speakers"));
         assert!(crate::is_bridge_virtual_device("Mac Audio Bridge Mic Feed"));
         assert!(!crate::is_bridge_virtual_device("Background Music"));
+        // The mic devices are never captured; the stream device may be.
+        assert!(crate::is_bridge_mic_device("iPhone Mic (Mac Audio Bridge)"));
+        assert!(crate::is_bridge_mic_device("Mac Audio Bridge Mic Feed"));
+        assert!(!crate::is_bridge_mic_device("iPhone (Mac Audio Bridge)"));
+        assert!(!crate::is_bridge_mic_device("MacBook Pro Microphone"));
+        assert_eq!(crate::capture_refusal("MacBook Pro Microphone", true), None);
+        assert_eq!(crate::capture_refusal("iPhone (Mac Audio Bridge)", false), None);
+        let named = crate::capture_refusal("iPhone Mic (Mac Audio Bridge)", false).unwrap();
+        assert!(named.starts_with("\"iPhone Mic (Mac Audio Bridge)\": it carries the phone's own microphone"), "{named}");
+        let default = crate::capture_refusal("iPhone Mic (Mac Audio Bridge)", true).unwrap();
+        assert!(default.starts_with("The default input is \"iPhone Mic"), "{default}");
     }
 
     #[test]
