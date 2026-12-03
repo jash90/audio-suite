@@ -7,12 +7,14 @@
 
 mod apps;
 mod driver;
+mod peers;
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use suite_desktop_core::live::LiveEngine;
 use suite_desktop_core::model::UiState;
+use suite_desktop_core::handoff::PeerPanel;
 use suite_desktop_core::tray::TrayState;
 use suite_desktop_core::{AppCore, FileSettingsStore, LoginItem};
 use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder};
@@ -287,6 +289,14 @@ fn main() {
             driver::get_driver,
             driver::install_driver,
             driver::remove_driver,
+            peers::peer_state,
+            peers::peer_set_enabled,
+            peers::peer_start_pairing,
+            peers::peer_cancel_pairing,
+            peers::peer_join,
+            peers::peer_move,
+            peers::peer_forget,
+            peers::peer_refresh,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -296,6 +306,12 @@ fn main() {
                 .or_else(|| app.path().app_config_dir().ok().map(|dir| dir.join("desktop.json")))
                 .ok_or("no settings directory")?;
             apps::manage(app.handle(), &settings_path);
+            // Handoff between Macs: off until the user turns it on; when on,
+            // it starts on a thread of its own (it reads the keychain).
+            let peer_panel = peers::panel(Some(&settings_path));
+            let starting = peer_panel.clone();
+            std::thread::spawn(move || starting.start_if_enabled());
+            app.manage(peer_panel);
             let engine = LiveEngine::start()?;
             let mut core = AppCore::new(engine, FileSettingsStore::new(settings_path), Autostart(app.handle().clone()));
             // The Bluetooth idle listener comes back when it was left on.
@@ -379,6 +395,9 @@ fn main() {
                 lock(&state.core).shutdown();
             }
             apps::shutdown(app);
+            if let Some(panel) = app.try_state::<PeerPanel>() {
+                panel.shutdown();
+            }
         }
         _ => {}
     });

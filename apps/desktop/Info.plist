@@ -6,12 +6,15 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Audio Suite finds phones and Macs on your network and streams audio to them.</string>
+	<string>Audio Suite finds phones and Macs on your network, streams audio to them and hands Bluetooth devices over between your Macs.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_macaudiosrc._tcp</string>
 		<string>_macaudiobridge._udp</string>
+		<string>_audiosuite-peer._tcp</string>
 	</array>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Audio Suite moves your Bluetooth headphones, keyboard, trackpad or mouse between your Macs when you ask it to.</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Audio Suite captures what plays on the chosen output to stream it, and the audio of apps whose volume or EQ you change in the Apps tab.</string>
 	<key>NSMicrophoneUsageDescription</key>

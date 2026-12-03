@@ -229,3 +229,46 @@ Tags as in the M7a section.
    `apple/mac-audio-bridge/docs/virtual-device.md`,
    `apple/mac-audio-bridge/Apps/Sender-macOS/Capture/DeviceAudioTap.swift`,
    earlier sections of this file and `docs/reports/m7a-report.md`. [Certain]
+
+## M8.2: `peer-link` node and the tray "Devices" tab
+
+Branch `m8-2-peer-link`, from `main` at `254de7a`.
+
+### Rules followed
+
+- Not opened, read, grepped or searched: `docs/feature-matrix.md`; any
+  source, app or documentation of other device-switching tools (including
+  any GPL-licensed project); no web searches at all. A `ls docs` during
+  orientation listed the file name `feature-matrix.md`; nothing of its
+  content was shown. Recursive searches were limited to `crates/`, `apps/`
+  and `scripts/`; in `docs/`, only named files were read or grepped
+  (`m8-spec.md`, `reports/m8-1-report.md`, `architecture.md`,
+  `clean-room.md`).
+- One incidental contact, recorded for completeness: a `grep -rn … .` over
+  the repository root was typed once; the shell rejected the command
+  (a glob in `--include` matched nothing) before grep ran, so nothing was
+  searched or shown.
+- The protocol is unchanged (version 1, no new messages); everything new is
+  local behaviour of one computer.
+
+### What was implemented and on what basis
+
+| Item | Where | Basis |
+|---|---|---|
+| Reconnecting sessions: who dials, backoff, ping and dead-link timeout, crossing-session rule | `crates/peer-link/src/supervisor.rs` | [Derived], written out in `docs/m8-spec.md` section 6.1; exponential backoff and keepalive are general practice [Likely] |
+| Pairing window shared across accepted connections | `crates/peer-link/src/pairing.rs` | [Derived] from the single-use rule of `docs/m8-spec.md` section 5.1 |
+| Transports (TCP, in-memory pair), `Link`, `Runner`, CLI flows (moved from `apps/cli`) | `crates/peer-link/src/net/` | Rust `std::net`, `std::sync::mpsc` documentation [Certain]; this repo's M8.1 CLI code [Certain] |
+| Long-lived node, one handoff per device per computer | `crates/peer-link/src/net/node.rs`, `claims.rs` | [Derived], `docs/m8-spec.md` sections 6.1 and 6.2 |
+| "Devices" tab: state, Bonjour advertise/browse, view | `apps/desktop-core/src/handoff.rs`, `apps/desktop/src/peers.rs`, `apps/desktop/ui/peers.*` | this repo (`discovery` crate, existing tray app and UI patterns) [Certain]; Tauri 2 commands and managed state as already used in `apps/desktop/src/main.rs` [Certain] |
+| `NSBonjourServices` entry, `NSBluetoothAlwaysUsageDescription` | `apps/desktop/Info.plist` | Apple Information Property List keys [Likely, recalled; the Bonjour key was already in use in this file] |
+
+### Sources
+
+1. This repository: `docs/m8-spec.md`, `docs/reports/m8-1-report.md`,
+   `docs/architecture.md`, `docs/clean-room.md`; `crates/peer-link`,
+   `crates/discovery`, `apps/cli`, `apps/desktop`, `apps/desktop-core`,
+   `scripts/`. [Certain]
+2. Rust standard library (`std::net::TcpStream`/`TcpListener`,
+   `std::sync::mpsc`, `std::sync::Mutex`), recalled. [Likely]
+3. Apple Information Property List keys `NSBluetoothAlwaysUsageDescription`
+   and `NSBonjourServices`, recalled, not reopened. [Likely]

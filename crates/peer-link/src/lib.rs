@@ -4,7 +4,8 @@
 //! The core is transport-agnostic and deterministic: no sockets, no clock
 //! reads, no OS randomness. Time comes in as milliseconds, randomness
 //! through [`Entropy`]. Platform adapters (keychain, IOBluetooth) live in
-//! [`macos`] behind the `macos` feature.
+//! [`macos`] behind the `macos` feature; the blocking TCP shell (sessions,
+//! the long-lived [`net::Node`]) is in `net` behind the `net` feature.
 
 mod codec;
 pub mod connection;
@@ -17,6 +18,10 @@ pub mod message;
 pub mod pairing;
 pub mod session;
 pub mod store;
+pub mod supervisor;
+
+#[cfg(feature = "net")]
+pub mod net;
 
 #[cfg(all(feature = "macos", target_os = "macos"))]
 pub mod macos;

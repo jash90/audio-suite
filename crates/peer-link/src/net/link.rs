@@ -1,19 +1,18 @@
-//! A `peer-link` connection over a blocking `TcpStream`: frames in and out
-//! of the sans-I/O [`Connection`].
+//! A `peer-link` connection over one [`Transport`]: frames in and out of
+//! the sans-I/O [`Connection`].
 
 use std::collections::VecDeque;
-use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
-use peer_link::connection::LocalPeer;
-use peer_link::frame::{frame, FrameDecoder};
-use peer_link::{Connection, Entropy, Event, Message, Mode, PeerRecord};
-
-pub type BoxedEntropy = Box<dyn Entropy + Send>;
+use super::transport::Transport;
+use super::BoxedEntropy;
+use crate::connection::LocalPeer;
+use crate::frame::{frame, FrameDecoder};
+use crate::{Connection, Event, Message, Mode, PeerRecord};
 
 pub struct Link {
-    stream: TcpStream,
+    transport: Box<dyn Transport>,
     decoder: FrameDecoder,
     conn: Connection,
     inbox: VecDeque<Event>,
@@ -23,24 +22,26 @@ pub struct Link {
 }
 
 impl Link {
-    /// Connects to the first address that answers.
+    /// Connects over TCP to the first address that answers.
     pub fn connect(addresses: &[SocketAddr], local: LocalPeer, mode: Mode, entropy: BoxedEntropy) -> Result<Link, String> {
         let mut last = "no address to connect to".to_owned();
         for address in addresses {
             match TcpStream::connect_timeout(address, Duration::from_secs(3)) {
-                Ok(stream) => return Link::start(stream, local, mode, entropy),
+                Ok(stream) => {
+                    stream.set_nodelay(true).ok();
+                    return Link::start(Box::new(stream), local, mode, entropy);
+                }
                 Err(e) => last = format!("{address}: {e}"),
             }
         }
         Err(last)
     }
 
-    /// Wraps an accepted or connected stream; an initiator's `Hello` goes
-    /// out now.
-    pub fn start(stream: TcpStream, local: LocalPeer, mode: Mode, mut entropy: BoxedEntropy) -> Result<Link, String> {
-        stream.set_nodelay(true).ok();
+    /// Wraps an accepted or connected transport; an initiator's `Hello`
+    /// goes out now.
+    pub fn start(transport: Box<dyn Transport>, local: LocalPeer, mode: Mode, mut entropy: BoxedEntropy) -> Result<Link, String> {
         let (conn, out) = Connection::new(local, mode, entropy.as_mut());
-        let mut link = Link { stream, decoder: FrameDecoder::new(), conn, inbox: VecDeque::new(), entropy, started: Instant::now(), closed: None };
+        let mut link = Link { transport, decoder: FrameDecoder::new(), conn, inbox: VecDeque::new(), entropy, started: Instant::now(), closed: None };
         link.write_records(out.records)?;
         Ok(link)
     }
@@ -51,7 +52,11 @@ impl Link {
 
     fn write_records(&mut self, records: Vec<Vec<u8>>) -> Result<(), String> {
         for record in records {
-            self.stream.write_all(&frame(&record)).map_err(|e| format!("send: {e}"))?;
+            if let Err(e) = self.transport.send(&frame(&record)) {
+                let reason = format!("send: {e}");
+                self.mark_closed(reason.clone());
+                return Err(reason);
+            }
         }
         Ok(())
     }
@@ -61,12 +66,11 @@ impl Link {
         if let Some(reason) = &self.closed {
             return Err(reason.clone());
         }
-        self.stream.set_read_timeout(Some(timeout.max(Duration::from_millis(1)))).map_err(|e| e.to_string())?;
         let mut buf = [0u8; 4096];
-        let n = match self.stream.read(&mut buf) {
-            Ok(0) => return self.fail("the peer closed the connection".into()),
-            Ok(n) => n,
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => return Ok(()),
+        let n = match self.transport.recv(&mut buf, timeout) {
+            Ok(None) => return Ok(()),
+            Ok(Some(0)) => return self.fail("the peer closed the connection".into()),
+            Ok(Some(n)) => n,
             Err(e) => return self.fail(format!("receive: {e}")),
         };
         let records = match self.decoder.push(&buf[..n]) {
@@ -86,10 +90,30 @@ impl Link {
         Ok(())
     }
 
+    fn mark_closed(&mut self, reason: String) {
+        if self.closed.is_none() {
+            self.closed = Some(reason);
+        }
+        self.transport.close();
+    }
+
     fn fail(&mut self, reason: String) -> Result<(), String> {
-        self.closed = Some(reason.clone());
-        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        self.mark_closed(reason.clone());
         Err(reason)
+    }
+
+    /// Closes the transport; later calls fail.
+    pub fn close(&mut self) {
+        self.mark_closed("closed here".into());
+    }
+
+    /// See [`Connection::took_pairing_code`].
+    pub fn took_pairing_code(&self) -> bool {
+        self.conn.took_pairing_code()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.is_some()
     }
 
     /// Runs the handshake; returns the authenticated peer and whether this
@@ -122,20 +146,18 @@ impl Link {
     /// The next message, `None` after `timeout`; `Err` once the link is
     /// gone.
     pub fn recv(&mut self, timeout: Duration) -> Result<Option<Message>, String> {
-        if let Some(Event::Message(m)) = self.next_message() {
+        if let Some(m) = self.try_recv() {
             return Ok(Some(m));
         }
         self.pump(timeout)?;
-        Ok(match self.next_message() {
-            Some(Event::Message(m)) => Some(m),
-            _ => None,
-        })
+        Ok(self.try_recv())
     }
 
-    fn next_message(&mut self) -> Option<Event> {
+    /// A message already received and decoded, without reading.
+    pub fn try_recv(&mut self) -> Option<Message> {
         while let Some(event) = self.inbox.pop_front() {
-            if matches!(event, Event::Message(_)) {
-                return Some(event);
+            if let Event::Message(m) = event {
+                return Some(m);
             }
         }
         None

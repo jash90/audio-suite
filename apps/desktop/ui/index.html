@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Audio Suite</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="peers.css">
 </head>
 <body>
   <header>
@@ -13,6 +14,7 @@
       <button role="tab" id="tab-send" aria-selected="true" data-panel="send">Send</button>
       <button role="tab" id="tab-receive" aria-selected="false" data-panel="receive">Receive</button>
       <button role="tab" id="tab-apps" aria-selected="false" data-panel="apps" hidden>Apps</button>
+      <button role="tab" id="tab-peers" aria-selected="false" data-panel="peers">Devices</button>
     </nav>
   </header>
 
@@ -117,6 +119,40 @@
       <button class="small" id="apps-retry" hidden>Retry</button>
       <ul class="apps" id="apps-list"><li class="empty">No app has played audio yet.</li></ul>
     </section>
+
+    <section id="panel-peers" role="tabpanel" aria-labelledby="tab-peers" hidden>
+      <label class="check"><input type="checkbox" id="peer-enabled"> Move Bluetooth devices between my Macs</label>
+      <div class="status peer-status">
+        <span class="dot" id="peer-dot"></span>
+        <div>
+          <div class="headline" id="peer-headline">Off</div>
+          <div class="detail" id="peer-detail">Headphones, Magic Keyboard, Trackpad and Mouse move to another Mac of yours in one click. Both Macs need this turned on.</div>
+        </div>
+      </div>
+
+      <div id="peer-body" hidden>
+        <h2>Bluetooth devices</h2>
+        <ul class="list peer-list" id="peer-devices"><li class="empty">Reading Bluetooth devices ...</li></ul>
+        <p class="hint" id="peer-devices-hint" hidden></p>
+
+        <h2>My Macs</h2>
+        <ul class="list peer-list" id="peer-computers"><li class="empty">No Mac paired yet.</li></ul>
+        <div class="card peer-pairing" id="peer-pairing" hidden>
+          <div>Code for the other Mac: <strong id="peer-code"></strong></div>
+          <div class="row"><span class="detail" id="peer-seconds"></span><button class="small" id="peer-cancel">Cancel</button></div>
+        </div>
+        <button class="small" id="peer-pair">Pair a Mac</button>
+        <label for="peer-join-code">Or type the code shown on the other Mac</label>
+        <div class="row">
+          <select id="peer-join-target" hidden></select>
+          <input type="text" id="peer-join-code" placeholder="123 456" inputmode="numeric" spellcheck="false" autocomplete="off">
+          <button class="small" id="peer-join">Pair</button>
+        </div>
+
+        <h2>Activity</h2>
+        <ul class="peer-activity" id="peer-activity"><li class="detail">Nothing moved yet.</li></ul>
+      </div>
+    </section>
   </main>
 
   <section id="bt-idle-settings" class="bt" hidden>
@@ -132,5 +168,6 @@
   <p class="error" id="error" role="alert" hidden></p>
   <script src="app.js"></script>
   <script src="apps.js"></script>
+  <script src="peers.js"></script>
 </body>
 </html>

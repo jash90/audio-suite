@@ -1,0 +1,19 @@
+/* The "Devices" tab (handoff between Macs). */
+.peer-status { margin-top: 10px; }
+.peer-list li { cursor: default; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.peer-list .name { font-weight: 600; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.peer-list .where { color: var(--muted); font-size: 12px; flex: 1 1 100%; }
+.peer-list .actions { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 100%; }
+.peer-list .forget { margin-left: auto; }
+.peer-pairing { margin: 8px 0; }
+.peer-pairing strong { font-size: 18px; letter-spacing: 2px; font-variant-numeric: tabular-nums; }
+.peer-pairing .row { justify-content: space-between; margin-top: 4px; }
+#peer-pair { margin-top: 8px; }
+#peer-join-target { width: auto; flex: 0 1 40%; }
+.peer-activity { list-style: none; margin: 0; padding: 0; font-size: 12px; }
+.peer-activity li { padding: 3px 0; overflow-wrap: anywhere; }
+.peer-activity li.ok { color: var(--ok); }
+.peer-activity li.failed { color: var(--bad); }
+
+/* A command for this control is running. */
+#panel-peers button:disabled, #panel-peers input:disabled { opacity: 0.45; cursor: progress; }

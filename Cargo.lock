@@ -4121,6 +4121,7 @@ dependencies = [
  "bridge-proto",
  "bt-idle",
  "discovery",
+ "peer-link",
  "plist",
  "serde",
  "serde_json",
