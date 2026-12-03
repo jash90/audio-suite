@@ -61,8 +61,13 @@ fn stream_and_collect_keepalives(
     keepalives
 }
 
+/// Generous bound for conditions that always hold within milliseconds on a
+/// healthy host: it only matters when something is really broken, and a
+/// loaded or time-sliced CI runner must not trip it.
+const WAIT_DEADLINE: Duration = Duration::from_secs(30);
+
 fn wait_for(condition: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + WAIT_DEADLINE;
     while !condition() {
         assert!(Instant::now() < deadline, "timed out");
         std::thread::sleep(Duration::from_millis(5));
@@ -74,22 +79,25 @@ fn round_trip(sender: UdpSocket, target: SocketAddr) {
     let target = SocketAddr::new(target.ip(), receiver.port());
     let mut keepalives =
         stream_and_collect_keepalives(&sender, target, 100, 40, StreamProfile::Lan, Duration::from_millis(200));
-    // A loaded runner can starve the keepalive thread for part of the window
-    // above, so keep listening (up to 3 s) until the expected count arrives
-    // rather than asserting on wall-clock cadence.
-    let give_up = Instant::now() + Duration::from_secs(3);
+    // Keepalives only flow while datagrams keep arriving (1 s activity window),
+    // so a runner that starves the keepalive thread for a while must not be
+    // answered with silence: keep the stream alive, with fresh sequence
+    // numbers, until the expected count is back, under a generous deadline.
+    let mut sent = 40;
+    let give_up = Instant::now() + WAIT_DEADLINE;
     while keepalives.len() < 5 && Instant::now() < give_up {
         keepalives.extend(stream_and_collect_keepalives(
             &sender,
             target,
-            0,
-            0,
+            100 + sent,
+            1,
             StreamProfile::Lan,
-            Duration::from_millis(100),
+            Duration::from_millis(5),
         ));
+        sent += 1;
     }
-    wait_for(|| buffer.stats().received == 40);
-    assert_eq!(receiver.counters().datagrams, 40);
+    wait_for(|| buffer.stats().received == sent as usize);
+    assert_eq!(receiver.counters().datagrams, u64::from(sent));
     assert_eq!(receiver.current_sender(), Some(sender.local_addr().unwrap()));
     // Nominal 20 ms cadence: five keepalives is about 0.1 s of a healthy runner.
     assert!(keepalives.len() >= 5, "only {} keepalives", keepalives.len());
@@ -130,16 +138,40 @@ fn wan_profile_is_followed_and_slows_keepalives_to_200_ms() {
     let (receiver, _buffer) = start(config());
     let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let target = SocketAddr::from((Ipv4Addr::LOCALHOST, receiver.port()));
-    // Streams for ~0.6 s so the keepalive thread picks up the new interval.
-    let keepalives =
-        stream_and_collect_keepalives(&sender, target, 0, 120, StreamProfile::Wan, Duration::from_millis(400));
-    assert_eq!(receiver.profile(), StreamProfile::Wan);
-    let tail: Vec<Instant> = keepalives.iter().skip(2).map(|(at, _)| *at).collect();
-    assert!(tail.len() >= 2, "only {} keepalives", keepalives.len());
-    for pair in tail.windows(2) {
-        let gap = pair[1] - pair[0];
-        assert!(gap >= Duration::from_millis(150), "keepalive gap {gap:?}");
+    let mut sequence = 0;
+    // Keeps the stream (and so the keepalives) alive; every call is one datagram.
+    let mut stream = |sender: &UdpSocket| {
+        sender.send_to(&datagram(sequence, StreamProfile::Wan, TAG), target).unwrap();
+        sequence += 1;
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    // The keepalive thread reads its interval once per cycle, so the first
+    // cycles after the switch may still be on the old 20 ms interval: wait
+    // until the profile is followed and a few keepalives went out.
+    let give_up = Instant::now() + WAIT_DEADLINE;
+    while (receiver.profile() != StreamProfile::Wan || receiver.counters().keepalives_sent < 3) && Instant::now() < give_up {
+        stream(&sender);
     }
+    assert_eq!(receiver.profile(), StreamProfile::Wan);
+    // Count what the engine sent over a window of at least 1 s, as a rate.
+    // Unlike arrival timestamps in this thread, a count cannot be bent by a
+    // descheduled test thread reading two queued keepalives back to back:
+    // the keepalive thread never wakes earlier than its 200 ms interval.
+    let sent_before = receiver.counters().keepalives_sent;
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(1000) {
+        stream(&sender);
+    }
+    let sent = receiver.counters().keepalives_sent - sent_before;
+    let window = started.elapsed();
+    let at_most = (window.as_secs_f64() / 0.150) as u64 + 1;
+    assert!(sent >= 1, "no keepalive in {window:?}");
+    assert!(sent <= at_most, "{sent} keepalives in {window:?}: faster than one per 150 ms");
+    // And they reach the sender.
+    sender.set_read_timeout(Some(WAIT_DEADLINE)).unwrap();
+    let mut bytes = [0u8; 64];
+    let (length, _) = sender.recv_from(&mut bytes).unwrap();
+    assert!(ReceiverKeepalive::decode(&bytes[..length]).is_some());
 }
 
 #[test]
@@ -213,7 +245,7 @@ fn replies_go_back_on_the_flow_of_the_source_tag() {
     wait_for(|| buffer.stats().received == 2);
 
     let received = |socket: &UdpSocket| {
-        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        socket.set_read_timeout(Some(WAIT_DEADLINE)).unwrap();
         let mut bytes = [0u8; 64];
         let (length, from) = socket.recv_from(&mut bytes).unwrap();
         assert_eq!(from.port(), receiver.port());
@@ -265,7 +297,7 @@ fn a_dead_socket_is_reported_and_rebound_on_the_same_port() {
     wait_for(|| receiver.counters().foreign == 1);
     // The mic still goes back on the sender's flow.
     assert!(receiver.send_to_source(&[b"mic".to_vec()], TAG));
-    sender.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    sender.set_read_timeout(Some(WAIT_DEADLINE)).unwrap();
     let mut bytes = [0u8; 64];
     let (length, from) = sender.recv_from(&mut bytes).unwrap();
     assert_eq!((&bytes[..length], from.port()), (&b"mic"[..], port));
