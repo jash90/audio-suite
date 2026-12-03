@@ -17,6 +17,7 @@ use crate::model::{
     InternetView, MediaView, NowPlayingView, ReceiverView, SenderView, UiState,
 };
 use crate::model::{CaptureDevice, DeviceKind};
+use crate::peers::peer_views;
 use crate::settings::{parse_manual_address, Settings, SettingsStore};
 
 /// "Launch at login" (the Tauri autostart plugin in the app).
@@ -43,6 +44,8 @@ pub struct AppCore<E, S, L> {
     selection_seen: Option<u64>,
     /// Why the last settings write failed (`None`: it succeeded).
     save_error: Option<String>,
+    /// Why the Bluetooth idle listener could not start at launch.
+    bt_idle_error: Option<String>,
     /// The Now Playing artwork last shown: its key and the JPEG.
     artwork: Option<(String, Vec<u8>)>,
 }
@@ -87,6 +90,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             media_note: None,
             selection_seen: None,
             save_error: None,
+            bt_idle_error: None,
             artwork: None,
         }
     }
@@ -144,10 +148,12 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         let internet = self.internet_view(snapshot.as_ref());
         let media = self.media_view(snapshot.as_ref());
         let receiver = self.receiver_view();
+        let bluetooth_idle = self.bt_idle_view();
         UiState {
             sender,
             internet,
             media,
+            bluetooth_idle,
             receiver,
             settings: self.settings.clone(),
             capture_devices: self.devices(),
@@ -294,6 +300,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             manual_in_use,
             manual_address: self.settings.manual_address.clone(),
             use_manual_address: self.settings.use_manual_address,
+            peers: peer_views(self.engine.tailscale_status().as_ref()),
         }
     }
 
@@ -614,6 +621,8 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         self.engine.stop_receiver();
     }
 }
+
+mod bluetooth;
 
 #[cfg(test)]
 mod tests;

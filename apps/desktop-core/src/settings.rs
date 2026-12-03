@@ -42,7 +42,16 @@ pub struct Settings {
     /// Now Playing to the phone and its play / pause / next / previous to
     /// this computer's player (`suite send` without `--no-media-control`).
     pub media_control: bool,
+    /// Disconnect idle Bluetooth headphones (`bt-idle`) while the app runs.
+    /// Off by default; resumed at launch when it was left on.
+    pub bt_idle_enabled: bool,
+    /// Minutes of output silence before they are disconnected.
+    pub bt_idle_minutes: f64,
 }
+
+/// Idle timeout choices, in minutes ([`Settings::sanitized`] clamps to them).
+pub const BT_IDLE_MINUTES_RANGE: std::ops::RangeInclusive<f64> = 1.0..=240.0;
+pub const BT_IDLE_DEFAULT_MINUTES: f64 = 10.0;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -59,6 +68,8 @@ impl Default for Settings {
             manual_address: None,
             use_manual_address: false,
             media_control: true,
+            bt_idle_enabled: false,
+            bt_idle_minutes: BT_IDLE_DEFAULT_MINUTES,
         }
     }
 }
@@ -115,6 +126,11 @@ impl Settings {
         self.manual_address =
             self.manual_address.as_deref().and_then(|text| parse_manual_address(text).ok()).map(|a| a.to_string());
         self.use_manual_address &= self.manual_address.is_some();
+        self.bt_idle_minutes = if self.bt_idle_minutes.is_finite() {
+            self.bt_idle_minutes.clamp(*BT_IDLE_MINUTES_RANGE.start(), *BT_IDLE_MINUTES_RANGE.end())
+        } else {
+            BT_IDLE_DEFAULT_MINUTES
+        };
         self
     }
 
@@ -220,10 +236,27 @@ mod tests {
             manual_address: Some("100.64.0.10:49000".into()),
             use_manual_address: true,
             media_control: false,
+            bt_idle_enabled: true,
+            bt_idle_minutes: 25.0,
         };
         store.save(&settings).unwrap();
         assert_eq!(store.load(), settings);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bt_idle_timeout_is_clamped_and_defaults_off() {
+        let defaults = Settings::default();
+        assert!(!defaults.bt_idle_enabled);
+        assert_eq!(defaults.bt_idle_minutes, BT_IDLE_DEFAULT_MINUTES);
+        let clamp = |minutes: f64| Settings { bt_idle_minutes: minutes, ..Settings::default() }.sanitized().bt_idle_minutes;
+        assert_eq!(clamp(0.0), 1.0);
+        assert_eq!(clamp(10_000.0), 240.0);
+        assert_eq!(clamp(f64::NAN), BT_IDLE_DEFAULT_MINUTES);
+        assert_eq!(clamp(30.0), 30.0);
+        // An older file without the fields keeps the rest and gets the defaults.
+        let old = Settings::from_json(r#"{"quality":"pcm"}"#);
+        assert!(!old.bt_idle_enabled && old.bt_idle_minutes == BT_IDLE_DEFAULT_MINUTES);
     }
 
     #[test]

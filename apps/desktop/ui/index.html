@@ -73,6 +73,8 @@
         <button class="small" id="manual-use">Use</button>
       </div>
       <p class="hint">Streams to this phone address even while receivers are found on Wi-Fi: its Tailscale or LAN IP, with the port (49000 if left out).</p>
+      <label>Tailscale devices <span class="tag">pick one to fill the address</span></label>
+      <ul class="list" id="peers"><li class="empty">Tailscale is not running.</li></ul>
       <button class="small" id="manual-back" hidden>Back to receivers on the network</button>
 
       <h2>Media control</h2>
@@ -116,6 +118,12 @@
       <ul class="apps" id="apps-list"><li class="empty">No app has played audio yet.</li></ul>
     </section>
   </main>
+
+  <section id="bt-idle-settings" class="bt" hidden>
+    <label class="check"><input type="checkbox" id="bt-idle"> Disconnect idle Bluetooth headphones after
+      <input type="number" id="bt-idle-minutes" min="1" max="240" step="1" aria-label="Idle minutes"> min</label>
+    <p class="hint" id="bt-idle-status"></p>
+  </section>
 
   <footer>
     <label class="check"><input type="checkbox" id="login"> Launch at login</label>

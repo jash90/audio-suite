@@ -9,7 +9,9 @@ use bridge_engine::sender_control::LocalCommand;
 use bridge_engine::sender_internet::TailscaleState;
 use bridge_engine::sender_service::{SenderSelection, SenderStatus};
 use bridge_proto::quality::StreamQuality;
+use bridge_proto::tailscale::TailscaleStatus;
 
+use crate::bt_idle::BtIdleReport;
 use crate::model::{CaptureDevice, MacEntry};
 
 /// What a sender start needs.
@@ -113,6 +115,23 @@ pub trait Engine: Send {
     /// background monitor (`Unknown` until its first poll); nothing polls
     /// before the window asks.
     fn tailscale(&mut self) -> TailscaleState;
+    /// The last parsed `tailscale status --json` (`None`: not polled yet,
+    /// Tailscale absent, or the answer was not a status). Read-only.
+    fn tailscale_status(&mut self) -> Option<TailscaleStatus> {
+        None
+    }
+    /// This platform has a Bluetooth idle listener.
+    fn bt_idle_supported(&self) -> bool {
+        false
+    }
+    /// Starts (or restarts with a new timeout) the idle Bluetooth listener.
+    fn bt_idle_start(&mut self, _minutes: f64) -> Result<(), String> {
+        Err("not available on this system".to_owned())
+    }
+    fn bt_idle_stop(&mut self) {}
+    fn bt_idle_report(&mut self) -> BtIdleReport {
+        BtIdleReport::default()
+    }
     /// Why media control is limited here, before a sender runs (`None`:
     /// Now Playing and commands are expected to work).
     fn media_note(&self) -> Option<String>;

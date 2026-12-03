@@ -4119,6 +4119,7 @@ dependencies = [
  "bridge-core",
  "bridge-engine",
  "bridge-proto",
+ "bt-idle",
  "discovery",
  "plist",
  "serde",

@@ -15,9 +15,9 @@ use suite_desktop_core::live::LiveEngine;
 use suite_desktop_core::model::UiState;
 use suite_desktop_core::tray::TrayState;
 use suite_desktop_core::{AppCore, FileSettingsStore, LoginItem};
-use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Rect, RunEvent, State, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Rect, RunEvent, State, WebviewWindow, WindowEvent, Wry};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 /// "Launch at login" through the autostart plugin (a LaunchAgent on macOS).
@@ -38,6 +38,9 @@ struct AppState {
     /// When the window last hid on losing focus: a click on the tray icon
     /// takes the focus first, and must not show the window right again.
     hidden_at: Mutex<Option<Instant>>,
+    /// The tray menu's Bluetooth idle status line (disabled item).
+    /// `None` where the listener is not available (no menu line there).
+    bt_idle_item: Option<MenuItem<Wry>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -142,6 +145,11 @@ fn set_launch_at_login(state: State<'_, AppState>, enabled: bool) -> Reply {
 }
 
 #[tauri::command(async)]
+fn set_bt_idle(state: State<'_, AppState>, enabled: bool, minutes: f64) -> Reply {
+    lock(&state.core).set_bt_idle(enabled, minutes)
+}
+
+#[tauri::command(async)]
 fn quit(app: AppHandle) {
     quit_app(&app);
 }
@@ -222,10 +230,21 @@ fn apply_tray_state(app: &AppHandle, state: TrayState) {
 fn watch_tray(app: AppHandle) {
     std::thread::spawn(move || {
         let mut shown = TrayState::Idle;
+        let mut shown_line = String::new();
         loop {
             std::thread::sleep(Duration::from_millis(750));
             let Some(state) = app.try_state::<AppState>() else { continue };
-            let now = TrayState::from_activity(lock(&state.core).activity());
+            let (activity, line) = {
+                let mut core = lock(&state.core);
+                (core.activity(), core.bt_idle_menu_line())
+            };
+            if line != shown_line {
+                if let Some(item) = &state.bt_idle_item {
+                    let _ = item.set_text(&line);
+                }
+                shown_line = line;
+            }
+            let now = TrayState::from_activity(activity);
             if now != shown {
                 apply_tray_state(&app, now);
                 shown = now;
@@ -257,6 +276,7 @@ fn main() {
             set_receiver_volume,
             set_latency,
             set_launch_at_login,
+            set_bt_idle,
             quit,
             apps::get_apps,
             apps::set_app_volume,
@@ -277,13 +297,24 @@ fn main() {
                 .ok_or("no settings directory")?;
             apps::manage(app.handle(), &settings_path);
             let engine = LiveEngine::start()?;
-            let core = AppCore::new(engine, FileSettingsStore::new(settings_path), Autostart(app.handle().clone()));
-            app.manage(AppState { core: Mutex::new(core), hidden_at: Mutex::new(None) });
+            let mut core = AppCore::new(engine, FileSettingsStore::new(settings_path), Autostart(app.handle().clone()));
+            // The Bluetooth idle listener comes back when it was left on.
+            core.resume_bt_idle();
+            let bt_idle_item = if core.bt_idle_supported() {
+                Some(MenuItemBuilder::with_id("bt-idle-status", core.bt_idle_menu_line()).enabled(false).build(app)?)
+            } else {
+                None
+            };
+            app.manage(AppState { core: Mutex::new(core), hidden_at: Mutex::new(None), bt_idle_item: bt_idle_item.clone() });
 
             let open = MenuItemBuilder::with_id("open", "Open Audio Suite").build(app)?;
             let stop = MenuItemBuilder::with_id("stop", "Stop Sending and Receiving").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit Audio Suite").accelerator("Cmd+Q").build(app)?;
-            let menu = MenuBuilder::new(app).items(&[&open, &stop]).separator().item(&quit).build()?;
+            let mut menu = MenuBuilder::new(app).items(&[&open, &stop]).separator();
+            if let Some(item) = &bt_idle_item {
+                menu = menu.item(item).separator();
+            }
+            let menu = menu.item(&quit).build()?;
             TrayIconBuilder::with_id("main")
                 // A template image: macOS tints it for the menu bar.
                 .icon_templated(tauri::image::Image::from_bytes(TRAY_IDLE)?)

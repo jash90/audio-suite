@@ -7,6 +7,7 @@ use bridge_engine::sender_internet::TailscaleState;
 use bridge_proto::quality::{StreamPath, StreamQuality};
 use serde::Serialize;
 
+use crate::peers::PeerView;
 use crate::settings::Settings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -103,6 +104,23 @@ pub struct InternetView {
     pub manual_address: Option<String>,
     /// The manual address is chosen (it wins over the receivers).
     pub use_manual_address: bool,
+    /// Tailnet peers to pick the manual address from (empty without a
+    /// running Tailscale).
+    pub peers: Vec<PeerView>,
+}
+
+/// "Disconnect idle Bluetooth headphones" in the window.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BluetoothIdleView {
+    /// This platform has a listener (macOS).
+    pub supported: bool,
+    pub enabled: bool,
+    pub minutes: f64,
+    /// The status line (also the tray menu's).
+    pub status: String,
+    /// Why it could not start or stopped (`None`: fine).
+    pub error: Option<String>,
 }
 
 /// What plays on this computer, as the phone sees it.
@@ -137,6 +155,7 @@ pub struct UiState {
     pub sender: SenderView,
     pub internet: InternetView,
     pub media: MediaView,
+    pub bluetooth_idle: BluetoothIdleView,
     pub receiver: ReceiverView,
     pub settings: Settings,
     pub capture_devices: Vec<CaptureDevice>,

@@ -13,6 +13,7 @@ bridge-proto = { path = "../../crates/bridge-proto" }
 bridge-engine = { path = "../../crates/bridge-engine" }
 audio-io = { path = "../../crates/audio-io", features = ["cpal"] }
 discovery = { path = "../../crates/discovery", features = ["mdns"] }
+bt-idle = { path = "../../crates/bt-idle" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Reads the HAL driver bundles' Info.plist (XML or binary).
