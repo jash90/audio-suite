@@ -7,6 +7,7 @@
 //! - shell and look commands become [`ModelEvent::Intent`]s, which the
 //!   window shell, the current look and the app react to.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,8 @@ use suite_desktop_core::app_nap::NapGuard;
 use crate::core::activity::ActivityFeed;
 use crate::core::backend::Backend;
 use crate::core::command::{palette_entries, Command, PaletteEntry, Target};
-use crate::core::look_id::{LookId, WindowSettings, WindowSettingsStore};
+use crate::core::look_id::{LookId, WindowSettingsStore};
+use crate::core::window_place::Rect;
 use crate::core::tray_model::{tray_from_activity, tray_from_snapshot, TrayVm};
 use crate::core::view_model::Snapshot;
 
@@ -28,8 +30,11 @@ pub const POLL: Duration = Duration::from_secs(1);
 pub enum ModelEvent {
     /// A shell or look command for whoever handles it.
     Intent(Command),
-    /// Asks before running (an administrator prompt follows).
+    /// Asks before running (an administrator prompt follows, or a Mac is
+    /// unpaired).
     Confirm(Command),
+    /// Asks for a line of text, then runs `command.with_text(text)`.
+    Ask(Command),
     /// A backend command failed; also recorded in the feed.
     Failed { command: Command, error: String },
 }
@@ -51,13 +56,26 @@ pub struct AppModel {
     /// Keeps the app out of App Nap while it streams (either side); the
     /// poll runs with the window closed too, so it follows the activity.
     nap: NapGuard,
+    /// The Now Playing artwork shown: its key and picture.
+    artwork: Option<(String, Arc<gpui::Image>)>,
+    /// The artwork key being fetched.
+    artwork_fetch: Option<String>,
+    /// The menu's Bluetooth idle line (`None`: no listener on this Mac).
+    bt_idle_line: Option<String>,
+    /// Window places per look, written to the file when the window closes.
+    windows: BTreeMap<String, Rect>,
+    windows_dirty: bool,
 }
 
 impl EventEmitter<ModelEvent> for AppModel {}
 
 impl AppModel {
     pub fn new(backend: Arc<dyn Backend>, store: WindowSettingsStore) -> Self {
-        let look = store.load().look();
+        let saved = store.load();
+        let look = saved.look();
+        // Asked once here: the tray adds its Bluetooth line only where the
+        // listener exists.
+        let bt_idle_line = backend.bt_idle_line();
         Self {
             backend,
             snapshot: Snapshot::empty(),
@@ -71,6 +89,11 @@ impl AppModel {
             window_open: false,
             poll: None,
             nap: NapGuard::system(),
+            artwork: None,
+            artwork_fetch: None,
+            bt_idle_line,
+            windows: saved.windows,
+            windows_dirty: false,
         }
     }
 
@@ -119,10 +142,45 @@ impl AppModel {
 
     /// What the menu-bar icon shows.
     pub fn tray(&self) -> TrayVm {
-        if self.window_open && self.loaded {
+        let mut vm = if self.window_open && self.loaded {
             tray_from_snapshot(&self.snapshot)
         } else {
             tray_from_activity(self.activity)
+        };
+        vm.bt_idle_line = self.bt_idle_line.clone();
+        vm
+    }
+
+    /// The Now Playing picture, while it belongs to what plays now.
+    pub fn artwork(&self) -> Option<Arc<gpui::Image>> {
+        let key = self.snapshot.ui.media.now_playing.as_ref()?.artwork_key.as_deref()?;
+        self.artwork.as_ref().filter(|(k, _)| k == key).map(|(_, image)| image.clone())
+    }
+
+    /// Where the window was last in `look`.
+    pub fn window_place(&self, look: LookId) -> Option<Rect> {
+        self.windows.get(look.key()).copied()
+    }
+
+    /// The window moved or was resized in `look` (kept in memory; written
+    /// by [`AppModel::save_window_places`]).
+    pub fn note_window_place(&mut self, look: LookId, rect: Rect) {
+        if self.windows.get(look.key()) != Some(&rect) {
+            self.windows.insert(look.key().to_owned(), rect);
+            self.windows_dirty = true;
+        }
+    }
+
+    /// Writes the window places (window closed, look switched, quit).
+    pub fn save_window_places(&mut self) {
+        if !self.windows_dirty {
+            return;
+        }
+        self.windows_dirty = false;
+        let windows = self.windows.clone();
+        if let Err(error) = self.store.update(|s| s.windows = windows) {
+            let at = self.now();
+            self.feed.record_error(&Command::HideWindow, &format!("The window place was not saved: {error}"), at);
         }
     }
 
@@ -139,6 +197,10 @@ impl AppModel {
     pub fn run(&mut self, command: Command, cx: &mut Context<Self>) {
         if command.needs_confirmation() {
             cx.emit(ModelEvent::Confirm(command));
+            return;
+        }
+        if command.needs_text() {
+            cx.emit(ModelEvent::Ask(command));
             return;
         }
         self.run_confirmed(command, cx);
@@ -199,16 +261,50 @@ impl AppModel {
         let previous = self.loaded.then_some(&self.snapshot);
         self.feed.observe(previous, &next, at);
         self.set_activity(next.activity());
+        if next.ui.bluetooth_idle.supported {
+            self.bt_idle_line = Some(next.ui.bluetooth_idle.status.clone());
+        }
         self.snapshot = next;
         self.loaded = true;
+        self.fetch_artwork(cx);
         cx.notify();
+    }
+
+    /// Fetches the Now Playing picture when its key changed (off the main
+    /// thread; the bytes stay out of the polled snapshot).
+    fn fetch_artwork(&mut self, cx: &mut Context<Self>) {
+        let key = self.snapshot.ui.media.now_playing.as_ref().and_then(|n| n.artwork_key.clone());
+        let Some(key) = key else {
+            self.artwork = None;
+            return;
+        };
+        let have = self.artwork.as_ref().is_some_and(|(k, _)| *k == key);
+        if have || self.artwork_fetch.as_ref() == Some(&key) {
+            return;
+        }
+        self.artwork_fetch = Some(key.clone());
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let asked = key.clone();
+            let bytes = cx.background_executor().spawn(async move { backend.artwork(&asked) }).await;
+            this.update(cx, |model, cx| {
+                if model.artwork_fetch.as_ref() == Some(&key) {
+                    model.artwork_fetch = None;
+                }
+                if let Some(bytes) = bytes {
+                    model.artwork = Some((key, Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Jpeg, bytes))));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn set_look(&mut self, look: LookId, cx: &mut Context<Self>) {
         if look != self.look {
             self.look = look;
-            let settings = WindowSettings { look: Some(look.key().to_owned()) };
-            if let Err(error) = self.store.save(&settings) {
+            if let Err(error) = self.store.update(|s| s.look = Some(look.key().to_owned())) {
                 let at = self.now();
                 self.feed.record_error(&Command::SwitchLook(look), &format!("The look was not saved: {error}"), at);
             }
@@ -247,10 +343,11 @@ impl AppModel {
                 let snapshot = executor.spawn(async move { backend.snapshot() }).await;
                 this.update(cx, |model, cx| model.apply(snapshot, cx))
             } else {
-                let activity = executor.spawn(async move { backend.activity() }).await;
+                let (activity, line) = executor.spawn(async move { (backend.activity(), backend.bt_idle_line()) }).await;
                 this.update(cx, |model, cx| {
-                    if model.activity != activity {
+                    if model.activity != activity || model.bt_idle_line != line {
                         model.set_activity(activity);
+                        model.bt_idle_line = line;
                         cx.notify();
                     }
                 })
@@ -264,6 +361,7 @@ impl AppModel {
 
     /// Stops both sides off the main thread, then `done` runs on it.
     pub fn shutdown(&mut self, cx: &mut Context<Self>, done: impl FnOnce(&mut gpui::App) + 'static) {
+        self.save_window_places();
         let backend = self.backend.clone();
         self.poll = None;
         cx.spawn(async move |_, cx| {
@@ -300,6 +398,56 @@ mod tests {
             cx.subscribe(model, move |_, event: &ModelEvent, _| sink.borrow_mut().push(event.clone())).detach();
         });
         seen
+    }
+
+    /// Plays the fixture's track; hands out a picture for any key and
+    /// counts how often it is asked.
+    struct ArtworkBackend {
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Backend for ArtworkBackend {
+        fn snapshot(&self) -> Snapshot {
+            crate::core::view_model::tests::rich_snapshot()
+        }
+        fn activity(&self) -> (bool, bool) {
+            (true, false)
+        }
+        fn run(&self, _: &Command) -> Result<Snapshot, String> {
+            Err("not in this test".into())
+        }
+        fn shutdown(&self) {}
+        fn artwork(&self, key: &str) -> Option<Vec<u8>> {
+            self.asked.lock().unwrap().push(key.to_owned());
+            Some(vec![0xff, 0xd8, 0xff, 0xd9])
+        }
+    }
+
+    #[gpui::test]
+    fn artwork_is_fetched_once_per_key_and_dropped_with_the_track(cx: &mut TestAppContext) {
+        let backend = Arc::new(ArtworkBackend { asked: std::sync::Mutex::new(Vec::new()) });
+        let model = cx.new(|_| AppModel::new(backend.clone(), WindowSettingsStore::memory()));
+        let with_key = |key: Option<&str>| {
+            let mut s = crate::core::view_model::tests::rich_snapshot();
+            s.ui.media.now_playing.as_mut().unwrap().artwork_key = key.map(str::to_owned);
+            s
+        };
+        for _ in 0..3 {
+            model.update(cx, |m, cx| m.apply(with_key(Some("art-1")), cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(*backend.asked.lock().unwrap(), ["art-1"], "one fetch for a key that stays");
+        assert!(model.read_with(cx, |m, _| m.artwork().is_some()));
+
+        // A new track: the old picture is not shown while the new one loads.
+        model.update(cx, |m, cx| m.apply(with_key(Some("art-2")), cx));
+        assert!(model.read_with(cx, |m, _| m.artwork().is_none()));
+        cx.run_until_parked();
+        assert_eq!(*backend.asked.lock().unwrap(), ["art-1", "art-2"]);
+        assert!(model.read_with(cx, |m, _| m.artwork().is_some()));
+
+        model.update(cx, |m, cx| m.apply(with_key(None), cx));
+        assert!(model.read_with(cx, |m, _| m.artwork().is_none()), "no key, no picture");
     }
 
     #[gpui::test]

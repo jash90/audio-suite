@@ -1,29 +1,24 @@
-//! The tray's "Apps" section: per-app volume, mute and EQ (`app-audio`). Its own managed
-//! state and commands, independent of the sender/receiver core: the tray's "Stop Sending and
-//! Receiving" leaves it alone, quitting releases it.
+//! The tray's "Apps" section: per-app volume, mute and EQ. The state holder
+//! is [`AppsPanel`] in `suite-desktop-core` (shared with the native window);
+//! each command here only forwards. "Stop Sending and Receiving" leaves it
+//! alone, quitting releases it.
 
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
 
-use app_audio::{AppAudio, AppsView, FileAppSettingsStore};
+use suite_desktop_core::apps::{AppsPanel, AppsView};
 use tauri::{AppHandle, Manager, State};
 
-pub struct AppsState(Mutex<AppAudio>);
-
-fn lock(state: &AppsState) -> MutexGuard<'_, AppAudio> {
-    state.0.lock().unwrap_or_else(|e| e.into_inner())
-}
+pub struct AppsState(AppsPanel);
 
 /// Starts the stage; its settings live next to the tray's (`app-audio.json`).
 pub fn manage(app: &AppHandle, settings_file: &Path) {
-    let audio = AppAudio::start(FileAppSettingsStore::beside(settings_file));
-    app.manage(AppsState(Mutex::new(audio)));
+    app.manage(AppsState(AppsPanel::start(settings_file)));
 }
 
 /// Releases every tap (quit, exit). Safe to call more than once.
 pub fn shutdown(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppsState>() {
-        lock(&state).shutdown();
+        state.0.shutdown();
     }
 }
 
@@ -31,30 +26,30 @@ type Reply = Result<AppsView, String>;
 
 #[tauri::command(async)]
 pub fn get_apps(state: State<'_, AppsState>) -> Reply {
-    Ok(lock(&state).view())
+    Ok(state.0.view())
 }
 
 #[tauri::command(async)]
 pub fn set_app_volume(state: State<'_, AppsState>, key: String, volume: f32) -> Reply {
-    lock(&state).set_volume(&key, volume)
+    state.0.set_volume(&key, volume)
 }
 
 #[tauri::command(async)]
 pub fn set_app_muted(state: State<'_, AppsState>, key: String, muted: bool) -> Reply {
-    lock(&state).set_muted(&key, muted)
+    state.0.set_muted(&key, muted)
 }
 
 #[tauri::command(async)]
 pub fn set_app_preset(state: State<'_, AppsState>, key: String, preset: String) -> Reply {
-    lock(&state).set_preset(&key, &preset)
+    state.0.set_preset(&key, &preset)
 }
 
 #[tauri::command(async)]
 pub fn reset_app(state: State<'_, AppsState>, key: String) -> Reply {
-    lock(&state).reset(&key)
+    state.0.reset(&key)
 }
 
 #[tauri::command(async)]
 pub fn retry_apps(state: State<'_, AppsState>) -> Reply {
-    lock(&state).retry()
+    state.0.retry()
 }

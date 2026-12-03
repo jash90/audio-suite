@@ -8,7 +8,10 @@
 //! intents a look interprets in its own layout (navigate, list moves). A
 //! look that has no button for a command can still run it from the palette.
 
+use crate::core::apps_area::AppAction;
+use crate::core::devices_area::HandoffAction;
 use crate::core::look_id::LookId;
+use crate::core::settings_area::PreferenceAction;
 use crate::core::view_model::Snapshot;
 use suite_desktop_core::driver::DriverState;
 
@@ -55,7 +58,10 @@ impl Area {
     /// Built in this version of the native window. The others are listed so
     /// the layout is complete, and say where to find them meanwhile.
     pub fn available(self) -> bool {
-        matches!(self, Area::Activity | Area::Send | Area::Receive | Area::Network)
+        matches!(
+            self,
+            Area::Activity | Area::Send | Area::Receive | Area::Network | Area::Apps | Area::Devices | Area::Settings
+        )
     }
 }
 
@@ -91,8 +97,6 @@ pub enum Command {
     /// Plays this Mac (a running receiver switches to it).
     StartListening(String),
     StopListening,
-    /// A latency raw value (`low`, `balanced`, `safe`).
-    SetListenLatency(String),
     /// 0.0 ..= 1.0.
     SetListenVolume(f32),
     // Network
@@ -105,6 +109,10 @@ pub enum Command {
     EnterManualAddress,
     /// Opens a System Settings pane (a permission's fix).
     OpenSystemSettings(String),
+    // Areas with their own action lists (see each module)
+    App(AppAction),
+    Handoff(HandoffAction),
+    Preference(PreferenceAction),
     // Shell
     OpenPalette,
     ShowWindow,
@@ -158,13 +166,15 @@ pub enum CommandKind {
     StopAll,
     StartListening,
     StopListening,
-    SetListenLatency,
     SetListenVolume,
     UseManualAddress,
     UseReceivers,
     SetInternetQuality,
     EnterManualAddress,
     OpenSystemSettings,
+    App,
+    Handoff,
+    Preference,
     OpenPalette,
     ShowWindow,
     HideWindow,
@@ -184,7 +194,7 @@ pub enum CommandKind {
 }
 
 impl CommandKind {
-    pub const ALL: [CommandKind; 42] = [
+    pub const ALL: [CommandKind; 44] = [
         CommandKind::ToggleSending,
         CommandKind::StartSending,
         CommandKind::StopSending,
@@ -204,13 +214,15 @@ impl CommandKind {
         CommandKind::StopAll,
         CommandKind::StartListening,
         CommandKind::StopListening,
-        CommandKind::SetListenLatency,
         CommandKind::SetListenVolume,
         CommandKind::UseManualAddress,
         CommandKind::UseReceivers,
         CommandKind::SetInternetQuality,
         CommandKind::EnterManualAddress,
         CommandKind::OpenSystemSettings,
+        CommandKind::App,
+        CommandKind::Handoff,
+        CommandKind::Preference,
         CommandKind::OpenPalette,
         CommandKind::ShowWindow,
         CommandKind::HideWindow,
@@ -269,13 +281,15 @@ impl Command {
             Command::StopAll => CommandKind::StopAll,
             Command::StartListening(_) => CommandKind::StartListening,
             Command::StopListening => CommandKind::StopListening,
-            Command::SetListenLatency(_) => CommandKind::SetListenLatency,
             Command::SetListenVolume(_) => CommandKind::SetListenVolume,
             Command::UseManualAddress(_) => CommandKind::UseManualAddress,
             Command::UseReceivers => CommandKind::UseReceivers,
             Command::SetInternetQuality(_) => CommandKind::SetInternetQuality,
             Command::EnterManualAddress => CommandKind::EnterManualAddress,
             Command::OpenSystemSettings(_) => CommandKind::OpenSystemSettings,
+            Command::App(_) => CommandKind::App,
+            Command::Handoff(_) => CommandKind::Handoff,
+            Command::Preference(_) => CommandKind::Preference,
             Command::OpenPalette => CommandKind::OpenPalette,
             Command::ShowWindow => CommandKind::ShowWindow,
             Command::HideWindow => CommandKind::HideWindow,
@@ -316,11 +330,13 @@ impl Command {
             | CommandKind::StopAll
             | CommandKind::StartListening
             | CommandKind::StopListening
-            | CommandKind::SetListenLatency
             | CommandKind::SetListenVolume
             | CommandKind::UseManualAddress
             | CommandKind::UseReceivers
-            | CommandKind::SetInternetQuality => Target::Backend,
+            | CommandKind::SetInternetQuality
+            | CommandKind::App
+            | CommandKind::Handoff
+            | CommandKind::Preference => Target::Backend,
             CommandKind::EnterManualAddress
             | CommandKind::OpenSystemSettings
             | CommandKind::OpenPalette
@@ -344,8 +360,40 @@ impl Command {
 
     /// Asks first: the driver actions open an administrator prompt and
     /// restart Core Audio.
+    /// Forgetting a Mac unpairs it on both sides.
     pub fn needs_confirmation(&self) -> bool {
-        matches!(self, Command::InstallDriver | Command::RemoveDriver)
+        matches!(self, Command::InstallDriver | Command::RemoveDriver | Command::Handoff(HandoffAction::Forget { .. }))
+    }
+
+    /// Asks for a line of text first (a pairing code); see [`Command::with_text`].
+    pub fn needs_text(&self) -> bool {
+        self.text_prompt().is_some()
+    }
+
+    /// What to ask when the command needs text.
+    pub fn text_prompt(&self) -> Option<TextPrompt> {
+        match self {
+            Command::Handoff(action) => action.text_prompt(),
+            _ => None,
+        }
+    }
+
+    /// This command with the text the user typed (`None`: it takes none).
+    pub fn with_text(&self, text: &str) -> Option<Command> {
+        match self {
+            Command::Handoff(action) => action.with_text(text).map(Command::Handoff),
+            _ => None,
+        }
+    }
+
+    /// The area a command belongs to, for its feedback lines.
+    pub fn area(&self) -> Area {
+        match self {
+            Command::InstallDriver | Command::RemoveDriver | Command::Preference(_) => Area::Settings,
+            Command::App(_) => Area::Apps,
+            Command::Handoff(_) => Area::Devices,
+            other => crate::core::listen::area_of(other).or_else(|| crate::core::network::area_of(other)).unwrap_or(Area::Send),
+        }
     }
 
     /// A short name for feedback lines ("Start sending failed: ...").
@@ -374,13 +422,15 @@ impl Command {
             Command::StopAll => "Stop sending and receiving".into(),
             Command::StartListening(mac) => format!("Play {mac} here"),
             Command::StopListening => "Stop listening".into(),
-            Command::SetListenLatency(raw) => format!("Listen latency: {raw}"),
             Command::SetListenVolume(v) => format!("Listen volume: {} %", (v * 100.0).round()),
             Command::UseManualAddress(address) => format!("Stream to {address}"),
             Command::UseReceivers => "Use the receivers on the network".into(),
             Command::SetInternetQuality(raw) => format!("Internet quality: {raw}"),
             Command::EnterManualAddress => "Stream to an address".into(),
             Command::OpenSystemSettings(_) => "Open System Settings".into(),
+            Command::App(action) => action.title(),
+            Command::Handoff(action) => action.title(),
+            Command::Preference(action) => action.title(),
             Command::OpenPalette => "All commands".into(),
             Command::ShowWindow => "Open Audio Suite".into(),
             Command::HideWindow => "Close the window".into(),
@@ -401,6 +451,15 @@ impl Command {
     }
 }
 
+/// A question for one line of text (the shell shows it; any look gets it).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextPrompt {
+    pub title: String,
+    pub detail: String,
+    pub placeholder: &'static str,
+    pub ok: &'static str,
+}
+
 /// One row of the ⌘K palette.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaletteEntry {
@@ -414,7 +473,8 @@ pub struct PaletteEntry {
     pub checked: bool,
 }
 
-pub const GROUP_ORDER: [&str; 9] = ["Stream", "Listen", "Network", "Driver", "Go to", "View", "Look", "App", "Activity"];
+pub const GROUP_ORDER: [&str; 12] =
+    ["Stream", "Listen", "Network", "Apps", "Devices", "Settings", "Driver", "Go to", "View", "Look", "App", "Activity"];
 
 pub(crate) fn entry(command: Command, group: &'static str, label: impl Into<String>) -> PaletteEntry {
     PaletteEntry { command, group, label: label.into(), keywords: &[], checked: false }
@@ -542,6 +602,10 @@ pub fn palette_entries(snapshot: &Snapshot, current_look: LookId) -> Vec<Palette
     }
     crate::core::listen::palette_entries(snapshot, &mut out);
     crate::core::network::palette_entries(snapshot, &mut out);
+
+    crate::core::apps_area::palette(snapshot, &mut out);
+    crate::core::devices_area::palette(snapshot, &mut out);
+    crate::core::settings_area::palette(snapshot, &mut out);
 
     // Driver
     let driver = &snapshot.driver;
@@ -682,7 +746,7 @@ mod tests {
         let labels: Vec<_> = palette_entries(&snapshot, LookId::CommandCentre).into_iter().map(|e| e.label).collect();
         assert!(labels.contains(&"Start sending".to_owned()));
         assert!(!labels.contains(&"Stop sending".to_owned()));
-        assert!(!labels.iter().any(|l| l.contains("Mute")), "mute needs a running sender");
+        assert!(!labels.iter().any(|l| l.to_lowercase().ends_with("mute the stream")), "mute needs a running sender");
         snapshot.ui.sender.running = true;
         let labels: Vec<_> = palette_entries(&snapshot, LookId::CommandCentre).into_iter().map(|e| e.label).collect();
         assert!(labels.contains(&"Stop sending".to_owned()));

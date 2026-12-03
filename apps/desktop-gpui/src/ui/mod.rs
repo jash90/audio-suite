@@ -10,6 +10,7 @@ pub mod forms;
 pub mod keys;
 pub mod model;
 pub mod palette;
+pub mod prompt;
 pub mod shell;
 pub mod theme;
 pub mod tray;

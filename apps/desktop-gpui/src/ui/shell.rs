@@ -9,7 +9,9 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::WindowExt as _;
 
 use crate::core::command::Command;
+use crate::core::devices_area::HandoffAction;
 use crate::core::look_id::LookId;
+use crate::core::window_place::{place, Placement, Rect};
 use crate::looks::{look, LookView};
 use crate::ui::keys::RunKey;
 use crate::ui::model::{AppModel, ModelEvent};
@@ -21,6 +23,9 @@ pub struct Shell {
     look_id: LookId,
     content: AnyView,
     content_focus: FocusHandle,
+    /// Set by a look switch: the window is still where the previous look
+    /// put it, so only its size is noted for this look until it reopens.
+    size_only: bool,
     palette: Option<(Entity<Palette>, Subscription)>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -39,12 +44,15 @@ impl Shell {
         let subscriptions = vec![
             cx.subscribe_in(&model, window, Self::on_model_event),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
+            // Remembered per look; written when the window closes.
+            cx.observe_window_bounds(window, |this, window, cx| this.note_place(window, cx)),
         ];
         let mut shell = Self {
             model,
             look_id,
             content: view,
             content_focus,
+            size_only: false,
             palette: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -80,6 +88,7 @@ impl Shell {
                 cx.open_url(url)
             }
             ModelEvent::Confirm(command) => confirm(model.clone(), command.clone(), window, cx),
+            ModelEvent::Ask(command) => crate::ui::prompt::ask(model.clone(), command.clone(), window, cx),
             ModelEvent::Failed { command, error } => {
                 window.push_notification(Notification::error(error.clone()).title(format!("{} did not work", command.title())), cx);
             }
@@ -87,13 +96,44 @@ impl Shell {
         }
     }
 
+    /// Notes where the window is for the current look (in memory; the
+    /// settings file is written on close, quit and a look switch). After a
+    /// look switch only the size is the look's own ([`Rect::resized_at`]).
+    fn note_place(&self, window: &Window, cx: &mut Context<Self>) {
+        let b = window.bounds();
+        let rect = Rect::new(f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
+        let look = self.look_id;
+        let size_only = self.size_only;
+        self.model.update(cx, |m, _| {
+            let rect = if size_only { rect.resized_at(m.window_place(look)) } else { rect };
+            m.note_window_place(look, rect)
+        });
+    }
+
     fn switch_look(&mut self, id: LookId, window: &mut Window, cx: &mut Context<Self>) {
         if id != self.look_id {
+            // The window may not have moved since it opened: keep where the
+            // outgoing look is before the new one takes over.
+            self.note_place(window, cx);
             let LookView { view, focus } = look(id).build(self.model.clone(), window, cx);
             self.look_id = id;
+            // From here on the window's origin is not this look's place.
+            self.size_only = true;
             self.content = view;
             self.content_focus = focus;
             self.apply_theme(window, cx);
+            // The new look's size (GPUI can resize an open window, not move it;
+            // the place comes back when the window next opens).
+            let saved = self.model.update(cx, |m, _| {
+                m.save_window_places();
+                m.window_place(id)
+            });
+            let displays = crate::ui::app::display_rects(cx);
+            let (width, height) = match place(saved, look(id).window_size(), &displays) {
+                Placement::At(r) => (r.width, r.height),
+                Placement::Centered { width, height } => (width, height),
+            };
+            window.resize(gpui::size(gpui::px(width), gpui::px(height)));
         }
         self.close_palette(window, cx);
     }
@@ -124,20 +164,26 @@ impl Shell {
     }
 }
 
-/// The driver sheet: says what happens before the administrator prompt.
+/// The confirmation sheet: says what happens before the administrator
+/// prompt, or before a Mac is unpaired.
 fn confirm(model: Entity<AppModel>, command: Command, window: &mut Window, cx: &mut gpui::App) {
-    let (title, ok) = match command {
-        Command::RemoveDriver => ("Remove the audio driver?", "Remove"),
-        _ => ("Install the audio driver?", "Install"),
+    const DRIVER: &str =
+        "macOS asks for an administrator password. Sound on this Mac stops for a few seconds while Core Audio restarts.";
+    let (title, description, ok): (String, &str, &str) = match &command {
+        Command::RemoveDriver => ("Remove the audio driver?".into(), DRIVER, "Remove"),
+        Command::Handoff(HandoffAction::Forget { name, .. }) => (
+            format!("Forget {name}?"),
+            "Devices no longer move between this Mac and that one until you pair them again.",
+            "Forget",
+        ),
+        _ => ("Install the audio driver?".into(), DRIVER, "Install"),
     };
     window.open_alert_dialog(cx, move |dialog, _, _| {
         let model = model.clone();
         let command = command.clone();
         dialog
-            .title(title)
-            .description(
-                "macOS asks for an administrator password. Sound on this Mac stops for a few seconds while Core Audio restarts.",
-            )
+            .title(title.clone())
+            .description(description)
             .ok_text(ok)
             .cancel_text("Cancel")
             .show_cancel(true)

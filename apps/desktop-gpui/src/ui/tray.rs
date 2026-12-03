@@ -105,6 +105,9 @@ pub struct Tray {
     icons: TrayIcons,
     status: MenuItem,
     stop: MenuItem,
+    /// The Bluetooth idle line, where the listener exists (as the Tauri
+    /// tray: a disabled item above Quit).
+    bt_idle: Option<MenuItem>,
     shown: Option<TrayVm>,
 }
 
@@ -121,6 +124,9 @@ impl Tray {
         let _ = self.icon.set_tooltip(Some(&vm.tooltip));
         self.status.set_text(&vm.status_line);
         self.stop.set_enabled(vm.stop_enabled);
+        if let (Some(item), Some(line)) = (&self.bt_idle, &vm.bt_idle_line) {
+            item.set_text(line);
+        }
         self.shown = Some(vm);
     }
 }
@@ -133,11 +139,17 @@ pub fn install(model: &Entity<AppModel>, cx: &mut App, on_command: fn(Command, &
     let menu = Menu::new();
     let status = MenuItem::with_id("status", &vm.status_line, false, None);
     let mut stop = None;
+    // Decided once: the model asked the backend at start.
+    let bt_idle = vm.bt_idle_line.as_ref().map(|line| MenuItem::with_id("bt-idle-status", line, false, None));
     menu.append(&status).map_err(|e| e.to_string())?;
     menu.append(&PredefinedMenuItem::separator()).map_err(|e| e.to_string())?;
     for item in &MENU {
         if item.command == Command::Quit {
             menu.append(&PredefinedMenuItem::separator()).map_err(|e| e.to_string())?;
+            if let Some(line) = &bt_idle {
+                menu.append(line).map_err(|e| e.to_string())?;
+                menu.append(&PredefinedMenuItem::separator()).map_err(|e| e.to_string())?;
+            }
         }
         let accelerator = item.accelerator.and_then(|a| a.parse().ok());
         let entry = MenuItem::with_id(item.id, item.label, true, accelerator);
@@ -167,7 +179,7 @@ pub fn install(model: &Entity<AppModel>, cx: &mut App, on_command: fn(Command, &
     })
     .detach();
 
-    let mut tray = Tray { icon, icons, status, stop: stop.ok_or("no stop item")?, shown: None };
+    let mut tray = Tray { icon, icons, status, stop: stop.ok_or("no stop item")?, bt_idle, shown: None };
     tray.update(vm);
     cx.set_global(tray);
     cx.observe(model, |model, cx| {

@@ -1,0 +1,241 @@
+//! The Settings area beyond the driver: launch at login, the latency a
+//! receiver starts with, and "Disconnect idle Bluetooth headphones" (with
+//! its status line, which the menu-bar menu shows too). Its actions,
+//! palette entries, view model and list-fallback rows.
+
+use crate::core::command::{entry, Area, Command, PaletteEntry};
+use crate::core::fallback::{FallbackRow, FallbackSection};
+use crate::core::status::Status;
+use crate::core::view_model::{OptionVm, Snapshot};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PreferenceAction {
+    SetLaunchAtLogin(bool),
+    /// A latency raw value (`low`, `balanced`, `safe`).
+    SetLatency(String),
+    /// The idle disconnect on or off, after `minutes` (1 ..= 240).
+    SetBtIdle { enabled: bool, minutes: f64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PreferenceActionKind {
+    SetLaunchAtLogin,
+    SetLatency,
+    SetBtIdle,
+}
+
+impl PreferenceActionKind {
+    pub const ALL: [PreferenceActionKind; 3] =
+        [PreferenceActionKind::SetLaunchAtLogin, PreferenceActionKind::SetLatency, PreferenceActionKind::SetBtIdle];
+}
+
+fn minutes_text(minutes: f64) -> String {
+    format!("{} min", minutes.round())
+}
+
+impl PreferenceAction {
+    pub fn kind(&self) -> PreferenceActionKind {
+        match self {
+            PreferenceAction::SetLaunchAtLogin(_) => PreferenceActionKind::SetLaunchAtLogin,
+            PreferenceAction::SetLatency(_) => PreferenceActionKind::SetLatency,
+            PreferenceAction::SetBtIdle { .. } => PreferenceActionKind::SetBtIdle,
+        }
+    }
+
+    pub fn title(&self) -> String {
+        match self {
+            PreferenceAction::SetLaunchAtLogin(true) => "Launch at login: turn on".into(),
+            PreferenceAction::SetLaunchAtLogin(false) => "Launch at login: turn off".into(),
+            PreferenceAction::SetLatency(raw) => format!("Latency: {raw}"),
+            PreferenceAction::SetBtIdle { enabled: false, .. } => "Disconnect idle Bluetooth headphones: turn off".into(),
+            PreferenceAction::SetBtIdle { enabled: true, minutes } => {
+                format!("Disconnect idle Bluetooth headphones after {}", minutes_text(*minutes))
+            }
+        }
+    }
+}
+
+/// The idle times the palette and the plain list offer (the saved one is
+/// added when it is none of them).
+pub const BT_IDLE_STEPS: [f64; 5] = [5.0, 10.0, 15.0, 30.0, 60.0];
+
+/// "Disconnect idle Bluetooth headphones".
+#[derive(Clone, Debug, PartialEq)]
+pub struct BtIdleVm {
+    pub enabled: bool,
+    pub minutes: f64,
+    pub status: Status,
+    /// The status line (the menu-bar menu shows the same).
+    pub line: String,
+    pub error: Option<String>,
+    pub toggle: Command,
+    /// One per idle time; choosing one also turns the disconnect on.
+    pub times: Vec<OptionVm>,
+}
+
+/// The Settings area (the driver card has its own view model).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingsVm {
+    pub launch_at_login: bool,
+    pub login_toggle: Command,
+    /// The latency a receiver starts with.
+    pub latencies: Vec<OptionVm>,
+    /// `None` where this Mac has no idle listener.
+    pub bt_idle: Option<BtIdleVm>,
+}
+
+pub const LATENCY_NOTE: &str = "Used when this Mac plays another Mac's stream; a running receiver restarts with it.";
+
+pub fn settings_vm(snapshot: &Snapshot) -> SettingsVm {
+    let ui = &snapshot.ui;
+    let login = ui.settings.launch_at_login;
+    let latencies = ui
+        .latencies
+        .iter()
+        .map(|c| OptionVm {
+            label: c.label.clone(),
+            note: None,
+            selected: ui.settings.latency == c.value,
+            command: Command::Preference(PreferenceAction::SetLatency(c.value.clone())),
+        })
+        .collect();
+    let b = &ui.bluetooth_idle;
+    let bt_idle = b.supported.then(|| {
+        let mut steps = BT_IDLE_STEPS.to_vec();
+        if !steps.iter().any(|m| (m - b.minutes).abs() < 0.5) {
+            steps.push(b.minutes);
+            steps.sort_by(f64::total_cmp);
+        }
+        BtIdleVm {
+            enabled: b.enabled,
+            minutes: b.minutes,
+            status: if b.error.is_some() {
+                Status::Problem
+            } else if b.enabled {
+                Status::Ok
+            } else {
+                Status::Off
+            },
+            line: b.status.clone(),
+            error: b.error.clone(),
+            toggle: Command::Preference(PreferenceAction::SetBtIdle { enabled: !b.enabled, minutes: b.minutes }),
+            times: steps
+                .into_iter()
+                .map(|minutes| OptionVm {
+                    label: minutes_text(minutes),
+                    note: None,
+                    selected: (minutes - b.minutes).abs() < 0.5,
+                    command: Command::Preference(PreferenceAction::SetBtIdle { enabled: true, minutes }),
+                })
+                .collect(),
+        }
+    });
+    SettingsVm {
+        launch_at_login: login,
+        login_toggle: Command::Preference(PreferenceAction::SetLaunchAtLogin(!login)),
+        latencies,
+        bt_idle,
+    }
+}
+
+/// The palette's "Settings" entries.
+pub fn palette(snapshot: &Snapshot, out: &mut Vec<PaletteEntry>) {
+    let vm = settings_vm(snapshot);
+    out.push(entry(vm.login_toggle.clone(), "Settings", "Launch at login").keywords(&["startup", "login item", "autostart"]).checked(vm.launch_at_login));
+    for option in &vm.latencies {
+        out.push(
+            entry(option.command.clone(), "Settings", format!("Latency: {}", option.label))
+                .keywords(&["listen", "buffer", "delay", "jitter"])
+                .checked(option.selected),
+        );
+    }
+    if let Some(bt) = &vm.bt_idle {
+        out.push(
+            entry(bt.toggle.clone(), "Settings", "Disconnect idle Bluetooth headphones")
+                .keywords(&["bluetooth", "idle", "headphones", "battery"])
+                .checked(bt.enabled),
+        );
+        for time in &bt.times {
+            out.push(
+                entry(time.command.clone(), "Settings", format!("Disconnect idle Bluetooth headphones after {}", time.label))
+                    .keywords(&["bluetooth", "idle", "minutes", "timeout"])
+                    .checked(bt.enabled && time.selected),
+            );
+        }
+    }
+}
+
+/// The Settings rows of the list fallback (after the driver row).
+pub fn fallback(snapshot: &Snapshot, change: &(String, Command)) -> FallbackSection {
+    let vm = settings_vm(snapshot);
+    let row = |id: &str, status, title: String, detail: String| FallbackRow { id: id.into(), area: Area::Settings, status, title, detail, actions: Vec::new() };
+    let mut login = row("login", Status::Info, format!("Launch at login: {}", if vm.launch_at_login { "on" } else { "off" }), String::new());
+    login.actions.push((if vm.launch_at_login { "Turn off" } else { "Turn on" }.into(), vm.login_toggle.clone()));
+    let latency = vm.latencies.iter().find(|l| l.selected).map(|l| l.label.clone()).unwrap_or_default();
+    let mut latency = row("latency", Status::Info, format!("Latency: {latency}"), LATENCY_NOTE.into());
+    latency.actions.push(change.clone());
+    let mut rows = vec![login, latency];
+    if let Some(bt) = &vm.bt_idle {
+        let title = if bt.enabled {
+            format!("Disconnect idle Bluetooth headphones after {}", minutes_text(bt.minutes))
+        } else {
+            "Disconnect idle Bluetooth headphones: off".to_owned()
+        };
+        let detail = match &bt.error {
+            Some(error) if !bt.line.contains(error.as_str()) => format!("{} · {error}", bt.line),
+            _ => bt.line.clone(),
+        };
+        let mut r = row("bt-idle", bt.status, title, detail);
+        r.actions.push((if bt.enabled { "Turn off" } else { "Turn on" }.into(), bt.toggle.clone()));
+        r.actions.push(change.clone());
+        rows.push(r);
+    }
+    FallbackSection { id: "settings", title: "Settings", rows }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::view_model::tests::rich_snapshot;
+
+    #[test]
+    fn login_latency_and_bt_idle_follow_the_state() {
+        let vm = settings_vm(&rich_snapshot());
+        assert!(!vm.launch_at_login);
+        assert_eq!(vm.login_toggle, Command::Preference(PreferenceAction::SetLaunchAtLogin(true)));
+        assert_eq!(vm.latencies.iter().filter(|l| l.selected).count(), 1);
+        let bt = vm.bt_idle.expect("supported in the fixture");
+        assert_eq!(bt.status, Status::Ok);
+        assert_eq!(bt.toggle, Command::Preference(PreferenceAction::SetBtIdle { enabled: false, minutes: 10.0 }));
+        assert_eq!(bt.times.iter().filter(|t| t.selected).count(), 1);
+    }
+
+    #[test]
+    fn an_odd_saved_time_is_offered_too_and_errors_show() {
+        let mut s = rich_snapshot();
+        s.ui.bluetooth_idle.minutes = 7.0;
+        s.ui.bluetooth_idle.error = Some("Bluetooth is off".into());
+        let bt = settings_vm(&s).bt_idle.unwrap();
+        assert_eq!(bt.times.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(), ["5 min", "7 min", "10 min", "15 min", "30 min", "60 min"]);
+        assert_eq!(bt.status, Status::Problem);
+        let row = fallback(&s, &("Change".into(), Command::OpenPalette)).rows.into_iter().find(|r| r.id == "bt-idle").unwrap();
+        assert!(row.detail.contains("Bluetooth is off"));
+    }
+
+    #[test]
+    fn without_a_listener_there_is_no_bt_idle_row() {
+        let mut s = rich_snapshot();
+        s.ui.bluetooth_idle.supported = false;
+        assert!(settings_vm(&s).bt_idle.is_none());
+        assert!(fallback(&s, &("Change".into(), Command::OpenPalette)).rows.iter().all(|r| r.id != "bt-idle"));
+    }
+
+    #[test]
+    fn the_palette_offers_every_preference() {
+        let mut entries = Vec::new();
+        palette(&rich_snapshot(), &mut entries);
+        for kind in PreferenceActionKind::ALL {
+            assert!(entries.iter().any(|e| matches!(&e.command, Command::Preference(a) if a.kind() == kind)), "{kind:?} missing");
+        }
+    }
+}

@@ -94,16 +94,7 @@ fn listen_plays_a_mac_from_the_keys_and_both_looks_show_it(cx: &mut TestAppConte
         .iter()
         .any(|e| e.area == Area::Receive)));
 
-    // A latency button, then the other Mac's "Play here instead".
-    let latencies = o
-        .model
-        .read_with(cx, |m, _| m.snapshot().ui.latencies.clone());
-    click(cx, &o, "listen-latency-0");
-    assert_eq!(
-        o.model
-            .read_with(cx, |m, _| m.snapshot().ui.receiver.latency.clone()),
-        latencies[0].value
-    );
+    // The other Mac's "Play here instead".
     click(cx, &o, "listen-mac-1-action");
     assert_eq!(
         o.model
@@ -114,7 +105,8 @@ fn listen_plays_a_mac_from_the_keys_and_both_looks_show_it(cx: &mut TestAppConte
     cx.update_window(o.window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find_by_label("Listen volume").is_some());
-        assert!(window.try_find_by_label("Listen latency").is_some());
+        // The latency is set in Settings only.
+        assert!(window.try_find_by_label("Listen latency").is_none());
     })
     .unwrap();
 

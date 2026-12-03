@@ -26,6 +26,5 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 suite-desktop-core = { path = "../desktop-core" }
-app-audio = { path = "../../crates/app-audio" }
 tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
 tauri-plugin-autostart = "2"

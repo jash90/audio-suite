@@ -24,6 +24,8 @@ pub struct TrayVm {
     /// The disabled first line of the menu.
     pub status_line: String,
     pub stop_enabled: bool,
+    /// The disabled Bluetooth idle line (`None`: no listener on this Mac).
+    pub bt_idle_line: Option<String>,
 }
 
 /// From the cheap `(sending, receiving)` poll (window closed).
@@ -34,6 +36,7 @@ pub fn tray_from_activity(activity: (bool, bool)) -> TrayVm {
         tooltip: state.tooltip().to_owned(),
         status_line: status_line(state).to_owned(),
         stop_enabled: state.is_active(),
+        bt_idle_line: None,
     }
 }
 

@@ -10,7 +10,8 @@ use std::time::Instant;
 use bridge_engine::sender_control::LocalCommand;
 use bridge_engine::sender_output::OutputState;
 use bridge_engine::sender_internet::TailscaleState;
-use bridge_engine::sender_service::{SenderSelection, SenderStatus};
+use bridge_engine::sender_service::{MediaStatus, SenderSelection, SenderStatus};
+use bridge_proto::media::NowPlayingInfo;
 use bridge_proto::selection::LivenessState;
 use suite_desktop_core::driver::{DriverState, DriverView};
 use suite_desktop_core::engine::{
@@ -54,6 +55,26 @@ impl DemoSender {
     }
 }
 
+/// What the demo Mac's player plays while sending (no picture).
+fn demo_media() -> MediaStatus {
+    MediaStatus {
+        can_control: true,
+        problem: None,
+        now_playing: Some(NowPlayingInfo {
+            album: None,
+            app: Some("Music".into()),
+            artist: Some("Demo Artist".into()),
+            artwork: None,
+            can_control: true,
+            duration: Some(215.0),
+            elapsed: None,
+            is_playing: true,
+            title: "Demo Track".into(),
+        }),
+        artwork_key: None,
+    }
+}
+
 /// The installed driver version, shared by the demo engine (the bridge
 /// output exists) and the demo driver (install and remove).
 pub type DriverFlag = Arc<Mutex<Option<&'static str>>>;
@@ -67,6 +88,8 @@ pub struct DemoEngine {
     pub phone_answers: bool,
     /// Seconds after start before the phone connects.
     pub connect_after: f64,
+    /// The Bluetooth idle listener (on: its timeout); it never touches a device.
+    bt_idle: Option<f64>,
 }
 
 impl Default for DemoEngine {
@@ -77,7 +100,7 @@ impl Default for DemoEngine {
 
 impl DemoEngine {
     pub fn with_driver(driver: DriverFlag) -> Self {
-        Self { sender: None, driver, receiver: None, phone_answers: true, connect_after: 1.5 }
+        Self { sender: None, driver, receiver: None, phone_answers: true, connect_after: 1.5, bt_idle: None }
     }
 }
 
@@ -176,6 +199,7 @@ impl Engine for DemoEngine {
                 default_output_name: Some(if sender.output_is_ours { DEMO_BRIDGE.into() } else { "Built-in Speakers".into() }),
                 ..Default::default()
             }),
+            media: sender.streaming().then(demo_media),
             ..Default::default()
         };
         Some(SenderSnapshot {
@@ -256,6 +280,23 @@ impl Engine for DemoEngine {
     fn sender_streaming(&mut self) -> bool {
         self.sender.as_ref().is_some_and(DemoSender::streaming)
     }
+
+    fn bt_idle_supported(&self) -> bool {
+        true
+    }
+
+    fn bt_idle_start(&mut self, minutes: f64) -> Result<(), String> {
+        self.bt_idle = Some(minutes);
+        Ok(())
+    }
+
+    fn bt_idle_stop(&mut self) {
+        self.bt_idle = None;
+    }
+
+    fn bt_idle_report(&mut self) -> suite_desktop_core::bt_idle::BtIdleReport {
+        suite_desktop_core::bt_idle::BtIdleReport { running: self.bt_idle.is_some(), ..Default::default() }
+    }
 }
 
 /// Settings kept in memory.
@@ -281,12 +322,16 @@ impl SettingsStore for MemoryStore {
     }
 }
 
-/// "Launch at login" is not wired up in the native window yet.
-pub struct NoLoginItem;
+/// "Launch at login" kept in memory: demo runs never register a login item.
+#[derive(Default)]
+pub struct DemoLoginItem {
+    pub enabled: bool,
+}
 
-impl LoginItem for NoLoginItem {
-    fn set_enabled(&mut self, _enabled: bool) -> Result<(), String> {
-        Err("Launch at login is not available in this window yet; use the tray app's Settings.".into())
+impl LoginItem for DemoLoginItem {
+    fn set_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        self.enabled = enabled;
+        Ok(())
     }
 }
 
@@ -306,7 +351,7 @@ impl DemoDriver {
     }
 }
 
-pub type DemoBackend = CoreBackend<DemoEngine, MemoryStore, NoLoginItem>;
+pub type DemoBackend = CoreBackend<DemoEngine, MemoryStore, DemoLoginItem>;
 
 /// A demo backend: `installed` driver version (`None`: missing), and
 /// automatic mode on or off (the real default is on).
@@ -314,9 +359,9 @@ pub fn backend(installed: Option<&'static str>, automatic: bool) -> DemoBackend 
     let driver = DemoDriver::new(installed);
     let engine = DemoEngine::with_driver(driver.flag());
     let settings = Settings { follow_output: automatic, ..Settings::default() };
-    let mut core = AppCore::new(engine, MemoryStore::with(settings), NoLoginItem);
+    let mut core = AppCore::new(engine, MemoryStore::with(settings), DemoLoginItem::default());
     core.launch();
-    CoreBackend::new(core, Box::new(driver))
+    CoreBackend::new(core, Box::new(driver)).with_services(crate::core::demo_services::services())
 }
 
 const DEMO_DRIVER_VERSION: &str = "1.1";

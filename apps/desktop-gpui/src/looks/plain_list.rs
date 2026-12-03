@@ -3,26 +3,32 @@
 //! prove the seam (a second look built only from layers 1 and 2) and as an
 //! accessible, low-density alternative.
 
-use gpui::{div, prelude::*, px, App, Context, Entity, FocusHandle, Role, Subscription, Window};
+use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, Role, ScrollHandle, Subscription, Window};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::TestSupportExt as _;
 
-use crate::core::command::Command;
+use crate::core::command::{Area, Command};
 use crate::core::fallback::{fallback_sections, FallbackSection};
 use crate::core::keymap::{display, shortcut_for};
 use crate::core::look_id::LookId;
+use crate::core::window_place::WindowSize;
 use crate::looks::{Look, LookView};
 use crate::ui::forms::mic_meter::MicMeter;
 use crate::ui::model::{AppModel, ModelEvent};
 use crate::ui::theme::{hsla, tokens};
-use crate::ui::widgets::{fallback_list, kbd, run_command};
+use crate::ui::forms::{self, apps::AppsForm};
+use crate::ui::widgets::{fallback_section, kbd, run_command, section_frame};
 
 pub struct PlainListLook;
 
 impl Look for PlainListLook {
     fn id(&self) -> LookId {
         LookId::PlainList
+    }
+
+    fn window_size(&self) -> WindowSize {
+        WindowSize::NARROW
     }
 
     fn build(&self, model: Entity<AppModel>, window: &mut Window, cx: &mut App) -> LookView {
@@ -39,19 +45,64 @@ pub struct PlainList {
     selected: Option<String>,
     /// Shown under the list while mic audio arrives.
     mic_meter: Entity<MicMeter>,
+    apps_form: Entity<AppsForm>,
+    /// Scrolls to an area's section on ⌘1…⌘n and Go to.
+    scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The sections this look shows as the shared forms instead of rows, and
+/// the area each one is.
+const FORM_SECTIONS: [(&str, Area); 4] = [("now-playing", Area::Send), ("apps", Area::Apps), ("devices", Area::Devices), ("settings", Area::Settings)];
+
+/// The activity feed's sections: a scroll target only for an area with
+/// nothing else.
+const FEED_SECTIONS: [&str; 2] = ["needs", "recent"];
+
+fn is_form(id: &str) -> bool {
+    FORM_SECTIONS.iter().any(|(form, _)| *form == id)
 }
 
 impl PlainList {
     fn new(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![cx.observe(&model, |_, _, cx| cx.notify()), cx.subscribe_in(&model, window, Self::on_intent)];
         let mic_meter = cx.new(|cx| MicMeter::new(model.clone(), cx));
-        Self { model, focus: cx.focus_handle(), selected: None, mic_meter, _subscriptions: subscriptions }
+        let apps_form = cx.new(|cx| AppsForm::new(model.clone(), window, cx));
+        Self {
+            model,
+            focus: cx.focus_handle(),
+            selected: None,
+            mic_meter,
+            apps_form,
+            scroll: ScrollHandle::new(),
+            _subscriptions: subscriptions,
+        }
     }
 
-    fn sections(&self, cx: &App) -> Vec<FallbackSection> {
+    /// Every section, in order (form sections included).
+    fn all_sections(&self, cx: &App) -> Vec<FallbackSection> {
         let model = self.model.read(cx);
         fallback_sections(model.snapshot(), model.feed())
+    }
+
+    /// The sections shown as rows (what J/K move through).
+    fn sections(&self, cx: &App) -> Vec<FallbackSection> {
+        self.all_sections(cx).into_iter().filter(|s| !is_form(s.id)).collect()
+    }
+
+    /// The shared form for a form section.
+    fn form(&self, id: &str, cx: &App) -> Option<AnyElement> {
+        let t = tokens(cx);
+        match id {
+            "now-playing" => forms::now_playing::render(&self.model, &t, cx),
+            "apps" => Some(self.apps_form.clone().into_any_element()),
+            "devices" => Some(forms::devices::render(&self.model, &t, cx)),
+            "settings" => {
+                let bt = forms::bt_idle::render(&self.model, &t, cx);
+                Some(div().flex().flex_col().gap(px(12.)).child(forms::settings::render(&self.model, &t, cx)).children(bt).into_any_element())
+            }
+            _ => None,
+        }
     }
 
     fn on_intent(&mut self, _: &Entity<AppModel>, event: &ModelEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -66,6 +117,16 @@ impl PlainList {
             }
             Command::Navigate(area) => {
                 self.selected = rows.iter().find(|r| r.area == *area).map(|r| r.id.clone());
+                // The first section that is the area's form or holds its rows,
+                // the feed's sections (needs a look, recent) last.
+                let sections = self.all_sections(cx);
+                let form = FORM_SECTIONS.iter().find(|(_, a)| a == area).map(|(id, _)| *id);
+                let ours = |s: &FallbackSection| Some(s.id) == form || s.rows.iter().any(|r| r.area == *area);
+                let feed = |s: &FallbackSection| FEED_SECTIONS.contains(&s.id);
+                let index = sections.iter().position(|s| !feed(s) && ours(s)).or_else(|| sections.iter().position(ours));
+                if let Some(index) = index {
+                    self.scroll.scroll_to_top_of_item(index);
+                }
             }
             Command::RunPrimary | Command::RunSecondary => {
                 let index = usize::from(*command == Command::RunSecondary);
@@ -86,7 +147,15 @@ impl PlainList {
 impl Render for PlainList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
-        let sections = self.sections(cx);
+        let sections = self.all_sections(cx);
+        let selected = self.selected.as_deref();
+        let body: Vec<AnyElement> = sections
+            .iter()
+            .map(|section| match self.form(section.id, cx) {
+                Some(form) => section_frame(section.id, section.title, &t, form),
+                None => fallback_section(section, &self.model, &t, selected),
+            })
+            .collect();
         let model = self.model.clone();
         let palette_keys = shortcut_for(&Command::OpenPalette).map(display).unwrap_or_default();
         div()
@@ -124,7 +193,10 @@ impl Render for PlainList {
                     .test_support()
                     .flex_1()
                     .overflow_y_scroll()
-                    .child(fallback_list(&sections, &self.model, &t, self.selected.as_deref()))
+                    .track_scroll(&self.scroll)
+                    .flex()
+                    .flex_col()
+                    .children(body)
                     .child(div().px(px(12.)).py(px(8.)).child(self.mic_meter.clone())),
             )
     }

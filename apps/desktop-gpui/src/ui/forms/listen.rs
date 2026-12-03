@@ -1,6 +1,6 @@
 //! The Listen form: what plays here, the Macs on the network with their
-//! Play / Stop buttons, the latency and the listen volume. Rendered from
-//! [`listen_vm`]; the look forwards J/K and ↩ to [`ListenForm::move_row`]
+//! Play / Stop buttons, and the listen volume (the latency is in Settings).
+//! Rendered from [`listen_vm`]; the look forwards J/K and ↩ to [`ListenForm::move_row`]
 //! and [`ListenForm::run_row`].
 
 use gpui::{
@@ -13,7 +13,7 @@ use gpui_kit::TestSupportExt as _;
 use crate::core::command::Command;
 use crate::core::listen::{listen_vm, ListenVm, MacVm};
 use crate::core::status::Status;
-use crate::ui::forms::{choices, command_button, heading, note, step_row};
+use crate::ui::forms::{command_button, heading, note, step_row};
 use crate::ui::model::AppModel;
 use crate::ui::theme::{hsla, tokens};
 use crate::ui::widgets::{banner, run_command, status_glyph};
@@ -216,9 +216,6 @@ impl Render for ListenForm {
                     .children(macs)
                     .when(vm.macs.is_empty(), |d| d.child(note(vm.empty_text, &t))),
             )
-            .child(heading("listen-latency", "Latency", &t))
-            .child(choices(&model, "listen-latency", "Listen latency", &vm.latencies))
-            .child(note("Lower is quicker but drops out more easily on a busy network. A running receiver restarts.", &t))
             .child(heading("listen-volume", "Volume", &t))
             .child(
                 div()

@@ -516,6 +516,49 @@ fn launch_at_login_goes_through_the_login_item_and_is_saved() {
     assert_eq!(*login.enabled.lock().unwrap(), [true, false]);
 }
 
+/// A login item that reports what the system has, as `SystemLoginItem`.
+#[derive(Clone, Default)]
+struct ReportingLogin {
+    on: Arc<Mutex<bool>>,
+    fail: bool,
+}
+
+impl LoginItem for ReportingLogin {
+    fn set_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        if self.fail {
+            return Err("needs approval".into());
+        }
+        *self.on.lock().unwrap() = enabled;
+        Ok(())
+    }
+    fn is_enabled(&self) -> Option<bool> {
+        Some(*self.on.lock().unwrap())
+    }
+}
+
+#[test]
+fn the_switch_shows_the_login_item_not_the_shared_setting() {
+    // The Tauri app turned it on in the shared file; this app's own login
+    // item was never registered.
+    let store = MemoryStore { initial: Settings { launch_at_login: true, ..Settings::default() }, ..Default::default() };
+    let login = ReportingLogin::default();
+    let mut core = AppCore::new(FakeEngine::default(), store.clone(), login.clone());
+    assert!(!core.state().settings.launch_at_login, "not registered: off");
+    assert!(core.settings().launch_at_login, "the shared setting itself is left alone");
+    assert_eq!(store.saves.load(std::sync::atomic::Ordering::Relaxed), 0);
+    core.set_launch_at_login(true).unwrap();
+    assert!(core.state().settings.launch_at_login);
+    // Removed meanwhile (System Settings, another build): off at the next start.
+    *login.on.lock().unwrap() = false;
+    let mut core = AppCore::new(FakeEngine::default(), store.clone(), login.clone());
+    assert!(!core.state().settings.launch_at_login);
+    // A refusal (approval needed) shows what the item reports, still off.
+    let refusing = ReportingLogin { fail: true, ..Default::default() };
+    let mut core = AppCore::new(FakeEngine::default(), store, refusing);
+    assert!(core.set_launch_at_login(true).is_err());
+    assert!(!core.state().settings.launch_at_login);
+}
+
 #[test]
 fn a_refused_login_item_keeps_the_setting() {
     let store = MemoryStore::default();
@@ -1292,6 +1335,8 @@ fn now_playing_and_its_artwork_come_from_the_running_sender() {
     let key = playing.artwork_key.expect("artwork");
     assert_eq!(core.artwork(&key).as_deref(), Some("data:image/jpeg;base64,/9j/4A=="));
     assert_eq!(core.artwork("stale"), None);
+    assert_eq!(core.artwork_bytes(&key), Some(&[0xFF, 0xD8, 0xFF, 0xE0][..]), "the native window gets the JPEG itself");
+    assert_eq!(core.artwork_bytes("stale"), None);
     let json = serde_json::to_string(&core.state()).unwrap();
     assert!(!json.contains("/9j/4A"), "the picture stays out of the polled state");
     assert_eq!(core.engine().artwork_fetches, 1, "the picture is fetched once per key, not on every poll");

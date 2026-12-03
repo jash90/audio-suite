@@ -65,6 +65,25 @@ pub(crate) fn exists(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str)
     .unwrap()
 }
 
+pub(crate) fn visible(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id.to_owned()).is_some_and(|e| e.visible())
+    })
+    .unwrap()
+}
+
+#[gpui::test]
+fn the_plain_list_scrolls_to_the_area_it_goes_to(cx: &mut TestAppContext) {
+    let o = open(cx, LookId::PlainList);
+    run(cx, &o.model, Command::StartSending);
+    run(cx, &o.model, Command::Handoff(crate::core::devices_area::HandoffAction::SetEnabled(true)));
+    for (area, id) in [(Area::Settings, "form-settings"), (Area::Send, "row-send"), (Area::Devices, "form-devices"), (Area::Send, "row-send")] {
+        run(cx, &o.model, Command::Navigate(area));
+        assert!(visible(cx, o.window, id), "{id} is in view after going to {area:?}");
+    }
+}
+
 #[gpui::test]
 fn both_looks_render_the_same_view_models(cx: &mut TestAppContext) {
     let o = open(cx, LookId::CommandCentre);
@@ -208,4 +227,49 @@ fn controls_have_accessible_names(cx: &mut TestAppContext) {
         assert!(window.try_find_by_label("The phone controls this Mac's player").is_some());
     })
     .unwrap();
+}
+
+#[gpui::test]
+fn each_look_gets_its_own_window_size_back(cx: &mut TestAppContext) {
+    let o = open(cx, LookId::CommandCentre);
+    let window_size = |cx: &mut TestAppContext| {
+        cx.update_window(o.window, |_, window, _| {
+            let s = window.bounds().size;
+            (f32::from(s.width).round(), f32::from(s.height).round())
+        })
+        .unwrap()
+    };
+    assert_eq!(window_size(cx), (1200., 800.));
+
+    // First time in the plain list: its own default size.
+    run(cx, &o.model, Command::SwitchLook(LookId::PlainList));
+    assert_eq!(window_size(cx), crate::core::window_place::WindowSize::NARROW.default);
+
+    // Resized there, then back to the command centre and back again.
+    cx.update_window(o.window, |_, window, _| window.resize(size(px(600.), px(700.)))).unwrap();
+    cx.run_until_parked();
+    run(cx, &o.model, Command::SwitchLook(LookId::CommandCentre));
+    assert_eq!(window_size(cx), (1200., 800.), "the command centre's size comes back");
+    run(cx, &o.model, Command::SwitchLook(LookId::PlainList));
+    assert_eq!(window_size(cx), (600., 700.), "and the plain list's");
+    let kept = o.model.read_with(cx, |m, _| m.window_place(LookId::PlainList)).expect("kept per look");
+    assert_eq!((kept.width, kept.height), (600., 700.));
+}
+
+#[gpui::test]
+fn a_look_switch_keeps_the_new_looks_saved_place(cx: &mut TestAppContext) {
+    let o = open(cx, LookId::CommandCentre);
+    // The plain list was last left elsewhere, away from where the window is now.
+    let left = crate::core::window_place::Rect::new(900., 80., 560., 760.);
+    o.model.update(cx, |m, _| m.note_window_place(LookId::PlainList, left));
+    run(cx, &o.model, Command::SwitchLook(LookId::PlainList));
+    cx.update_window(o.window, |_, window, _| window.resize(size(px(600.), px(700.)))).unwrap();
+    cx.run_until_parked();
+    let here = cx.update_window(o.window, |_, window, _| f32::from(window.bounds().origin.x)).unwrap();
+    assert_ne!(here, 900., "the window really is somewhere else");
+    // Leaving the look notes where it is.
+    run(cx, &o.model, Command::SwitchLook(LookId::CommandCentre));
+    let kept = o.model.read_with(cx, |m, _| m.window_place(LookId::PlainList)).unwrap();
+    assert_eq!((kept.x, kept.y), (900., 80.), "the switch and the resize do not move its place");
+    assert_eq!((kept.width, kept.height), (600., 700.), "but its size follows");
 }

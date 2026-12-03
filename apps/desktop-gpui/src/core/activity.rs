@@ -165,14 +165,7 @@ impl ActivityFeed {
 
     /// A command that failed, with the core's reason.
     pub fn record_error(&mut self, command: &Command, error: &str, at: f64) {
-        let area = match command.kind() {
-            crate::core::command::CommandKind::InstallDriver | crate::core::command::CommandKind::RemoveDriver => {
-                Area::Settings
-            }
-            _ => crate::core::listen::area_of(command)
-                .or_else(|| crate::core::network::area_of(command))
-                .unwrap_or(Area::Send),
-        };
+        let area = command.area();
         self.push(
             draft(Status::Problem, area, format!("{} did not work", command.title()), error.to_owned())
                 .primary("Try again", command.clone()),
