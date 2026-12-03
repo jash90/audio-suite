@@ -25,25 +25,35 @@
 //
 // iOS only: the XCFramework has device and Apple-silicon simulator slices,
 // no macOS slice, so `swift build` on the Mac itself does not link.
+//
+// A third value, `SUITECORE_VARIANT=none`, is for builds that do not need
+// SuiteCore at all. The iOS receiver app depends on this package, and the
+// Xcode project (apple/mac-audio-bridge) also holds the macOS Sender and
+// Driver, whose build scripts set it: the package then vends a stand-in
+// `SuiteCore` whose only source is an `#error`, so the project resolves
+// without the XCFramework and only a target that imports SuiteCore fails.
+// An environment variable, not a check for the built files: SwiftPM caches
+// the evaluated manifest, keyed on the environment but not on other files.
 
 import Foundation
 import PackageDescription
 
-let variant = Context.environment["SUITECORE_VARIANT"] == "testing" ? "testing" : "app"
+let requested = Context.environment["SUITECORE_VARIANT"]
+let variant = requested == "testing" ? "testing" : "app"
+let standIn = requested == "none"
 
-var targets: [Target] = [
-    .binaryTarget(
-        name: "SuiteFFI",
-        path: "Artifacts/\(variant)/SuiteFFI.xcframework"
-    ),
-    .target(
-        name: "SuiteCore",
-        dependencies: ["SuiteFFI"],
-        path: "Sources/SuiteCore",
-        sources: ["SuiteCore.swift", "Generated/\(variant)"]
-    ),
-]
-if variant == "testing" {
+var targets: [Target] = !standIn
+    ? [
+        .binaryTarget(name: "SuiteFFI", path: "Artifacts/\(variant)/SuiteFFI.xcframework"),
+        .target(
+            name: "SuiteCore",
+            dependencies: ["SuiteFFI"],
+            path: "Sources/SuiteCore",
+            sources: ["SuiteCore.swift", "Generated/\(variant)"]
+        ),
+    ]
+    : [.target(name: "SuiteCore", path: "Sources/NotBuilt")]
+if variant == "testing", !standIn {
     targets.append(
         .testTarget(
             name: "SuiteCoreTests",

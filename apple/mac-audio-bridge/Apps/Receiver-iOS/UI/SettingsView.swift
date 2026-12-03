@@ -45,8 +45,7 @@ struct SettingsView: View {
                 Text("Each Mac keeps its own qualities. Over the internet (Tailscale, cellular) the Internet quality applies; the MB/h are what it costs per hour.")
             }
 
-            // Hidden with the Rust engine, which has no mic path.
-            if FeatureFlags.phoneMicrophone, model.mic.isSupported {
+            if FeatureFlags.phoneMicrophone {
                 MicrophoneSection(mic: model.mic)
             }
 
@@ -58,10 +57,6 @@ struct SettingsView: View {
                     Text("≈ \(Int(model.megabytesPerHour.rounded())) MB/h").monospacedDigit()
                 }
             }
-
-            #if SUITECORE && DEBUG
-            DeveloperSection(engineKind: model.engineKind)
-            #endif
 
             Section {
                 if case .localNetworkDenied = advertisement.status {
@@ -164,33 +159,3 @@ private struct MicrophoneSection: View {
             set: { on in Task { await mic.setArmed(on, byUser: true) } })
     }
 }
-
-#if SUITECORE && DEBUG
-/// Debug builds of the `ReceiverRust` target only: the A/B switch between
-/// the Swift and the Rust (SuiteCore) playback engine. The choice is read at
-/// launch, so it applies after the app is reopened.
-private struct DeveloperSection: View {
-    let engineKind: PlaybackEngineKind
-    @AppStorage(PlaybackEngineKind.userDefaultsKey) private var rustRequested = false
-
-    var body: some View {
-        Section {
-            Toggle(isOn: $rustRequested) {
-                Label("Rust playback engine", systemImage: "gearshape.2")
-            }
-            LabeledContent("Playing through") {
-                Text(engineKind == .rust ? "Rust (SuiteCore)" : "Swift")
-            }
-            if rustRequested != (engineKind == .rust) {
-                Text("Quit and reopen the app to switch. If it stays on Swift, the Rust engine failed to start (see the log).")
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
-            }
-        } header: {
-            Text("Developer")
-        } footer: {
-            Text("Debug builds only. With the Rust engine the Mac sees one source at a time and the iPhone mic is off.")
-        }
-    }
-}
-#endif

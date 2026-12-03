@@ -72,7 +72,7 @@ rm -rf "$DERIVED/Build/Products"
 
 for scheme in Sender Driver; do
     log "Building $scheme (Release, Developer ID)..."
-    if ! xcodebuild -project MacAudioBridge.xcodeproj -scheme "$scheme" \
+    if ! SUITECORE_VARIANT=none xcodebuild -project MacAudioBridge.xcodeproj -scheme "$scheme" \
         -configuration Release -derivedDataPath "$DERIVED" \
         CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$SIGN_IDENTITY" \
         DEVELOPMENT_TEAM="$TEAM_ID" PROVISIONING_PROFILE_SPECIFIER= \

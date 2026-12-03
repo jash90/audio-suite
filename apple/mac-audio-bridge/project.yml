@@ -1,14 +1,4 @@
 name: MacAudioBridge
-# Opt-in, for developers who built SuiteCore (apple/SuiteCore): adds the
-# `ReceiverRust` target and its scheme, which link the Rust engine. Off
-# unless MAB_SUITECORE=YES at generation time; use
-# scripts/generate-rust-receiver.sh (see docs/rust-engine.md). Without it the
-# project references no SuiteCore at all, so every scheme builds without the
-# Rust XCFramework.
-include:
-  - path: config/xcodegen-suitecore.yml
-    relativePaths: false
-    enable: ${MAB_SUITECORE}
 options:
   bundleIdPrefix: dev.jash90
   deploymentTarget:
@@ -18,6 +8,13 @@ options:
 packages:
   BridgeCore:
     path: Packages/BridgeCore
+  # The Rust receiver engine (crates/suite-ffi) as a Swift package, in this
+  # repository at apple/SuiteCore. Its XCFramework is not committed: build
+  # it with scripts/build-suitecore.sh before building the Receiver. Without
+  # it the package still resolves (so Sender and Driver build), and only the
+  # Receiver fails to compile, saying so. See docs/rust-engine.md.
+  SuiteCore:
+    path: ../SuiteCore
 settings:
   base:
     DEVELOPMENT_TEAM: H2X8YGN869
@@ -25,26 +22,6 @@ settings:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "0.7.0"
     CURRENT_PROJECT_VERSION: "7"
-# The iOS receiver app, shared by `Receiver` and the opt-in `ReceiverRust`
-# (config/xcodegen-suitecore.yml).
-targetTemplates:
-  ReceiverApp:
-    type: application
-    platform: iOS
-    sources:
-      - path: Apps/Receiver-iOS
-        excludes:
-          - "Info.plist"
-    dependencies:
-      - package: BridgeCore
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.jash90.MacAudioBridge.Receiver
-        PRODUCT_NAME: Mac Audio Bridge
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        INFOPLIST_FILE: Apps/Receiver-iOS/Info.plist
-        GENERATE_INFOPLIST_FILE: NO
-        TARGETED_DEVICE_FAMILY: "1"
 targets:
   Sender:
     type: application
@@ -108,9 +85,48 @@ targets:
         # `()` prototypes, one unused local in get.m).
         CLANG_WARN_STRICT_PROTOTYPES: NO
         WARNING_CFLAGS: ["$(inherited)", "-Wno-strict-prototypes", "-Wno-unused-variable"]
+  # The iOS receiver. It plays through the Rust engine (SuiteCore).
   Receiver:
-    templates:
-      - ReceiverApp
+    type: application
+    platform: iOS
+    sources:
+      - path: Apps/Receiver-iOS
+        excludes:
+          - "Info.plist"
+    dependencies:
+      - package: BridgeCore
+      - package: SuiteCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.jash90.MacAudioBridge.Receiver
+        PRODUCT_NAME: Mac Audio Bridge
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_FILE: Apps/Receiver-iOS/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+        # SuiteCore's XCFramework has arm64 device and Apple-silicon
+        # simulator slices only.
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+  # Hostless tests of the receiver's engine on the iOS simulator: the
+  # engine's sources are compiled into the bundle (no app launch, so no
+  # audio session and no sound): loopback datagrams in, the render block
+  # into plain buffers.
+  ReceiverTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Apps/Receiver-iOS/Audio/PlaybackEngine.swift
+      - Apps/Receiver-iOS/Audio/RustPlaybackEngine.swift
+      - Apps/Receiver-iOS/Network/ReceiverAdvertisement.swift
+      - Apps/ReceiverTests
+    dependencies:
+      - package: BridgeCore
+      - package: SuiteCore
+    settings:
+      base:
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: dev.jash90.MacAudioBridge.ReceiverTests
   Driver:
     type: bundle
     platform: macOS
@@ -164,6 +180,10 @@ schemes:
         Receiver: all
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - ReceiverTests
   Driver:
     build:
       targets:
