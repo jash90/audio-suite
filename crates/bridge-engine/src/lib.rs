@@ -28,10 +28,15 @@
 //!   automatic mode).
 //! - [`now_playing`]: media control of the sender's computer from the phone
 //!   (Now Playing out, `media` commands in).
+//! - [`sender_mic`], [`mic_engine`]: "Talk through iPhone": the phone's
+//!   microphone played into the driver's mic device.
 
 pub mod control_client;
 pub mod control_server;
 pub mod jsonl;
+pub mod mic_engine;
+#[cfg(target_os = "macos")]
+pub mod mic_macos;
 pub mod now_playing;
 #[cfg(target_os = "macos")]
 pub mod now_playing_macos;
@@ -47,6 +52,7 @@ pub mod sender_internet;
 pub mod sender_output;
 #[cfg(target_os = "macos")]
 pub mod sender_output_macos;
+pub mod sender_mic;
 pub mod sender_service;
 pub mod sender_takeover;
 pub mod stats;

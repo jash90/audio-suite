@@ -24,10 +24,16 @@
 
 pub mod render;
 
+/// Core Audio declarations shared by the output and mic modules.
+#[cfg(target_os = "macos")]
+mod macos_core_audio;
 /// The default output, output devices, volume and mute from Core Audio
 /// (the Mac Audio Bridge output's automatic mode and volume keys).
 #[cfg(target_os = "macos")]
 pub mod macos_output;
+/// The HAL driver's phone-microphone devices (raw CoreAudio).
+#[cfg(target_os = "macos")]
+pub mod macos_mic;
 
 #[cfg(feature = "cpal")]
 mod cpal_backend;

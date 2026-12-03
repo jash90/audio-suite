@@ -16,6 +16,12 @@
 use std::ffi::{c_char, c_void};
 use std::sync::mpsc::Sender;
 
+use crate::macos_core_audio::{
+    fourcc, AudioObjectAddPropertyListener, AudioObjectGetPropertyData, AudioObjectRemovePropertyListener,
+    AudioObjectSetPropertyData, CFRelease, PropertyAddress, ELEMENT_MAIN, SCOPE_GLOBAL, SEL_DEVICES, SEL_RUN_LOOP,
+    SYSTEM_OBJECT, UTF8,
+};
+
 #[link(name = "CoreAudio", kind = "framework")]
 extern "C" {
     fn AudioObjectGetPropertyDataSize(
@@ -25,24 +31,6 @@ extern "C" {
         qualifier: *const c_void,
         size: *mut u32,
     ) -> i32;
-    fn AudioObjectGetPropertyData(
-        object: u32,
-        address: *const PropertyAddress,
-        qualifier_size: u32,
-        qualifier: *const c_void,
-        size: *mut u32,
-        data: *mut c_void,
-    ) -> i32;
-    fn AudioObjectSetPropertyData(
-        object: u32,
-        address: *const PropertyAddress,
-        qualifier_size: u32,
-        qualifier: *const c_void,
-        size: u32,
-        data: *const c_void,
-    ) -> i32;
-    fn AudioObjectAddPropertyListener(object: u32, address: *const PropertyAddress, listener: Listener, client: *mut c_void) -> i32;
-    fn AudioObjectRemovePropertyListener(object: u32, address: *const PropertyAddress, listener: Listener, client: *mut c_void) -> i32;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -50,32 +38,10 @@ extern "C" {
     fn CFStringGetLength(string: *const c_void) -> isize;
     fn CFStringGetMaximumSizeForEncoding(length: isize, encoding: u32) -> isize;
     fn CFStringGetCString(string: *const c_void, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
-    fn CFRelease(object: *const c_void);
 }
 
-type Listener = extern "C" fn(u32, u32, *const PropertyAddress, *mut c_void) -> i32;
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PropertyAddress {
-    selector: u32,
-    scope: u32,
-    element: u32,
-}
-
-const fn fourcc(s: &[u8; 4]) -> u32 {
-    u32::from_be_bytes(*s)
-}
-
-/// `kAudioObjectSystemObject`.
-const SYSTEM_OBJECT: u32 = 1;
-const SCOPE_GLOBAL: u32 = fourcc(b"glob");
 const SCOPE_OUTPUT: u32 = fourcc(b"outp");
-/// `kAudioObjectPropertyElementMain`.
-const ELEMENT_MAIN: u32 = 0;
-const SEL_DEVICES: u32 = fourcc(b"dev#");
 const SEL_DEFAULT_OUTPUT: u32 = fourcc(b"dOut");
-const SEL_RUN_LOOP: u32 = fourcc(b"rnlp");
 const SEL_TRANSPORT: u32 = fourcc(b"tran");
 const SEL_UID: u32 = fourcc(b"uid ");
 const SEL_NAME: u32 = fourcc(b"lnam");
@@ -84,8 +50,6 @@ const SEL_VOLUME_SCALAR: u32 = fourcc(b"volm");
 const SEL_MUTE: u32 = fourcc(b"mute");
 /// `kAudioDeviceTransportTypeBuiltIn`.
 const TRANSPORT_BUILT_IN: u32 = fourcc(b"bltn");
-/// `kCFStringEncodingUTF8`.
-const UTF8: u32 = 0x0800_0100;
 
 fn addr(selector: u32, scope: u32) -> PropertyAddress {
     PropertyAddress { selector, scope, element: ELEMENT_MAIN }
