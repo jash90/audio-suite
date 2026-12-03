@@ -14,15 +14,18 @@ use bridge_core::JitterLatencyMode;
 use bridge_engine::sender_control::LocalCommand;
 use bridge_engine::sender_internet::TailscaleState;
 use bridge_engine::sender_service::SenderSelection;
-use bridge_proto::quality::StreamQuality;
+use bridge_engine::sender_output::BRIDGE_OUTPUT_NAME;
+use bridge_proto::quality::{InternetQuality, StreamQuality};
 
 use crate::engine::{BridgeOutput, Engine, OutputAction, ReceiverRequest, SenderRequest, SenderSnapshot};
 use crate::model::{
-    artwork_key, jpeg_data_url, latency_choices, parse_latency, path_view, quality_choices, rate, tailscale_view,
+    artwork_key, internet_quality_choices, jpeg_data_url, latency_choices, parse_latency, path_view, profile_note,
+    quality_choices, rate, tailscale_view,
     FollowView, InternetView, MediaView, NowPlayingView, ReceiverView, SenderView, UiState,
 };
 use crate::model::{CaptureDevice, DeviceKind};
-use crate::peers::peer_views;
+use crate::peers::{looks_like_name, peer_views, resolve_tailnet_name};
+use crate::permissions::{local_network_denied, local_network_view, recording_view, refused_hint, PermissionView, RecordingCheck};
 use crate::settings::{parse_manual_address, Settings, SettingsStore};
 
 mod mic;
@@ -64,6 +67,10 @@ pub struct AppCore<E, S, L> {
     /// Why the last automatic start failed; not retried until the bridge
     /// output or the setting changes.
     follow_error: Option<String>,
+    /// The last sender start failed because Local Network access is off.
+    local_network_denied: bool,
+    /// The System Audio Recording check of the current stream.
+    recording: RecordingCheck,
 }
 
 pub type CommandResult = Result<UiState, String>;
@@ -111,6 +118,8 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             follow_running: false,
             bridge: None,
             follow_error: None,
+            local_network_denied: false,
+            recording: RecordingCheck::default(),
         }
     }
 
@@ -177,7 +186,8 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         let snapshot = self.engine.sender_snapshot();
         if let Some(snapshot) = &snapshot {
             self.follow_selection(&snapshot.selection);
-            if self.adopt_output(snapshot) {
+            let output = self.adopt_output(snapshot);
+            if self.adopt_book(snapshot) || output {
                 self.save();
             }
         }
@@ -263,11 +273,25 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     /// remembered output, unsaved: true when they changed, so the caller
     /// writes them once.
     fn stop_sender(&mut self) -> bool {
-        let output = self.follow_running && self.engine.sender_snapshot().is_some_and(|s| self.adopt_output(&s));
+        let last = if self.engine.sender_running() { self.engine.sender_snapshot() } else { None };
+        let output = self.follow_running && last.as_ref().is_some_and(|s| self.adopt_output(s));
+        let book = last.as_ref().is_some_and(|s| self.adopt_book(s));
         let changed = self.engine.stop_sender().is_some_and(|selection| self.adopt_selection(&selection));
         self.selection_seen = None;
         self.follow_running = false;
-        changed || output
+        changed || output || book
+    }
+
+    /// The tailnet address book the sender learnt goes to the settings, so
+    /// the next start has it (Swift keeps `tailnetBook` in UserDefaults).
+    /// True when the settings changed.
+    fn adopt_book(&mut self, snapshot: &SenderSnapshot) -> bool {
+        let book = &snapshot.status.tailnet_book;
+        if book.is_empty() || *book == self.settings.tailnet_book {
+            return false;
+        }
+        self.settings.tailnet_book = book.clone();
+        true
     }
 
     /// The automatic-mode sender's remembered output (what "Switch back"
@@ -325,12 +349,16 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         }
         match self.engine.start_sender(self.follow_request()) {
             Ok(()) => {
+                self.local_network_denied = false;
                 self.follow_running = true;
                 self.last_datagrams = None;
                 // The engine starts with the settings' choice: generation 0.
                 self.selection_seen = Some(0);
             }
-            Err(error) => self.follow_error = Some(error),
+            Err(error) => {
+                self.local_network_denied = local_network_denied(&error);
+                self.follow_error = Some(error);
+            }
         }
         if changed {
             self.save();
@@ -445,8 +473,25 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     fn sender_view(&mut self, snapshot: Option<&SenderSnapshot>) -> SenderView {
         let follow_supported = self.bridge.is_some_and(|b| b != BridgeOutput::Unsupported);
         let (follow, follow_note) = (self.follow_view(snapshot), self.follow_note());
+        let permission = self.permission(snapshot);
         let view = self.sender_view_base(snapshot);
-        SenderView { follow_supported, follow, follow_note, ..view }
+        SenderView { follow_supported, follow, follow_note, permission, ..view }
+    }
+
+    /// A privacy permission in the way (see [`crate::permissions`]): Local
+    /// Network after a start refused by it, System Audio Recording while a
+    /// stream of the bridge hears only silence though an app plays to it.
+    fn permission(&mut self, snapshot: Option<&SenderSnapshot>) -> Option<PermissionView> {
+        let run = snapshot.is_some_and(|s| {
+            s.status.streaming_to.is_some() && (self.follow_running || s.device_label == BRIDGE_OUTPUT_NAME)
+        });
+        let audible = snapshot.is_some_and(|s| s.status.audio_playing);
+        let now = snapshot.map_or(0.0, |s| s.at);
+        let engine = &mut self.engine;
+        if self.recording.update(run, audible, now, || engine.bridge_output_playing()) {
+            return Some(recording_view());
+        }
+        (self.local_network_denied && snapshot.is_none()).then(local_network_view)
     }
 
     fn sender_view_base(&mut self, snapshot: Option<&SenderSnapshot>) -> SenderView {
@@ -480,7 +525,8 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         } else if snapshot.other_sender {
             Some("Another sender (suite send or Mac Audio Bridge) runs on this Mac; stop one of them.".to_owned())
         } else if status.send_errors > 0 {
-            Some(format!("{} datagrams were refused by the network.", status.send_errors))
+            let hint = refused_hint(status.endpoint.map(|e| e.ip()));
+            Some(format!("{} datagrams were refused by the network.{hint}", status.send_errors))
         } else {
             None
         };
@@ -526,6 +572,12 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             manual_address: self.settings.manual_address.clone(),
             use_manual_address: self.settings.use_manual_address,
             peers: peer_views(self.engine.tailscale_status().as_ref()),
+            internet_quality: snapshot
+                .map_or_else(|| self.settings.internet_quality(), |s| s.status.internet_quality)
+                .raw_value()
+                .to_owned(),
+            internet_qualities: internet_quality_choices(),
+            profile_note: status.map(|s| profile_note(s.profile, s.quality, s.internet_quality)),
         }
     }
 
@@ -641,6 +693,8 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             media_control: self.settings.media_control,
             follow_output: false,
             remembered_output: None,
+            internet_quality: self.settings.internet_quality(),
+            tailnet_book: self.settings.tailnet_book.clone(),
         }
     }
 
@@ -678,7 +732,11 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         self.save();
         self.last_datagrams = None;
         let request = self.sender_request();
-        self.engine.start_sender(request)?;
+        if let Err(error) = self.engine.start_sender(request) {
+            self.local_network_denied = local_network_denied(&error);
+            return Err(error);
+        }
+        self.local_network_denied = false;
         // The engine starts with the settings' choice: generation 0.
         self.selection_seen = Some(0);
         if muted {
@@ -738,6 +796,18 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         Ok(self.state())
     }
 
+    /// The Internet profile's Opus rung (the phone has the same picker):
+    /// saved, and sent to a running sender.
+    pub fn set_internet_quality(&mut self, raw: &str) -> CommandResult {
+        let quality = InternetQuality::from_raw_value(raw).ok_or_else(|| format!("unknown Internet quality \"{raw}\""))?;
+        self.settings.internet_quality = quality.raw_value().to_owned();
+        self.save();
+        if self.sending() {
+            self.engine.sender_command(LocalCommand::SetInternetQuality(quality));
+        }
+        Ok(self.state())
+    }
+
     /// The receiver to stream to (`None`: automatic, the phone decides).
     /// A failed save still reaches a running sender (and shows the error).
     pub fn select_receiver(&mut self, receiver: Option<String>) -> CommandResult {
@@ -756,7 +826,22 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     /// Streams to a typed address ("Manual address": an IP and an optional
     /// port) instead of any receiver; refused unless it parses.
     pub fn use_manual_address(&mut self, text: &str) -> CommandResult {
-        let address = parse_manual_address(text)?;
+        let address = match parse_manual_address(text) {
+            Ok(address) => address,
+            Err(error) => {
+                let peers = peer_views(self.engine.tailscale_status().as_ref());
+                match resolve_tailnet_name(text, &peers) {
+                    Some(resolved) => resolved?,
+                    None if looks_like_name(text) => {
+                        return Err(format!(
+                            "\"{}\" is no device on your tailnet; type its IP address or its Tailscale name.",
+                            text.trim()
+                        ))
+                    }
+                    None => return Err(error),
+                }
+            }
+        };
         self.settings.manual_address = Some(address.to_string());
         self.settings.use_manual_address = true;
         self.save();

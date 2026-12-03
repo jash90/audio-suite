@@ -32,7 +32,7 @@
 //! (profile, path) follows the address streamed to; the liveness timeout
 //! follows the profile.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -99,6 +99,12 @@ pub struct SenderServiceConfig {
     /// The phone microphone's OS side (`None`: no phone mic; see
     /// [`crate::sender_mic::platform_mic_system`]).
     pub mic: Option<MicSystemSource>,
+    /// The Internet quality to start with (a tray's saved pick; the phone
+    /// may change it).
+    pub internet_quality: InternetQuality,
+    /// The tailnet address book saved from an earlier run (receiver
+    /// service → tailnet addresses); phones' hellos add to it.
+    pub tailnet_book: BTreeMap<String, Vec<String>>,
 }
 
 impl SenderServiceConfig {
@@ -114,6 +120,8 @@ impl SenderServiceConfig {
             tailscale_probe: None,
             stored_host: None,
             mic: None,
+            internet_quality: InternetQuality::default(),
+            tailnet_book: BTreeMap::new(),
         }
     }
 }
@@ -159,6 +167,10 @@ pub struct SenderStatus {
     pub media: Option<MediaStatus>,
     /// The bridge output (`None`: started without [`SenderHooks::output`]).
     pub output: Option<OutputState>,
+    /// The tailnet address book (receiver service → tailnet addresses),
+    /// learnt from phones' hellos and seeded from
+    /// [`SenderServiceConfig::tailnet_book`]: a tray saves it.
+    pub tailnet_book: BTreeMap<String, Vec<String>>,
 }
 
 /// What a sender start may add beyond [`SenderServiceConfig`] (not
@@ -477,6 +489,8 @@ impl SenderService {
         let mut controller =
             SenderController::new(config.identity.clone(), config.stored_receiver.as_deref(), config.quality, clock.now());
         controller.set_local_volume(config.volume);
+        controller.set_initial_internet_quality(config.internet_quality);
+        controller.seed_tailnet_book(&config.tailnet_book, clock.now());
         let mut path = ReceiverPath::new();
         if let Some(host) = config.stored_host {
             path.set_host_port(Some(host.port()));
@@ -1158,6 +1172,7 @@ impl ControlRunner {
             session_bytes: self.usage.total_bytes() as u64,
             megabytes_per_hour: self.usage.megabytes_per_hour(),
             tailscale: self.controller.internet().tailscale_state().clone(),
+            tailnet_book: self.controller.internet().book().clone(),
             host_target: matches!(self.controller.stream_target(), Some(ReceiverTarget::Host(_))),
             media: self.media.as_ref().map(|link| {
                 let mut now_playing = link.relay().now_playing(unix_timestamp());

@@ -239,6 +239,10 @@ impl Engine for LiveEngine {
         self.call(|_| bridge_output()).unwrap_or(BridgeOutput::Unsupported)
     }
 
+    fn bridge_output_playing(&mut self) -> Option<bool> {
+        self.call(|_| output::bridge_output_playing()).flatten()
+    }
+
     fn sender_output_action(&mut self, action: OutputAction) {
         self.call(move |w| {
             if let Some(sender) = &w.sender {
@@ -491,6 +495,8 @@ impl Worker {
         config.volume = request.volume;
         config.stored_receiver = request.receiver.clone();
         config.stored_host = request.host;
+        config.internet_quality = request.internet_quality;
+        config.tailnet_book = request.tailnet_book.clone();
         // Internet mode, as `suite send`: own tailnet addresses and direct /
         // relayed paths (read-only `tailscale status`).
         config.tailscale_probe = Some(Arc::new(CliTailscaleProbe::new()));

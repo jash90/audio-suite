@@ -130,6 +130,28 @@ impl InternetMode {
         self.tailnet_book.keys().cloned().collect()
     }
 
+    /// The whole book (receiver service → tailnet addresses), to keep it
+    /// across launches.
+    pub fn book(&self) -> &BTreeMap<String, Vec<String>> {
+        &self.tailnet_book
+    }
+
+    /// Adds a saved book: only tailnet addresses, and never over what a
+    /// phone said this run. Returns whether the book changed.
+    pub fn seed_book(&mut self, book: &BTreeMap<String, Vec<String>>) -> bool {
+        let mut changed = false;
+        for (service, addresses) in book {
+            let tailnet: Vec<&String> = addresses.iter().filter(|a| NetworkAddress::is_tailnet(a)).collect();
+            let addresses = NetworkAddress::ordered(&tailnet);
+            if service.trim().is_empty() || addresses.is_empty() || self.tailnet_book.contains_key(service) {
+                continue;
+            }
+            self.tailnet_book.insert(service.clone(), addresses);
+            changed = true;
+        }
+        changed
+    }
+
     /// Swift `forgetRemoteReceiver`; returns whether it was known.
     pub fn forget(&mut self, service: &str) -> bool {
         self.tailnet_book.remove(service).is_some()
@@ -269,6 +291,22 @@ mod tests {
         hello.tailnet_addresses = Some(tailnet.iter().map(|s| s.to_string()).collect());
         hello.expensive_path = expensive;
         hello
+    }
+
+    #[test]
+    fn a_seeded_book_never_overrides_what_a_phone_said() {
+        let mut mode = InternetMode::new();
+        mode.record_hello(&hello("iPhone A", &["100.64.0.5"], None));
+        let saved = BTreeMap::from([
+            ("iPhone A".to_owned(), vec!["100.64.0.9".to_owned()]),
+            ("iPhone B".to_owned(), vec!["192.0.2.1".to_owned()]),
+            ("iPhone C".to_owned(), vec!["100.64.0.7".to_owned()]),
+        ]);
+        assert!(mode.seed_book(&saved));
+        assert_eq!(mode.tailnet_addresses("iPhone A"), ["100.64.0.5".to_owned()]);
+        assert!(mode.tailnet_addresses("iPhone B").is_empty(), "no tailnet address");
+        assert_eq!(mode.book().keys().collect::<Vec<_>>(), ["iPhone A", "iPhone C"]);
+        assert!(!mode.seed_book(&saved), "nothing new");
     }
 
     fn at(ip: &str) -> Option<SocketAddr> {

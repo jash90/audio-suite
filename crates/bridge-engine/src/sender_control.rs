@@ -87,6 +87,8 @@ pub enum LocalCommand {
     SetQuality(StreamQuality),
     /// A receiver by service name (`None`: automatic).
     SelectReceiver(Option<String>),
+    /// The Internet profile's Opus rung (the phone's `setInternetQuality`).
+    SetInternetQuality(InternetQuality),
 }
 
 /// Fixed facts about this sender.
@@ -239,6 +241,21 @@ impl SenderController {
 
     pub fn internet(&self) -> &InternetMode {
         &self.internet
+    }
+
+    /// The Internet quality a start begins with (a tray's saved pick); no
+    /// status goes out, there are no sessions yet.
+    pub fn set_initial_internet_quality(&mut self, quality: InternetQuality) {
+        self.internet_quality = quality;
+    }
+
+    /// Seeds the tailnet address book saved from an earlier run (Swift
+    /// keeps `tailnetBook` in UserDefaults), so a saved receiver is
+    /// reachable over the tailnet before its phone says hello again.
+    pub fn seed_tailnet_book(&mut self, book: &std::collections::BTreeMap<String, Vec<String>>, now: f64) {
+        if self.internet.seed_book(book) {
+            self.selection.update_remote_reachable(self.internet.remote_receivers(), now);
+        }
     }
 
     /// The tailnet addresses of the phone receiving on `service`.
@@ -472,6 +489,13 @@ impl SenderController {
                     self.used_by = None;
                 }
                 self.select_receiver(name.as_deref(), now)
+            }
+            LocalCommand::SetInternetQuality(quality) => {
+                if quality == self.internet_quality {
+                    return Vec::new();
+                }
+                self.internet_quality = quality;
+                self.remote_state_changed(false, now)
             }
         }
     }
@@ -905,6 +929,32 @@ mod tests {
         c.receivers_changed(&["iPhone ABCD".to_owned()], 6.0);
         c.local(LocalCommand::SelectReceiver(Some("iPhone ABCD".into())), 6.0);
         assert_eq!(c.stream_target(), Some(&ReceiverTarget::Service("iPhone ABCD".into())));
+    }
+
+    #[test]
+    fn a_local_internet_quality_pick_tells_the_phones_once() {
+        let mut c = controller();
+        c.session_opened(1, peer());
+        c.handle(1, hello("P1", "iPhone ABCD"), 0.0);
+        let s = statuses(&c.local(LocalCommand::SetInternetQuality(InternetQuality::Saver), 1.0));
+        assert_eq!(c.internet_quality(), InternetQuality::Saver);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].1.internet_quality, Some(InternetQuality::Saver));
+        assert!(c.local(LocalCommand::SetInternetQuality(InternetQuality::Saver), 2.0).is_empty(), "no change, no status");
+        c.set_initial_internet_quality(InternetQuality::High);
+        assert_eq!(c.internet_quality(), InternetQuality::High);
+    }
+
+    #[test]
+    fn a_seeded_address_book_makes_a_saved_receiver_reachable() {
+        let mut c = controller();
+        let book = std::collections::BTreeMap::from([
+            ("iPhone ABCD".to_owned(), vec!["100.64.0.20".to_owned(), "192.0.2.7".to_owned()]),
+            ("   ".to_owned(), vec!["100.64.0.30".to_owned()]),
+        ]);
+        c.seed_tailnet_book(&book, 0.0);
+        assert_eq!(c.tailnet_addresses_for("iPhone ABCD"), ["100.64.0.20".to_owned()], "only tailnet addresses");
+        assert_eq!(c.internet().book().len(), 1, "a blank name is not kept");
     }
 
     #[test]

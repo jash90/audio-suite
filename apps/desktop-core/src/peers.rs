@@ -6,12 +6,16 @@
 //! A pick fills the manual address with the peer's Tailscale IP address, not
 //! its MagicDNS name: the sender does not resolve names, so
 //! [`crate::settings::parse_manual_address`] (unchanged) would refuse one.
-//! The MagicDNS name is shown next to the address.
+//! The MagicDNS name is shown next to the address. A typed name is looked
+//! up the same way, in the peer list ([`resolve_tailnet_name`]): no DNS
+//! query, so nothing blocks and only tailnet devices match.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use bridge_proto::tailscale::{TailscalePeer, TailscaleStatus};
 use serde::Serialize;
+
+use crate::settings::parse_manual_address;
 
 /// One tailnet peer in the picker.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -53,10 +57,48 @@ pub fn peer_views(status: Option<&TailscaleStatus>) -> Vec<PeerView> {
     peers
 }
 
+/// Splits a typed `name[:port]` (no IP literal) into the lowercased name
+/// without a trailing dot and the port text.
+fn host_and_port(text: &str) -> (String, Option<&str>) {
+    let text = text.trim();
+    let (host, port) = match text.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => (host, Some(port)),
+        _ => (text, None),
+    };
+    (host.trim_end_matches('.').to_lowercase(), port)
+}
+
+/// A typed host name rather than an address: letters, digits, dots and
+/// dashes with at least one letter.
+pub fn looks_like_name(text: &str) -> bool {
+    let (host, _) = host_and_port(text);
+    !host.is_empty()
+        && host.chars().any(|c| c.is_ascii_alphabetic())
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
+/// A typed tailnet name (the short name or the MagicDNS name, any case,
+/// with an optional `:port`) as that peer's address, checked like a typed
+/// address. `None`: no peer has that name.
+pub fn resolve_tailnet_name(text: &str, peers: &[PeerView]) -> Option<Result<SocketAddr, String>> {
+    let (host, port) = host_and_port(text);
+    if host.is_empty() {
+        return None;
+    }
+    let peer = peers
+        .iter()
+        .find(|p| p.name.to_lowercase() == host || (!p.dns_name.is_empty() && p.dns_name.to_lowercase() == host))?;
+    let address = match port {
+        Some(port) if peer.address.contains(':') => format!("[{}]:{port}", peer.address),
+        Some(port) => format!("{}:{port}", peer.address),
+        None => peer.address.clone(),
+    };
+    Some(parse_manual_address(&address))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::parse_manual_address;
 
     /// Fake tailnet: invented names, documentation / fake CGNAT addresses.
     const STATUS: &str = r#"{
@@ -120,5 +162,30 @@ mod tests {
     fn garbage_is_not_a_status() {
         assert!(status("not json").is_none());
         assert!(peer_views(status("{}").as_ref()).is_empty());
+    }
+
+    #[test]
+    fn typed_tailnet_names_resolve_through_the_peer_list() {
+        let peers = peer_views(status(STATUS).as_ref());
+        let resolve = |text: &str| resolve_tailnet_name(text, &peers);
+        let preferred = bridge_proto::selection::ReceiverService::PREFERRED_PORT;
+        assert_eq!(resolve("peer-a"), Some(Ok(SocketAddr::new("100.64.0.10".parse().unwrap(), preferred))));
+        assert_eq!(resolve("PEER-B.tailnet-example.ts.net."), Some(Ok(SocketAddr::new("100.64.0.20".parse().unwrap(), preferred))));
+        assert_eq!(resolve("peer-a:50000"), Some(Ok("100.64.0.10:50000".parse().unwrap())));
+        assert!(matches!(resolve("peer-a:http"), Some(Err(_))), "a bad port is refused");
+        assert_eq!(resolve("unknown-host"), None);
+        assert_eq!(resolve(""), None);
+        let v6 = r#"{"BackendState":"Running","Self":{"TailscaleIPs":["100.64.0.1"]},"Peer":{"k":{"ID":"n","HostName":"peer-v6","DNSName":"","OS":"linux","TailscaleIPs":["fd7a:115c:a1e0::5"],"Online":true}}}"#;
+        let peers = peer_views(status(v6).as_ref());
+        assert_eq!(resolve_tailnet_name("peer-v6:50000", &peers), Some(Ok("[fd7a:115c:a1e0::5]:50000".parse().unwrap())));
+    }
+
+    #[test]
+    fn names_and_addresses_are_told_apart() {
+        assert!(looks_like_name("peer-a"));
+        assert!(looks_like_name("peer-a.tailnet-example.ts.net:50000"));
+        assert!(!looks_like_name("100.64.0.10"));
+        assert!(!looks_like_name("fd7a:115c:a1e0::5"));
+        assert!(!looks_like_name("not a host"));
     }
 }

@@ -31,6 +31,20 @@ pub(super) fn bridge_output() -> BridgeOutput {
     }
 }
 
+/// Whether an app plays to the bridge output (`None`: no bridge output,
+/// or not macOS).
+pub(super) fn bridge_output_playing() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        let id = audio_io::macos_output::device_by_uid(bridge_engine::sender_output::BRIDGE_OUTPUT_UID)?;
+        audio_io::macos_mic::is_running_somewhere(id)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 /// The Core Audio output link for a sender capturing the bridge.
 #[cfg(target_os = "macos")]
 pub(super) fn output_link(follow_default: bool, remembered: Option<bridge_engine::output_restore::OutputDeviceInfo>) -> Option<OutputLink> {
