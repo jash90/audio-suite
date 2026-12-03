@@ -24,6 +24,11 @@
 
 pub mod render;
 
+/// The default output, output devices, volume and mute from Core Audio
+/// (the Mac Audio Bridge output's automatic mode and volume keys).
+#[cfg(target_os = "macos")]
+pub mod macos_output;
+
 #[cfg(feature = "cpal")]
 mod cpal_backend;
 #[cfg(feature = "cpal")]

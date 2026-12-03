@@ -20,6 +20,10 @@
 //! - [`udp_sender`], [`receiver_endpoint`]: the audio socket with keepalive
 //!   liveness, and which receiver address it sends to.
 //! - [`thread_qos`]: thread priority for the pipeline and control threads.
+//! - [`sender_output`], [`output_restore`]: the Mac's virtual output
+//!   "iPhone (Mac Audio Bridge)": its volume keys as the gain, and
+//!   streaming that follows the default output (the Swift sender's
+//!   automatic mode).
 //! - [`now_playing`]: media control of the sender's computer from the phone
 //!   (Now Playing out, `media` commands in).
 
@@ -30,6 +34,7 @@ pub mod now_playing;
 #[cfg(target_os = "macos")]
 pub mod now_playing_macos;
 pub mod opus_playout;
+pub mod output_restore;
 pub mod pipeline;
 pub mod receiver_endpoint;
 pub mod receiver_path;
@@ -37,6 +42,9 @@ pub mod sender_control;
 pub mod sender_core;
 pub mod sender_frames;
 pub mod sender_internet;
+pub mod sender_output;
+#[cfg(target_os = "macos")]
+pub mod sender_output_macos;
 pub mod sender_service;
 pub mod sender_takeover;
 pub mod stats;
