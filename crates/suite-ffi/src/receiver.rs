@@ -40,6 +40,7 @@ const REBIND_RETRY: Duration = Duration::from_secs(1);
 const WATCHDOG_INTERVAL: f64 = 0.25;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    bridge_core::realtime::assert_may_block("suite-ffi session");
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -166,6 +167,9 @@ pub struct ReceiverStats {
     pub render_calls: u64,
     pub rendered_frames: u64,
     pub contended_renders: u64,
+    /// Playout slots concealed because the jitter buffer was locked when the
+    /// render callback asked (it never waits for the lock).
+    pub contended_pops: u64,
     pub max_render_us: f64,
     pub max_callback_gap_ms: f64,
     pub max_pop_us: f64,
@@ -670,6 +674,7 @@ impl Receiver {
             render_calls: renderer.render_calls(),
             rendered_frames: renderer.stream_counters().snapshot().frames_played,
             contended_renders: renderer.render_counters().contended.load(Ordering::Relaxed),
+            contended_pops: renderer.playout_shared().contended_pops(),
             max_render_us: timing.max_render.as_secs_f64() * 1e6,
             max_callback_gap_ms: timing.max_gap.as_secs_f64() * 1000.0,
             max_pop_us: renderer.playout_shared().max_pop().as_secs_f64() * 1e6,
@@ -732,6 +737,7 @@ impl Receiver {
         put("totalLatencyMs", tenths(buffer_ms + output_ms));
         put("renderCalls", Value::from(renderer.render_calls()));
         put("contendedRenders", Value::from(renderer.render_counters().contended.load(Ordering::Relaxed)));
+        put("contendedPops", Value::from(renderer.playout_shared().contended_pops()));
         put("maxRenderMs", hundredths(timing.max_render.as_secs_f64() * 1000.0));
         put("maxCallbackGapMs", hundredths(timing.max_gap.as_secs_f64() * 1000.0));
         put("maxPopUs", Value::from((max_pop.as_secs_f64() * 1e6).round()));

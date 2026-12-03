@@ -608,7 +608,7 @@ final class PlaybackController {
     private func supervise() {
         let now = elapsedSeconds()
         // Reuses the 2 Hz stats tick's snapshot when it is fresh (one full
-        // `stats()` call less on the render thread's lock).
+        // `stats()` call less on the lock the render thread tries).
         let stats = output.withStatsSnapshot(maxAge: Self.superviseInterval) { output.jitterStats }
         let renderCalls = output.renderCallCount
 

@@ -4,14 +4,17 @@
 //! times and accounts for frames. Threading: `insert` from one network
 //! thread, `pop` from the audio render thread. The playout state lives behind
 //! one short mutex; the delay estimator behind a second one that `pop` never
-//! takes. The realtime `pop_into` copies into caller buffers and never
-//! allocates.
+//! takes. `pop_into` copies into caller buffers and never allocates; a render
+//! callback that must never wait uses [`JitterBuffer::try_pop_into`], which
+//! only tries the lock. Every blocking lock here asserts (debug builds) that
+//! it is not taken inside a `realtime::RealtimeScope`.
 
 use crate::delay_histogram::{DelayHistogram, DelayPercentiles};
 use crate::format::AudioFormat;
 use crate::packet::{sequence_is_after, AudioCodec, AudioPacket, AudioPacketFlags};
+use crate::realtime::assert_may_block;
 use crate::redundancy::AudioRedundancy;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 /// Named latency modes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -340,8 +343,18 @@ pub struct JitterBuffer {
 }
 
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    assert_may_block("JitterBuffer");
     // A panic while holding the lock leaves plain data; keep going.
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The lock if it is free right now (or poisoned: plain data, keep going).
+fn try_guard<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match m.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
 }
 
 impl Default for JitterBuffer {
@@ -425,6 +438,21 @@ impl JitterBuffer {
     /// Call exactly once per frame duration. Does not allocate.
     pub fn pop_into(&self, payload: &mut [u8], skipped_payload: &mut [u8]) -> PlayoutSlot {
         guard(&self.state).pop(payload, skipped_payload)
+    }
+
+    /// `pop_into` for a thread that must never wait: `None`, with nothing
+    /// popped, when another thread holds the playout lock right now (an
+    /// `insert`, a `stats` read, a reset). Never blocks, never allocates.
+    pub fn try_pop_into(&self, payload: &mut [u8], skipped_payload: &mut [u8]) -> Option<PlayoutSlot> {
+        try_guard(&self.state).map(|mut state| state.pop(payload, skipped_payload))
+    }
+
+    /// Holds the playout lock until the returned value is dropped, so a test
+    /// can make [`JitterBuffer::try_pop_into`] find it taken. Not for
+    /// production code.
+    #[doc(hidden)]
+    pub fn hold_playout_lock_for_test(&self) -> impl Sized + '_ {
+        guard(&self.state)
     }
 
     /// Allocating convenience form of `pop_into` (tests, tools).
@@ -898,5 +926,72 @@ impl State {
         self.cushion_estimate = 0.0;
         self.min_offset_seen = None;
         self.reset_trim_window();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::realtime::RealtimeScope;
+
+    fn packet(sequence: u32) -> AudioPacket {
+        AudioPacket::new(AudioCodec::Pcm16, sequence, u64::from(sequence) * 240, vec![1; 960])
+    }
+
+    fn buffers() -> (Vec<u8>, Vec<u8>) {
+        (vec![0; JitterBuffer::MAX_FRAME_PAYLOAD_BYTES], vec![0; JitterBuffer::MAX_FRAME_PAYLOAD_BYTES])
+    }
+
+    #[test]
+    fn try_pop_gives_up_while_the_lock_is_held_and_pops_nothing() {
+        let buffer = JitterBuffer::new(JitterBufferConfig::latency(JitterLatencyMode::Low));
+        for sequence in 0..20 {
+            buffer.insert(&packet(sequence), f64::from(sequence) * 0.005);
+        }
+        let (mut payload, mut skipped) = buffers();
+        let depth = buffer.playout_depth().0;
+        {
+            let _held = buffer.hold_playout_lock_for_test();
+            assert_eq!(buffer.try_pop_into(&mut payload, &mut skipped), None);
+        }
+        assert_eq!(buffer.playout_depth().0, depth, "a failed try pops nothing");
+        let mut frames = 0;
+        for _ in 0..20 {
+            if let Some(PlayoutSlot::Frame(_)) = buffer.try_pop_into(&mut payload, &mut skipped) {
+                frames += 1;
+            }
+        }
+        assert!(frames > 0, "the free lock is taken");
+    }
+
+    #[test]
+    fn try_pop_recovers_a_poisoned_lock() {
+        let buffer = std::sync::Arc::new(JitterBuffer::default());
+        let poisoner = std::sync::Arc::clone(&buffer);
+        let _ = std::thread::spawn(move || {
+            let _held = poisoner.hold_playout_lock_for_test();
+            panic!("poison the playout lock");
+        })
+        .join();
+        let (mut payload, mut skipped) = buffers();
+        assert_eq!(buffer.try_pop_into(&mut payload, &mut skipped), Some(PlayoutSlot::Buffering));
+    }
+
+    #[test]
+    fn try_pop_is_allowed_inside_a_realtime_scope() {
+        let buffer = JitterBuffer::default();
+        let (mut payload, mut skipped) = buffers();
+        let _scope = RealtimeScope::enter();
+        assert!(buffer.try_pop_into(&mut payload, &mut skipped).is_some());
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "blocking lock `JitterBuffer` taken on the realtime path")]
+    fn the_blocking_pop_inside_a_realtime_scope_panics() {
+        let buffer = JitterBuffer::default();
+        let (mut payload, mut skipped) = buffers();
+        let _scope = RealtimeScope::enter();
+        buffer.pop_into(&mut payload, &mut skipped);
     }
 }

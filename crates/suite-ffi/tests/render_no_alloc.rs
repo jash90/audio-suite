@@ -1,7 +1,8 @@
 //! The C render entry point allocates nothing after construction: a real
 //! Opus stream with losses, jitter and a mid-stream switch to PCM16, a
-//! fade-out, every callback size the iOS render block can ask for, and
-//! callbacks larger than one internal chunk.
+//! fade-out, every callback size the iOS render block can ask for,
+//! callbacks larger than one internal chunk, and callbacks that find the
+//! jitter buffer locked.
 //!
 //! The same counting allocator also covers the Rust side of a UniFFI method
 //! call with primitive arguments (handle clone + method), the per-call cost
@@ -134,6 +135,9 @@ fn c_render_and_uniffi_scalar_calls_do_not_allocate() {
             renderer.begin_fade_out();
         }
         let interleaved = tick % 5 == 0;
+        // Every 7th callback finds the jitter buffer locked (an `insert` on a
+        // preempted network thread): the give-up path must not allocate either.
+        let held = (tick % 7 == 0).then(|| buffer.hold_playout_lock_for_test());
         COUNTING.store(true, Ordering::SeqCst);
         let written = unsafe {
             if interleaved {
@@ -148,6 +152,7 @@ fn c_render_and_uniffi_scalar_calls_do_not_allocate() {
             scaffolding::uniffi_suite_ffi_fn_method_renderer_render_calls(cloned, &mut status)
         };
         COUNTING.store(false, Ordering::SeqCst);
+        drop(held);
         assert_eq!(status.code, 0);
         assert_eq!(calls, tick as u64);
         assert_eq!(written as usize, if interleaved { frames / 2 } else { frames });
@@ -165,5 +170,6 @@ fn c_render_and_uniffi_scalar_calls_do_not_allocate() {
     assert!(stats.played > 1_200, "played {}", stats.played);
     assert!(concealment.concealments > 0, "the losses were concealed: {concealment:?}");
     assert!(loud > 48_000, "too little audio: {loud}");
+    assert!(renderer.playout_shared().contended_pops() > 100, "the locked callbacks gave up");
     assert_eq!(ALLOCATIONS.load(Ordering::SeqCst), 0, "allocations inside the render path");
 }

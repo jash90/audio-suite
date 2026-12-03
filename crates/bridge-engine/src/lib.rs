@@ -52,8 +52,9 @@ pub use control_client::{
 pub use jsonl::RollingJsonlWriter;
 pub use opus_playout::OpusPlayoutDecoder;
 pub use pipeline::{
-    jitter_source, DecoderFactory, DefaultDeviceProbe, PlayoutLatency, PlayoutOptions, PlayoutRenderer, PlayoutShared,
-    PlayoutStatus, ReceiverPlayout, RestartReason, SinkSupervisor, SourceFactory, SupervisorConfig,
+    jitter_source, try_jitter_source, DecoderFactory, DefaultDeviceProbe, PlayoutLatency, PlayoutOptions,
+    PlayoutRenderer, PlayoutShared, PlayoutStatus, ReceiverPlayout, RestartReason, SinkSupervisor, SourceFactory,
+    SupervisorConfig,
 };
 pub use stats::{unix_timestamp, StatsLine, StatsSampler};
 pub use udp_receiver::{UdpReceiver, UdpReceiverConfig, UdpReceiverCounters};

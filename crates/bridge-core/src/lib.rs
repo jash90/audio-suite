@@ -19,6 +19,7 @@ pub mod format;
 pub mod jitter_buffer;
 pub mod packet;
 pub mod playout;
+pub mod realtime;
 pub mod redundancy;
 pub mod resampler;
 #[cfg(feature = "test-support")]

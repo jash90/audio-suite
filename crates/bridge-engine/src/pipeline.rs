@@ -19,9 +19,11 @@
 //!   buffer's latency trim and target estimator already handle.
 //!
 //! The only synchronization the callback meets is the jitter buffer's state
-//! lock inside `JitterBuffer::pop_into` (a slot copy, once per 5 ms of
-//! audio), shared with the UDP thread's `insert`. Opus decoding runs after
-//! the lock is released. [`PlayoutShared`] records the longest wait for it.
+//! lock (a slot copy, once per 5 ms of audio), shared with the UDP thread's
+//! `insert`. Opus decoding runs after the lock is released. The desktop
+//! source, [`jitter_source`], waits for that lock (`JitterBuffer::pop_into`)
+//! and [`PlayoutShared`] records the longest wait; the iOS renderer uses
+//! [`try_jitter_source`], which never waits and conceals the slot instead.
 //!
 //! [`PlayoutRenderer`] and [`SinkSupervisor`] own no threads or clocks, so
 //! tests drive them on a virtual clock; [`ReceiverPlayout`] is the thin thread
@@ -63,6 +65,8 @@ pub struct PlayoutShared {
     window_max_pop_ns: AtomicU64,
     max_pop_ns: AtomicU64,
     pops: AtomicU64,
+    /// Slots [`try_jitter_source`] concealed because the buffer was locked.
+    contended_pops: AtomicU64,
 }
 
 impl Default for PlayoutShared {
@@ -74,6 +78,7 @@ impl Default for PlayoutShared {
             window_max_pop_ns: AtomicU64::new(0),
             max_pop_ns: AtomicU64::new(0),
             pops: AtomicU64::new(0),
+            contended_pops: AtomicU64::new(0),
         }
     }
 }
@@ -111,6 +116,12 @@ impl PlayoutShared {
         self.pops.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Slots [`try_jitter_source`] found the jitter buffer locked for and
+    /// concealed instead of waiting.
+    pub fn contended_pops(&self) -> u64 {
+        self.contended_pops.load(Ordering::Relaxed)
+    }
+
     /// Longest pop (lock wait + slot copy) since the previous call; starts a
     /// new window. Meant for one reader (the stats log).
     pub fn take_max_pop(&self) -> Duration {
@@ -135,6 +146,43 @@ pub fn jitter_source(
         let slot = buffer.pop_into(payload, skipped);
         shared.record_pop(started.elapsed());
         slot
+    }
+}
+
+/// Tries of the jitter buffer's lock per slot in [`try_jitter_source`]
+/// before it gives up: under 10 µs of spinning on Apple silicon, enough to
+/// ride out an `insert` (a slot copy) without ever blocking or making a
+/// syscall. Against a network thread inserting in a tight loop plus a stats
+/// reader, one try gave up on 3-22 % of slots, 64 tries on 0.2-0.5 % and
+/// 256 on 0-0.4 % (suite-ffi
+/// `render_never_waits_while_other_threads_hammer_the_buffer`, release).
+pub const TRY_POP_ATTEMPTS: u32 = 256;
+
+/// The reader's slot source for a callback that must never wait (iOS):
+/// `JitterBuffer::try_pop_into`, retried [`TRY_POP_ATTEMPTS`] times with a
+/// spin hint in between. When the lock stays taken (an `insert` or `stats`
+/// on a preempted thread) it returns [`PlayoutSlot::Underrun`], so the
+/// reader conceals that one 5 ms slot (a short fade, or silence when nothing
+/// played yet), and counts it in [`PlayoutShared::contended_pops`]. Nothing
+/// is popped then; the frame plays one slot later and the buffer's latency
+/// trim removes the extra slot of depth.
+pub fn try_jitter_source(
+    buffer: Arc<JitterBuffer>,
+    shared: Arc<PlayoutShared>,
+) -> impl FnMut(&mut [u8], &mut [u8]) -> PlayoutSlot + Send + 'static {
+    move |payload: &mut [u8], skipped: &mut [u8]| {
+        let started = Instant::now();
+        for attempt in 0..TRY_POP_ATTEMPTS {
+            if let Some(slot) = buffer.try_pop_into(payload, skipped) {
+                shared.record_pop(started.elapsed());
+                return slot;
+            }
+            if attempt + 1 < TRY_POP_ATTEMPTS {
+                std::hint::spin_loop();
+            }
+        }
+        shared.contended_pops.fetch_add(1, Ordering::Relaxed);
+        PlayoutSlot::Underrun
     }
 }
 

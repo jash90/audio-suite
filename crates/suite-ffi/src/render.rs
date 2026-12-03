@@ -19,14 +19,22 @@
 //! # Realtime contract
 //!
 //! [`suite_ffi_render`] allocates nothing, makes no syscalls (on Apple,
-//! `Instant::now` is `mach_absolute_time`), and never waits:
-//! - the jitter buffer's short state lock inside `pop_into` is the only lock,
-//!   as in M2 and the Swift engine (Opus decodes after it is released);
+//! `Instant::now` is `mach_absolute_time`), and never waits on a lock:
+//! - the jitter buffer's state lock is only tried
+//!   ([`bridge_engine::try_jitter_source`]: `try_lock`, a bounded spin of
+//!   under 10 µs, no syscall). When the UDP thread's `insert` or a stats
+//!   read holds it longer (a preempted thread), the reader conceals that one
+//!   5 ms slot and [`PlayoutShared::contended_pops`] counts it; the audio
+//!   thread never sleeps on a pthread mutex and cannot inherit a lower
+//!   priority thread's preemption. Opus decodes with no lock held;
 //! - the renderer's own state is guarded by an atomic flag, not a mutex. The
 //!   control thread ([`Renderer::restart`]) spins on the flag; the render
 //!   thread only tries it once and writes silence if it is taken
 //!   ([`RenderCounters::contended`]), so a restart racing a callback costs
-//!   one silent buffer, never a blocked audio thread.
+//!   one silent buffer, never a blocked audio thread;
+//! - debug builds check it: the callback runs inside a
+//!   [`bridge_core::realtime::RealtimeScope`], and the jitter buffer's (and
+//!   this crate's) blocking lock helpers assert they are not called in one.
 
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -34,8 +42,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use audio_io::StreamCounters;
+use bridge_core::realtime::RealtimeScope;
 use bridge_core::{AudioFormat, JitterBuffer, PlayoutReaderShared, PlayoutSlot};
-use bridge_engine::{jitter_source, OpusPlayoutDecoder, PlayoutRenderer, PlayoutShared};
+use bridge_engine::{try_jitter_source, OpusPlayoutDecoder, PlayoutRenderer, PlayoutShared};
 
 /// Frames rendered per inner step; larger callbacks loop (any frame count is
 /// served, as in Swift `PCMFrameReader`).
@@ -101,7 +110,7 @@ impl Renderer {
         let _ = buffer.stats();
         let shared = Arc::new(PlayoutShared::default());
         let reader = Arc::new(PlayoutReaderShared::default());
-        let source: SlotSource = Box::new(jitter_source(Arc::clone(&buffer), Arc::clone(&shared)));
+        let source: SlotSource = Box::new(try_jitter_source(Arc::clone(&buffer), Arc::clone(&shared)));
         let renderer =
             PlayoutRenderer::new(source, OpusPlayoutDecoder::boxed(), Arc::clone(&shared), Arc::clone(&reader));
         Self {
@@ -163,6 +172,7 @@ impl Renderer {
     /// Fills `frames` frames: `left` and `right` deinterleaved, or `left`
     /// interleaved (`2 × frames` samples) when `right` is `None`. Realtime.
     pub fn render(&self, left: &mut [f32], mut right: Option<&mut [f32]>, frames: usize) {
+        let _realtime = RealtimeScope::enter();
         let started = Instant::now();
         let gap = self.stream.mark_callback_start(started);
         self.stream.callbacks.fetch_add(1, Ordering::Relaxed);
@@ -436,6 +446,229 @@ mod tests {
         }
         audio.join().unwrap();
         assert_eq!(renderer.render_calls(), 2_000);
+    }
+
+    /// Runs `callbacks` callbacks of `frames` on a helper thread while this
+    /// thread holds the jitter buffer's playout lock, and returns the left
+    /// channel. A render that waited for the lock would never answer, so the
+    /// timeout turns that regression into a failure instead of a hang.
+    fn render_while_locked(
+        buffer: &JitterBuffer,
+        renderer: &Arc<Renderer>,
+        frames: usize,
+        callbacks: usize,
+    ) -> Vec<f32> {
+        let held = buffer.hold_playout_lock_for_test();
+        let (sent, received) = std::sync::mpsc::channel();
+        let worker = {
+            let renderer = Arc::clone(renderer);
+            std::thread::spawn(move || {
+                for _ in 0..callbacks {
+                    let mut left = vec![1.0f32; frames];
+                    let mut right = vec![1.0f32; frames];
+                    renderer.render(&mut left, Some(&mut right), frames);
+                    if sent.send(left).is_err() {
+                        return;
+                    }
+                }
+            })
+        };
+        let mut out = Vec::new();
+        for _ in 0..callbacks {
+            out.extend(
+                received
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .expect("the render callback waited for the jitter buffer's lock"),
+            );
+        }
+        drop(held);
+        worker.join().unwrap();
+        out
+    }
+
+    fn contended_pops(renderer: &Renderer) -> u64 {
+        renderer.playout_shared().contended_pops()
+    }
+
+    #[test]
+    fn a_held_jitter_lock_conceals_instead_of_waiting() {
+        let (buffer, renderer) = renderer();
+        let renderer = Arc::new(renderer);
+        for sequence in 0..40 {
+            feed_one(&buffer, sequence);
+            render(&renderer, 240);
+        }
+        assert!(render(&renderer, 240).0.iter().all(|&s| s > 0.4), "playing before the lock is taken");
+        let depth = buffer.playout_depth().0;
+        // One 240-frame callback pulls one 5 ms slot.
+        let locked = render_while_locked(&buffer, &renderer, 240, 4);
+        assert_eq!(contended_pops(&renderer), 4, "every slot of the locked callbacks gave up");
+        assert_eq!(buffer.playout_depth().0, depth, "nothing was popped while locked");
+        assert!(locked[0] > 0.0, "the first concealed slot continues the audio (no hard cut)");
+        assert!(locked.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        assert_eq!(renderer.render_counters().contended.load(Ordering::Relaxed), 0, "the renderer itself was free");
+        // The lock is free again: the buffered frames play on.
+        let mut loud = 0;
+        for sequence in 41..80 {
+            feed_one(&buffer, sequence);
+            loud += render(&renderer, 240).0.iter().filter(|&&s| s > 0.4).count();
+        }
+        assert!(loud > 30 * 240, "audio recovers after the lock is released: {loud}");
+        assert_eq!(contended_pops(&renderer), 4);
+    }
+
+    /// A real-time 20 ms Opus sender (WAN profile): one four-slot frame per
+    /// four 5 ms callbacks.
+    struct Opus20 {
+        buffer: Arc<JitterBuffer>,
+        encoder: bridge_opus::Encoder,
+        group: u32,
+        tick: usize,
+    }
+
+    impl Opus20 {
+        fn feed_if_due(&mut self) {
+            if self.tick % 4 == 0 {
+                let pcm: Vec<f32> = (0..960)
+                    .flat_map(|i| {
+                        let n = f64::from(self.group * 960 + i);
+                        let v = (0.5 * (2.0 * std::f64::consts::PI * 440.0 * n / 48_000.0).sin()) as f32;
+                        [v, v]
+                    })
+                    .collect();
+                let payload = self.encoder.encode_frames(&pcm, 960).unwrap().to_vec();
+                let sequence = self.group * 4;
+                let mut packet = AudioPacket::new(AudioCodec::Opus, sequence, u64::from(sequence) * 240, payload);
+                packet.frame_slots = 4;
+                self.buffer.insert(&packet, f64::from(self.group) * 0.02);
+                self.group += 1;
+            }
+            self.tick += 1;
+        }
+
+        /// One 5 ms callback; returns its peak level.
+        fn step(&mut self, renderer: &Renderer) -> f32 {
+            self.feed_if_due();
+            render(renderer, 240).0.iter().map(|s| s.abs()).fold(0.0, f32::max)
+        }
+    }
+
+    #[test]
+    fn opus_20_ms_frames_recover_from_a_locked_slot_in_any_part() {
+        use bridge_proto::quality::StreamProfileExt;
+        let buffer = Arc::new(JitterBuffer::new(bridge_core::StreamProfile::Wan.jitter_config(JitterLatencyMode::Low)));
+        let renderer = Arc::new(Renderer::new(Arc::clone(&buffer)));
+        let mut sender = Opus20 {
+            buffer: Arc::clone(&buffer),
+            encoder: bridge_opus::Encoder::new(128_000).unwrap(),
+            group: 0,
+            tick: 0,
+        };
+        for _ in 0..200 {
+            sender.step(&renderer);
+        }
+        assert!(sender.step(&renderer) > 0.3, "Opus is playing");
+        // Lock one callback at a time at four consecutive offsets into the
+        // 20 ms frame, so the contended slot is every part 0..3 in turn.
+        for offset in 0..4 {
+            for _ in 0..(20 + offset) {
+                sender.step(&renderer);
+            }
+            sender.feed_if_due();
+            render_while_locked(&buffer, &renderer, 240, 1);
+            let after: Vec<f32> = (0..40).map(|_| sender.step(&renderer)).collect();
+            assert!(
+                after[after.len() - 10..].iter().all(|&peak| peak > 0.3),
+                "audio recovers after a locked slot at offset {offset}: {after:?}"
+            );
+        }
+        assert_eq!(contended_pops(&renderer), 4);
+        assert_eq!(renderer.reader_shared().stats().decode_errors, 0);
+    }
+
+    #[test]
+    fn the_render_path_takes_no_blocking_lock() {
+        let (buffer, renderer) = renderer();
+        // In a debug build every blocking lock on the path below asserts it
+        // is outside the render callback's RealtimeScope. Make sure that
+        // check is live here, then drive audio, a fade and a restart through
+        // `Renderer::render` (a panic there unwinds into the test).
+        if cfg!(debug_assertions) {
+            let scope = RealtimeScope::enter();
+            let probe = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| buffer.stats()));
+            drop(scope);
+            assert!(probe.is_err(), "a blocking lock inside the scope must panic");
+        }
+        let mut left = vec![0.0f32; 512];
+        let mut right = vec![0.0f32; 512];
+        for sequence in 0..120 {
+            feed_one(&buffer, sequence);
+            if sequence == 80 {
+                renderer.begin_fade_out();
+            }
+            if sequence == 100 {
+                renderer.restart();
+            }
+            renderer.render(&mut left, Some(&mut right), 240);
+            renderer.render(&mut left, None, 256);
+        }
+        assert_eq!(renderer.render_calls(), 240);
+        assert!(!bridge_core::realtime::in_realtime_scope(), "the scope ends with the callback");
+    }
+
+    #[test]
+    fn render_never_waits_while_other_threads_hammer_the_buffer() {
+        let (buffer, renderer) = renderer();
+        let renderer = Arc::new(renderer);
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut helpers = Vec::new();
+        {
+            // A network thread far faster than real time, and a stats reader.
+            let (buffer, stop) = (Arc::clone(&buffer), Arc::clone(&stop));
+            helpers.push(std::thread::spawn(move || {
+                let mut sequence = 0u32;
+                while !stop.load(Ordering::Relaxed) {
+                    feed_one(&buffer, sequence);
+                    sequence = sequence.wrapping_add(1);
+                }
+            }));
+        }
+        {
+            let (buffer, stop) = (Arc::clone(&buffer), Arc::clone(&stop));
+            helpers.push(std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    std::hint::black_box(buffer.stats());
+                }
+            }));
+        }
+        const CALLBACKS: usize = 4_000;
+        let (sent, received) = std::sync::mpsc::channel();
+        let worker = {
+            let renderer = Arc::clone(&renderer);
+            std::thread::spawn(move || {
+                let mut left = vec![0.0f32; 240];
+                let mut right = vec![0.0f32; 240];
+                for _ in 0..CALLBACKS {
+                    renderer.render(&mut left, Some(&mut right), 240);
+                }
+                let _ = sent.send(());
+            })
+        };
+        let finished = received.recv_timeout(std::time::Duration::from_secs(60));
+        stop.store(true, Ordering::Relaxed);
+        for helper in helpers {
+            helper.join().unwrap();
+        }
+        finished.expect("the render thread stalled");
+        worker.join().unwrap();
+        let shared = renderer.playout_shared();
+        println!(
+            "{CALLBACKS} callbacks under contention: {} pops, {} contended",
+            shared.pops(),
+            shared.contended_pops()
+        );
+        // One slot per 240-frame callback: each was popped or gave up.
+        assert_eq!(shared.pops() + shared.contended_pops(), CALLBACKS as u64);
     }
 
     #[test]
