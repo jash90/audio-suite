@@ -386,27 +386,40 @@ the field and is not also taken as the list's ↩.
     so the usage strings, `LSUIElement` and Bonjour services have one
     source.
   - **The executable is `suite-desktop-gpui`, not `audio-suite`.** The
-    Tauri login item is a LaunchAgent (`~/Library/LaunchAgents/Audio
-    Suite.plist`) that starts `…/MacOS/audio-suite` with no arguments. With
-    the same executable name, that leftover agent would start the GPUI app
-    at login with its window open, beside its own login item. When Tauri
-    is retired, also delete that leftover agent.
-  - **Starting hidden at login.** `SMAppService.mainApp` cannot pass
-    `--background`, so a login launch would open the window. Launch-event
-    detection (`keyAELaunchedAsLogInItem`) is not reliable for SMAppService
-    launches and cannot be checked without logging in. The bundle
-    therefore carries
-    `Contents/Library/LaunchAgents/dev.audiosuite.desktop.login.plist`
-    (source: `apps/desktop-gpui/bundle/`). It is a launch agent that runs
-    the bundled binary with `--background`; the binary already handles
-    that flag. Opening the app from Finder still shows the window. One
-    change remains for after the login-item PR merges: in
-    `apps/desktop-core/src/login_item.rs`, `MainAppService` should call
-    `SMAppService::agentServiceWithPlistName(ns_string!("dev.audiosuite.desktop.login.plist"))`
-    instead of `SMAppService::mainAppService()`. Development builds keep
-    their own LaunchAgent with `--background`. System Settings then lists
-    the item under "Allow in the Background", as it does the Tauri
-    LaunchAgent today.
+    Tauri login item is a LaunchAgent written by the autostart plugin
+    (`~/Library/LaunchAgents/<app name>.plist`). It starts
+    `…/MacOS/audio-suite` with no arguments. With the same executable
+    name, that leftover agent would start the GPUI app at login with its
+    window open, beside the GPUI app's own login item. When Tauri is
+    retired, also delete that leftover agent.
+  - **Starting hidden at login: prepared, not delivered.** On this branch
+    the native window still refuses "Launch at login" (`NoLoginItem`), so
+    nothing registers the bundled agent yet.
+    - Why not `mainApp`: `SMAppService.mainApp` cannot pass `--background`,
+      so a login launch would open the window. Detecting a login launch at
+      run time (`keyAELaunchedAsLogInItem`) is not checked here; it cannot
+      be tested without logging in.
+    - The bundle therefore carries
+      `Contents/Library/LaunchAgents/dev.audiosuite.desktop.login.plist`
+      (source: `apps/desktop-gpui/bundle/`). It is an agent that runs the
+      bundled binary with `--background`; the binary already handles that
+      flag.
+    - Follow-up after the login-item PR merges, part 1: in
+      `apps/desktop-core/src/login_item.rs`, `MainAppService` should call
+      `SMAppService::agentServiceWithPlistName(ns_string!("dev.audiosuite.desktop.login.plist"))`
+      instead of `SMAppService::mainAppService()`.
+    - Part 2, a single-instance guard: registering an agent most likely
+      loads it at once, and `RunAtLoad` then starts a second copy beside
+      the running app. Not verified. The two copies would claim the same
+      Bonjour name, ports and settings file. So a `--background` start
+      must exit when another instance is already running.
+    - Development builds keep their own LaunchAgent with `--background`.
+      System Settings then lists the bundled item under "Allow in the
+      Background", as it does the Tauri LaunchAgent today.
+    - Opening the app from Finder shows the window only when it is not
+      already running. A second open of a running app needs a reopen
+      handler, which the GPUI app has none of yet; the tray icon opens the
+      window.
   - Checked by the script: `codesign --verify --deep --strict`, `spctl`
     and the stapled ticket when notarized, the Info.plist keys, and the
     login agent's `BundleProgram`. It also checks that no home path
