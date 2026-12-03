@@ -117,8 +117,8 @@ impl AppModel {
         self.nap.set(activity.0 || activity.1);
     }
 
-    /// The backend, for a form that reads more often than the poll (the
-    /// mic meter), off the main thread.
+    /// The backend, for a meter or form that reads more often than the poll
+    /// (the output level meter, the mic meter), off the main thread.
     pub fn backend(&self) -> Arc<dyn Backend> {
         self.backend.clone()
     }
