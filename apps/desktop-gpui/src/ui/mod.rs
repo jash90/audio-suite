@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod keys;
+pub mod levels;
 pub mod model;
 pub mod palette;
 pub mod shell;

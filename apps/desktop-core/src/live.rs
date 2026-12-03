@@ -173,6 +173,10 @@ impl Engine for LiveEngine {
         self.call(|w| w.sender.as_ref().map_or(0.0, |s| s.service.mic_level())).unwrap_or(0.0)
     }
 
+    fn sender_send_level(&mut self) -> [f32; 2] {
+        self.call(|w| w.sender.as_ref().map_or([0.0; 2], |s| s.service.send_level())).unwrap_or([0.0; 2])
+    }
+
     fn receiver_running(&mut self) -> bool {
         self.call(|w| w.receiver.is_some()).unwrap_or(false)
     }

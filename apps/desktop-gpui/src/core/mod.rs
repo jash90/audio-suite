@@ -12,5 +12,6 @@ pub mod fallback;
 pub mod keymap;
 pub mod look_id;
 pub mod status;
+pub mod telemetry;
 pub mod tray_model;
 pub mod view_model;
