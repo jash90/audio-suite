@@ -127,14 +127,18 @@ Receiver excludes `x86_64` for the simulator.
 
 ## Known differences from the removed Swift engine
 
-- **No voice traffic class on the socket.** The Swift listener used
-  `.interactiveVoice`, which can tighten Wi-Fi delay. The Rust socket does not set it.
-- **The render thread can wait on a lock.** SuiteCore's jitter buffer is
-  read under a `std::sync::Mutex` (a pthread mutex on Apple) that the UDP
-  thread and the stats calls also take; the Swift engine used `os_unfair_lock`.
-  One stats snapshot per UI tick keeps the stats side of that small
-  (`withStatsSnapshot`).
+- **The render thread never waits on a lock** (the Swift engine took an
+  `os_unfair_lock`). SuiteCore's jitter buffer is guarded by a
+  `std::sync::Mutex` that the UDP thread's `insert` and the stats calls take;
+  the render callback only tries it (up to 256 times, under 10 µs, no syscall).
+  If it stays taken, the callback conceals that 5 ms slot instead of waiting
+  and counts it in `contendedPops`. One stats snapshot per UI tick keeps the
+  stats side of that small (`withStatsSnapshot`).
+- **Voice service class.** The receive socket carries what the Swift
+  listener's `.interactiveVoice` set: DSCP EF and `NET_SERVICE_TYPE_VO`
+  (`bridge_engine::voice_socket`), also after a rebind, so the keepalives and
+  the phone mic leave with it too.
 - **Stats log keys.** `stats.jsonl` lines are the session's (desktop receiver
   keys plus `"engine": "rust"`, the render timing `maxRenderMs`,
-  `maxCallbackGapMs`, `contendedRenders`) with the app's fields (route,
+  `maxCallbackGapMs`, `contendedRenders`, `contendedPops`) with the app's fields (route,
   interruptions, restarts, source, path, data use) merged in.

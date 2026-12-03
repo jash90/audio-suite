@@ -10,10 +10,10 @@
 //! [`UdpSender::set_target`], which starts a fresh "connection" even for the
 //! same address.
 //!
-//! The sockets carry DSCP EF (46) like Network.framework's
-//! `.interactiveVoice` service class, so Wi-Fi puts the stream in the WMM
-//! voice queue; on Apple platforms `SO_NET_SERVICE_TYPE` is set to voice as
-//! well.
+//! The sockets carry the voice service class of Network.framework's
+//! `.interactiveVoice` ([`crate::voice_socket`]): DSCP EF (46), so Wi-Fi puts
+//! the stream in the WMM voice queue, and on Apple platforms
+//! `SO_NET_SERVICE_TYPE` set to voice as well.
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket};
@@ -51,9 +51,6 @@ pub fn with_port(scope_from: SocketAddr, port: u16) -> SocketAddr {
         SocketAddr::V4(v4) => SocketAddr::from((*v4.ip(), port)),
     }
 }
-
-/// DSCP 46 (expedited forwarding) in the TOS byte.
-const TOS_EXPEDITED_FORWARDING: u32 = 46 << 2;
 
 /// The pipeline thread's copy of the target (see [`UdpSender::refresh`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,46 +128,14 @@ fn socket(address: SocketAddr) -> io::Result<UdpSocket> {
     let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
     if address.is_ipv6() {
         socket.set_only_v6(true)?;
-        // socket2 has no traffic-class setter on Windows or iOS.
-        #[cfg(not(any(windows, target_os = "ios")))]
-        let _ = socket.set_tclass_v6(TOS_EXPEDITED_FORWARDING);
-    } else {
-        let _ = socket.set_tos_v4(TOS_EXPEDITED_FORWARDING);
     }
-    set_voice_service_type(&socket);
+    crate::voice_socket::mark_voice(&socket, address.is_ipv6());
     let _ = socket.set_send_buffer_size(1 << 20);
     socket.bind(&SockAddr::from(address))?;
     let socket: UdpSocket = socket.into();
     socket.set_read_timeout(Some(POLL_INTERVAL))?;
     Ok(socket)
 }
-
-/// `SO_NET_SERVICE_TYPE = NET_SERVICE_TYPE_VO` (sys/socket.h), what
-/// Network.framework's `.interactiveVoice` sets.
-#[cfg(target_vendor = "apple")]
-fn set_voice_service_type(socket: &Socket) {
-    use std::os::fd::AsRawFd;
-    const SO_NET_SERVICE_TYPE: i32 = 0x1116;
-    const NET_SERVICE_TYPE_VO: i32 = 4; // sys/socket.h: Interactive Voice
-    extern "C" {
-        fn setsockopt(socket: i32, level: i32, name: i32, value: *const std::ffi::c_void, len: u32) -> i32;
-    }
-    const SOL_SOCKET: i32 = 0xffff;
-    let value = NET_SERVICE_TYPE_VO;
-    // SAFETY: a valid fd and a pointer to an i32 of the stated length.
-    unsafe {
-        setsockopt(
-            socket.as_raw_fd(),
-            SOL_SOCKET,
-            SO_NET_SERVICE_TYPE,
-            (&value as *const i32).cast(),
-            std::mem::size_of::<i32>() as u32,
-        );
-    }
-}
-
-#[cfg(not(target_vendor = "apple"))]
-fn set_voice_service_type(_socket: &Socket) {}
 
 impl UdpSender {
     pub fn start(clock: Arc<dyn Clock>) -> io::Result<Self> {

@@ -1,4 +1,5 @@
-//! Thread priority for the sender's real-time-ish threads.
+//! Thread priority for the real-time-ish threads: the sender's, and the
+//! receiver's UDP receive and keepalive threads.
 //!
 //! On Apple platforms:
 //! - [`raise_to_user_interactive`]: the user-interactive QoS class, what

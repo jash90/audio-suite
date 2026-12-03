@@ -1,7 +1,7 @@
 # M4.4 report: the Rust engine is the iOS receiver's only engine
 
-Branch `m4-4-rust-default`, stacked on `mab-pr2-rust-engine` (PR #20, M4.3:
-the Rust engine behind a debug flag, rebased onto main with #19).
+Branch `m4-4-rust-default`, on main after PR #20 (M4.3: the Rust engine
+behind a debug flag) and #24 (the tray takes over the driver).
 
 ## What changed
 
@@ -41,8 +41,30 @@ the Rust engine behind a debug flag, rebased onto main with #19).
   `SourcesModel`, shared by the engine. On resume, `restart()` drops the audio
   that arrived while yielded, and the watchdog is reset. Both are tested on the
   Rust engine (below).
+- **The render callback never waits on a lock.** The Rust engine read the
+  jitter buffer under a `std::sync::Mutex` (a pthread mutex on Apple) that the
+  UDP thread's `insert` and the stats calls also take. Now:
+  - `JitterBuffer::try_pop_into` only tries the lock; `bridge_engine::try_jitter_source`
+    retries it 256 times with a spin hint (under 10 µs, no syscall), then gives
+    up: the reader conceals that one 5 ms slot and `PlayoutShared::contended_pops`
+    counts it (stats `contendedPops`). Nothing allocates on that path either.
+  - Debug builds check it: the render callback runs in a
+    `bridge_core::realtime::RealtimeScope`, and the jitter buffer's and the
+    session's blocking lock helpers assert they are not called inside one.
+  - The desktop receiver keeps the waiting `jitter_source`.
+  - The UDP receive and keepalive threads run at the user-interactive QoS
+    class, as the Swift receiver's queue did.
+- **Voice service class on the socket again.** The Swift listener used
+  `.interactiveVoice`; the Rust socket had nothing. `bridge_engine::voice_socket`
+  marks the receive sockets (first bind, ephemeral fallback, rebind) as the
+  sender's: DSCP EF in the TOS byte / IPv6 traffic class, and on Apple
+  `SO_NET_SERVICE_TYPE = NET_SERVICE_TYPE_VO`. The keepalives and the phone mic
+  leave from those sockets. On Apple the IPv6 traffic class is now set with
+  `setsockopt` (socket2 has no setter on iOS), so the sender's IPv6 socket on
+  iOS gets it too.
 - **Build:** without a built XCFramework, `SUITECORE_VARIANT=none` resolves a
-  stand-in SuiteCore package. The Sender / Driver scripts set it. CI's
+  stand-in SuiteCore package. The Sender / Driver scripts, the tray release
+  script (`scripts/release-macos-tray.sh`) and CI's macOS build step set it. CI's
   `apple-bridge` job builds SuiteCore's app variant, then builds and tests the
   Receiver on a Simulator. `scripts/pick-ios-simulator.sh` was split out of
   `test-ios.sh` for that. Details: `apple/mac-audio-bridge/docs/rust-engine.md`.
@@ -55,6 +77,15 @@ the Rust engine behind a debug flag, rebased onto main with #19).
     right flow only; reopening the gate re-adopts; expensive-path keepalive flag;
     no mic after stop.
   - `bridge-engine/tests/udp_receiver.rs::replies_go_back_on_the_flow_of_the_source_tag`.
+  - Render path: `suite-ffi` `a_held_jitter_lock_conceals_instead_of_waiting`,
+    `opus_20_ms_frames_recover_from_a_locked_slot_in_any_part`,
+    `render_never_waits_while_other_threads_hammer_the_buffer`,
+    `the_render_path_takes_no_blocking_lock`; the allocation test now also
+    renders callbacks that find the buffer locked; `bridge-core`
+    `try_pop_*` and `realtime` tests.
+  - Voice class: `bridge-engine` `voice_socket` tests,
+    `both_receive_sockets_carry_the_voice_service_class`, and read-backs after
+    a rebind and on the mic reply socket.
 - Swift (`ReceiverTests`, iOS Simulator, hostless, no audio):
   - `followsTheArbiterFromMacToMac`: BridgeCore's `SourceArbiter` drives the
     engine's gate, as `SourcesModel` does. Mac A is adopted, the user picks Mac B
@@ -78,9 +109,7 @@ See the PR description for the counts of the pushed commit.
 ## Open
 
 - Live tests on iPhones and two Macs (steps in the PR).
-- Differences from the removed Swift engine are listed in `rust-engine.md`:
-  - no `.interactiveVoice` traffic class on the socket;
-  - a pthread mutex on the render path.
+- Differences from the removed Swift engine are listed in `rust-engine.md`.
 - A dead UDP socket is rebound on the same port, as the Swift listener was
   recreated. Whether iOS lets the app take the port back after it reclaimed
   the socket is still to be confirmed on a device (live test step 5).

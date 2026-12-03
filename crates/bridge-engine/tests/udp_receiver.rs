@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use audio_io::SystemClock;
 use bridge_core::{AudioCodec, AudioDatagram, AudioPacket, JitterBuffer, StreamProfile};
+use bridge_engine::voice_socket::expected_voice_marking;
 use bridge_engine::{UdpReceiver, UdpReceiverConfig};
 use bridge_proto::arbiter::SourceGateMode;
 use bridge_proto::keepalive::{KeepaliveFlags, ReceiverKeepalive};
@@ -220,6 +221,9 @@ fn replies_go_back_on_the_flow_of_the_source_tag() {
     };
     assert!(receiver.send_to_source(&[b"to-first".to_vec()], TAG));
     assert!(receiver.send_to_source(&[b"to-second-a".to_vec(), b"to-second-b".to_vec()], 9));
+    // The mic leaves with the voice service class of the receive socket.
+    assert_eq!(receiver.reply_voice_marking(TAG), Some(expected_voice_marking()));
+    assert_eq!(receiver.reply_voice_marking(77), None);
     assert_eq!(received(&first), b"to-first");
     assert_eq!(received(&second), b"to-second-a");
     assert_eq!(received(&second), b"to-second-b");
@@ -252,6 +256,8 @@ fn a_dead_socket_is_reported_and_rebound_on_the_same_port() {
     // The rebind takes the same port and keeps the gate and the counters.
     receiver.rebind().unwrap();
     assert_eq!(receiver.port(), port);
+    // The new sockets carry the voice service class too.
+    assert!(receiver.voice_markings().iter().all(|m| *m == expected_voice_marking()));
     assert!(!receiver.receive_failed());
     sender.send_to(&datagram(3, StreamProfile::Lan, TAG), target).unwrap();
     sender.send_to(&datagram(4, StreamProfile::Lan, 9), target).unwrap();
@@ -263,4 +269,18 @@ fn a_dead_socket_is_reported_and_rebound_on_the_same_port() {
     let mut bytes = [0u8; 64];
     let (length, from) = sender.recv_from(&mut bytes).unwrap();
     assert_eq!((&bytes[..length], from.port()), (&b"mic"[..], port));
+    assert_eq!(receiver.reply_voice_marking(TAG), Some(expected_voice_marking()));
+}
+
+#[test]
+fn both_receive_sockets_carry_the_voice_service_class() {
+    // The Swift listener's `.interactiveVoice`: DSCP EF, and on Apple
+    // platforms SO_NET_SERVICE_TYPE = NET_SERVICE_TYPE_VO.
+    let (receiver, _) = start(UdpReceiverConfig { ipv6: true, ..config() });
+    let markings = receiver.voice_markings();
+    assert!(!markings.is_empty());
+    assert_eq!(markings.len(), receiver.local_addresses().len());
+    for marking in markings {
+        assert_eq!(marking, expected_voice_marking());
+    }
 }

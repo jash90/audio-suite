@@ -26,6 +26,8 @@ use bridge_proto::quality::{ProfileFollower, StreamProfileExt};
 use bridge_proto::selection::ReceiverService;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
+use crate::voice_socket::{voice_marking, VoiceMarking};
+
 /// Largest Opus packet (`OpusSettings.maxPacketBytes`).
 const OPUS_MAX_PACKET_BYTES: usize = 1275;
 /// Largest datagram read; anything longer is truncated and then fails to decode.
@@ -350,6 +352,17 @@ impl UdpReceiver {
     /// delivered last. Returns false, sending nothing, when no known flow
     /// carries the tag (that Mac is not streaming here).
     pub fn send_to_source(&self, datagrams: &[Vec<u8>], source_tag: u32) -> bool {
+        let Some((socket, target)) = self.reply_route(source_tag) else { return false };
+        for datagram in datagrams {
+            // Like the keepalives: a failed send is not worth a log line.
+            let _ = socket.send_to(datagram, target);
+        }
+        true
+    }
+
+    /// The socket and address [`UdpReceiver::send_to_source`] uses for
+    /// `source_tag`.
+    fn reply_route(&self, source_tag: u32) -> Option<(&Arc<UdpSocket>, SocketAddr)> {
         let target = {
             let shared = lock(&self.inner.shared);
             shared
@@ -358,14 +371,20 @@ impl UdpReceiver {
                 .filter(|p| p.source_tag == source_tag)
                 .max_by(|a, b| a.last_packet_arrival.total_cmp(&b.last_packet_arrival))
                 .map(|p| p.address)
-        };
-        let Some(target) = target else { return false };
-        let Some(socket) = socket_for(&self.sockets, target) else { return false };
-        for datagram in datagrams {
-            // Like the keepalives: a failed send is not worth a log line.
-            let _ = socket.send_to(datagram, target);
-        }
-        true
+        }?;
+        Some((socket_for(&self.sockets, target)?, target))
+    }
+
+    /// The voice service class each bound socket carries, read back from
+    /// the OS (IPv4 first).
+    pub fn voice_markings(&self) -> Vec<VoiceMarking> {
+        self.sockets.iter().map(|socket| voice_marking(socket)).collect()
+    }
+
+    /// The voice service class of the socket the replies to `source_tag`
+    /// (the phone mic) leave from; `None` when no flow carries the tag.
+    pub fn reply_voice_marking(&self, source_tag: u32) -> Option<VoiceMarking> {
+        self.reply_route(source_tag).map(|(socket, _)| voice_marking(socket))
     }
 
     /// Stops and joins the threads.
@@ -399,6 +418,9 @@ fn udp_socket(address: SocketAddr) -> io::Result<UdpSocket> {
     if address.is_ipv6() {
         socket.set_only_v6(true)?;
     }
+    // The Swift listener's `.interactiveVoice`: playback in, keepalives and
+    // the phone mic out, on every bind (first, ephemeral, rebind).
+    crate::voice_socket::mark_voice(&socket, address.is_ipv6());
     // No SO_REUSEADDR: a port another process holds must fail to bind.
     socket.bind(&SockAddr::from(address))?;
     let socket: UdpSocket = socket.into();
@@ -445,6 +467,10 @@ fn bind_sockets(preferred_port: u16, ipv6: bool) -> io::Result<Vec<UdpSocket>> {
 // MARK: - Receive
 
 fn receive_loop(inner: &Inner, socket: &UdpSocket) {
+    // The Swift receiver's queue was `.userInteractive`. It also keeps the
+    // jitter buffer's lock, which `insert` takes here, from being held by a
+    // thread parked on an efficiency core while the render callback tries it.
+    crate::thread_qos::raise_to_user_interactive();
     let mut buffer = [0u8; RECEIVE_BUFFER_BYTES];
     let mut errors = 0u32;
     while !inner.stopping.load(Ordering::Relaxed) {
@@ -577,6 +603,7 @@ fn socket_for(sockets: &[Arc<UdpSocket>], target: SocketAddr) -> Option<&Arc<Udp
 }
 
 fn keepalive_loop(inner: &Inner, sockets: &[Arc<UdpSocket>]) {
+    crate::thread_qos::raise_to_user_interactive();
     loop {
         let interval = lock(&inner.shared).keepalive_interval;
         {

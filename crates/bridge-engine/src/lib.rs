@@ -3,6 +3,8 @@
 //!
 //! - [`udp_receiver`]: the audio socket, datagram ingest into the jitter
 //!   buffer, and receiver keepalives.
+//! - [`voice_socket`]: the voice service class (DSCP EF, Apple's
+//!   `NET_SERVICE_TYPE_VO`) of the sender's and receiver's audio sockets.
 //! - [`control_client`]: the TCP control connection to a Mac.
 //! - [`jsonl`], [`stats`]: bounded JSON-lines logs and the stats line.
 //! - [`pipeline`]: the playout renderer (reader → resampler → device, in the
@@ -45,6 +47,7 @@ pub mod tailscale_monitor;
 pub mod thread_qos;
 pub mod udp_receiver;
 pub mod udp_sender;
+pub mod voice_socket;
 
 pub use control_client::{
     receiver_hello, ControlClient, ControlClientConfig, ControlEvent, ControlTarget, ReconnectPolicy, SendError,
