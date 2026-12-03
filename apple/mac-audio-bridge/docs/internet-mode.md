@@ -1,5 +1,12 @@
 # Internet mode over Tailscale (M7i)
 
+> **Historical (Mac side).** The Swift macOS Sender app (`Apps/Sender-macOS`)
+> this document names was retired in M5: the Rust sender (`crates/bridge-engine`)
+> and the tray app (`apps/desktop`) replace it, see
+> [`docs/reports/m5-sender-parity.md`](../../../docs/reports/m5-sender-parity.md).
+> Its sources are in the git history before that removal. The iOS Receiver,
+> BridgeCore and the driver parts are current.
+
 Streaming keeps working when the iPhone leaves the Mac's Wi-Fi (5G, another Wi-Fi), as long as
 both devices are on the same tailnet. Nothing is configured in the app: Tailscale provides the
 addresses and the encryption (WireGuard); the apps never log in to or change Tailscale.

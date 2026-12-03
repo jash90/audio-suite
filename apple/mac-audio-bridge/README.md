@@ -1,29 +1,55 @@
-# Mac Audio Bridge
+# Mac Audio Bridge (Swift and C++ side)
 
-A macOS menu bar app that captures system audio and streams it over Wi-Fi to an iOS app,
-which plays it to Bluetooth headphones paired with the iPhone.
+The iOS receiver app, the macOS HAL driver and the `BridgeCore` Swift package.
+The Mac sender is the Rust sender in the tray app (`apps/desktop` at the
+repository root); the Swift macOS Sender app that used to live here was
+retired in M5 ([parity report](../../docs/reports/m5-sender-parity.md)).
 
-The Mac side is driven by a virtual output device: the HAL driver (`Driver/`) publishes
-"iPhone (Mac Audio Bridge)" as a null output sink, the sender streams whatever plays to
-it, and the Mac's volume keys control the iPhone loudness. See
-[docs/virtual-device.md](docs/virtual-device.md).
+- `Apps/Receiver-iOS`: the iPhone app. It plays a Mac's stream to the
+  headphones paired with the phone.
+- `Driver`: the HAL driver (C++ on libASPL). It publishes "iPhone (Mac Audio
+  Bridge)" as a null output sink (the sender captures what plays there), and
+  the "iPhone Mic (Mac Audio Bridge)" input with its hidden feeder device.
+  See [docs/virtual-device.md](docs/virtual-device.md).
+- `ThirdParty/mediaremote-adapter`: ungive/mediaremote-adapter (BSD-3-Clause),
+  built by the `MediaRemoteAdapter` target. The tray app runs it for Now
+  Playing.
+- `Packages/BridgeCore`: the Swift wire format, used by the Receiver. The Rust
+  crates are golden-tested against it (`scripts/compat-check.sh` at the
+  repository root).
 
 ## Generate and build
 
 ```bash
 xcodegen generate
-SUITECORE_VARIANT=none xcodebuild -project MacAudioBridge.xcodeproj -scheme Sender -destination 'platform=macOS' build
 xcodebuild -project MacAudioBridge.xcodeproj -scheme Receiver -destination 'generic/platform=iOS' build
+SUITECORE_VARIANT=none xcodebuild -project MacAudioBridge.xcodeproj -scheme Driver -destination 'generic/platform=macOS' build
+SUITECORE_VARIANT=none xcodebuild -project MacAudioBridge.xcodeproj -scheme MediaRemoteAdapter -destination 'generic/platform=macOS' build
 cd Packages/BridgeCore && swift test
 ```
 
 The receiver plays through the Rust engine (`apple/SuiteCore`). Build its
 XCFramework first, from the repository root: `scripts/build-suitecore.sh`. The
-Sender and Driver do not need it: `SUITECORE_VARIANT=none` resolves a stand-in
-package. See [docs/rust-engine.md](docs/rust-engine.md).
+driver and the adapter do not need it: `SUITECORE_VARIANT=none` resolves a
+stand-in package. See [docs/rust-engine.md](docs/rust-engine.md).
 
-Install the driver (sudo; builds the Driver scheme if needed):
+`scripts/release-macos-tray.sh` (repository root) builds the driver and the
+adapter in Release and puts them into "Audio Suite.app".
+
+## Installing the driver
+
+Users install, update or remove it from the tray app: its Send tab shows the
+driver state and asks for an administrator password (the standard macOS
+prompt). The bundled driver is installed when none is installed or the
+installed one is older (`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` of the
+`Driver` target in `project.yml`: bump them whenever the driver changes); a
+newer installed driver is never downgraded.
+
+From a checkout (developers; sudo, builds the Driver scheme if needed):
 
 ```bash
 ./scripts/install-driver.sh
+./scripts/uninstall-driver.sh
+./scripts/test-driver.sh      # host unit tests of the realtime helpers
+./scripts/check-driver.sh     # loads a built bundle in-process, no install
 ```

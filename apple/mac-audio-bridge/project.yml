@@ -12,9 +12,10 @@ packages:
   # repository at apple/SuiteCore. Its XCFramework is not committed: build
   # it with scripts/build-suitecore.sh before building the Receiver. Without
   # it the package does not resolve, so no scheme builds, unless
-  # SUITECORE_VARIANT=none is set in the environment (as the Sender and
-  # Driver scripts do): the package is then a stand-in, the Sender and Driver
-  # build, and only the Receiver fails to compile, saying so. See
+  # SUITECORE_VARIANT=none is set in the environment (as the driver scripts
+  # and scripts/release-macos-tray.sh do): the package is then a stand-in,
+  # the Driver and MediaRemoteAdapter build, and only the Receiver fails to
+  # compile, saying so. See
   # docs/rust-engine.md.
   SuiteCore:
     path: ../SuiteCore
@@ -26,32 +27,6 @@ settings:
     MARKETING_VERSION: "0.7.0"
     CURRENT_PROJECT_VERSION: "7"
 targets:
-  Sender:
-    type: application
-    platform: macOS
-    sources:
-      - path: Apps/Sender-macOS
-        excludes:
-          - "Info.plist"
-          - "Sender.entitlements"
-      # Run by /usr/bin/perl to read Now Playing (see NowPlayingMonitor).
-      - path: ThirdParty/mediaremote-adapter/bin/mediaremote-adapter.pl
-        buildPhase: resources
-    dependencies:
-      - package: BridgeCore
-      # Loaded by the adapter script inside perl, never linked into the app.
-      - target: MediaRemoteAdapter
-        link: false
-        embed: true
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.jash90.MacAudioBridge.Sender
-        PRODUCT_NAME: Mac Audio Bridge
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        INFOPLIST_FILE: Apps/Sender-macOS/Info.plist
-        GENERATE_INFOPLIST_FILE: NO
-        CODE_SIGN_ENTITLEMENTS: Apps/Sender-macOS/Sender.entitlements
-        ENABLE_HARDENED_RUNTIME: YES
   # Vendored ungive/mediaremote-adapter v0.7.7 (BSD-3-Clause), built as in
   # its CMakeLists.txt: ARC, default symbol visibility (the perl script finds
   # its functions by name), Foundation + AppKit + UniformTypeIdentifiers.
@@ -171,12 +146,6 @@ targets:
         # Driver.cpp) so third-party sources stay byte-identical to upstream.
         OTHER_CPLUSPLUSFLAGS: ["$(inherited)", "-Wall", "-Wno-reorder-init-list", "-Wno-invalid-offsetof"]
 schemes:
-  Sender:
-    build:
-      targets:
-        Sender: all
-    run:
-      config: Debug
   Receiver:
     build:
       targets:
