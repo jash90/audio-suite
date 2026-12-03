@@ -67,7 +67,7 @@ ring → encoder thread).
 | `peer-link` | **M8.2: core, node and tray tab done (macOS adapters compiled, not live-tested)** | peer handoff (clean-room, [m8-spec.md](m8-spec.md)): own protocol on `bridge-proto` framing, pairing with a one-time code (SPAKE2 + HKDF + key confirmation), ChaCha20-Poly1305 sessions with per-direction keys and sequence numbers, handoff state machine (release → acknowledgement → take over, timeouts, rollback) on a virtual clock; sessions that reconnect (`supervisor`: who dials, backoff, ping/dead link, crossing-session rule); feature `net`: blocking TCP shell (`Link`, `Runner`, CLI flows, long-lived `Node` with one session per peer and a process-wide device claim table); traits `KeyStore`, `DeviceControl`; macOS adapters behind feature `macos`: keychain (`security-framework`), IOBluetooth (`objc2-io-bluetooth`); discovery `_audiosuite-peer._tcp` through `discovery` | `spake2`, `hkdf`, `hmac`, `sha2`, `chacha20poly1305`; macOS: `security-framework`, `objc2-io-bluetooth` |
 | `suite-ffi` | **receiver facade done (M4.1)** | UniFFI 0.33 (proc macros) for Swift and Kotlin: `Receiver` session (UDP ingest, jitter buffer, one control client, watchdog, events to a foreign `ReceiverListener`), control actions, stats snapshot and JSON stats line; `Renderer` pulled by the app's audio callback through the C function `suite_ffi_render` (no allocation, no locks beyond the jitter buffer's); discovery and the audio session stay native (see [reports/m4-1-report.md](reports/m4-1-report.md)) | `uniffi` |
 | `apps/desktop`, `apps/desktop-core` | **macOS v1 built (M5)** | Tauri 2 tray app, now for macOS too (Windows and Linux paused): menu-bar icon (`LSUIElement`), popover window with a static HTML/JS UI, sender and receiver controls, settings, launch at login (autostart plugin, off by default). `desktop-core` holds the state, settings, commands and the engine facade without Tauri (see [reports/m5-macos-report.md](reports/m5-macos-report.md)); M8.2 adds the "Devices" tab (`desktop-core::peers`, `peer-link` node; see [reports/m8-2-report.md](reports/m8-2-report.md)) | `tauri`, `tauri-plugin-autostart` |
-| `apps/desktop-gpui` | **macOS native window, stage 1 (M5)** | The menu-bar app's window in native Rust (GPUI with gpui-component) next to the Tauri app: three layers (GPUI-free core with the command registry and view models; shared UI services such as the ⌘K palette, keys, theme tokens, tray; swappable looks: the P3 command centre and a plain list). Send area complete; the other areas follow. Needs Rust 1.97 (see [reports/m5-gpui-report.md](reports/m5-gpui-report.md)) | `gpui-kit` (`gpui-pre`, `gpui-component`), `tray-icon` |
+| `apps/desktop-gpui` | **macOS native window, stage 1 (M5)** | The menu-bar app's window in native Rust (GPUI with gpui-component) next to the Tauri app: three layers (GPUI-free core with the command registry and view models; shared UI services such as the ⌘K palette, keys, theme tokens, tray; swappable looks: the P3 command centre and a plain list). Send area complete; the other areas follow. Needs Rust 1.100 (see [msrv.md](msrv.md) and [reports/m5-gpui-report.md](reports/m5-gpui-report.md)) | `gpui-kit` (`gpui-pre`, `gpui-component`), `tray-icon` |
 | `apps/apple`, `apps/android` | | native UIs (SwiftUI, Compose) over `suite-ffi` | Xcode, Gradle |
 
 The macOS AudioServerPlugIn driver **stays as it is**: C in coreaudiod, out of
@@ -167,7 +167,9 @@ Scripts:
 CI plan [Likely]: one macOS runner (Apple slices, Android via NDK, the Swift
 golden), one Linux, one Windows. The Opus bit-exact check runs on arm64
 macOS only. Everywhere else it uses the tolerance path (see
-`crates/bridge-opus/tests/opus.rs`).
+`crates/bridge-opus/tests/opus.rs`). The declared `rust-version` floors are
+checked with exactly those toolchains (`scripts/check-msrv.sh`, see
+[msrv.md](msrv.md)).
 
 libopus decision:
 

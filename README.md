@@ -6,6 +6,7 @@ handoff (both clean-room), for macOS, Windows, Linux, iOS and Android.
 
 - [docs/feature-matrix.md](docs/feature-matrix.md): every feature × 5 platforms
 - [docs/architecture.md](docs/architecture.md): crates, boundary, UI choice, build, milestones
+- [docs/msrv.md](docs/msrv.md): Rust toolchain floors and how CI enforces them
 - [docs/protocol.md](docs/protocol.md): wire format and control protocol (compatible with Swift BridgeCore)
 
 ## Crates

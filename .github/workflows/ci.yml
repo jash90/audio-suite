@@ -177,6 +177,29 @@ jobs:
         run: echo "ANDROID_NDK_HOME=${{ steps.ndk.outputs.ndk-path }}" >> "$GITHUB_ENV"
       - run: scripts/check-targets.sh android
 
+  msrv:
+    # The declared rust-version floors are true (policy: docs/msrv.md). The core
+    # crates and suite-ffi build on Linux; the macOS-only desktop crates have
+    # their own job below. scripts/check-msrv.sh reads the floors from the
+    # manifests, so a bump there is what changes the toolchain used here.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || fromJSON('["self-hosted","linux","audio-suite"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux audio dependencies
+        if: runner.environment == 'github-hosted'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/check-msrv.sh core
+
+  msrv-desktop:
+    # suite-desktop (Tauri) and suite-desktop-gpui at their floors; both are macOS-only.
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/check-msrv.sh desktop
+
   fuzz:
     # GitHub-hosted on purpose: LeakSanitizer needs ptrace, which the
     # unprivileged self-hosted container lacks; leak detection stays on.

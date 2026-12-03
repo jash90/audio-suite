@@ -3,9 +3,8 @@ name = "suite-ffi"
 version = "0.1.0"
 description = "UniFFI facade of the receiver engine for the iOS and Android apps, plus a C render entry point."
 edition.workspace = true
-# UniFFI 0.33 pulls cargo_metadata 0.23 (Rust 1.86) into its proc macros;
-# the `bindgen` feature needs askama 0.16 (Rust 1.88).
-rust-version = "1.86"
+# UniFFI 0.33 pulls cargo_metadata 0.23 and cargo-platform 0.3 (Rust 1.91) into its proc macros.
+rust-version = "1.91"
 license.workspace = true
 publish.workspace = true
 

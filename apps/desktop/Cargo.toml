@@ -3,7 +3,8 @@ name = "suite-desktop"
 version = "0.1.0"
 description = "Audio Suite tray app (Tauri 2): send this computer's audio, play a Mac here."
 edition.workspace = true
-rust-version.workspace = true
+# Tauri 2 (tao, muda, tauri-build) asks for Rust 1.92.
+rust-version = "1.92"
 license.workspace = true
 publish.workspace = true
 

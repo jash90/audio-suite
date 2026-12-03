@@ -21,7 +21,9 @@ exclude = ["crates/bridge-proto/fuzz"]
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.80"
+# Floor of every crate except suite-ffi, suite-desktop and suite-desktop-gpui, which set their own
+# (higher) floors. Enforced by scripts/check-msrv.sh in CI; policy in docs/msrv.md.
+rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 publish = false
 
