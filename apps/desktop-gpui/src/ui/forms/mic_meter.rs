@@ -1,7 +1,8 @@
 //! The Talk through iPhone level meter. Its own entity, so the ten reads a
 //! second redraw the meter only, and the reads run only while the meter
-//! shows (mic audio arrives) and the window is open: the meter lives in the
-//! window and stops with it.
+//! shows (mic audio arrives) and the app model says the window is open. A
+//! closed window's snapshot is not refreshed (it may still say "mic live"),
+//! so the window state stops the reads, not the snapshot.
 
 use gpui::{div, prelude::*, px, Context, Entity, Role, SharedString, Subscription, Task, Window};
 use gpui_kit::TestSupportExt as _;
@@ -36,7 +37,8 @@ impl MicMeter {
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let visible = meter_visible(self.model.read(cx).snapshot());
+        let model = self.model.read(cx);
+        let visible = model.window_open() && meter_visible(model.snapshot());
         if visible && self.poll.is_none() {
             let backend = self.model.read(cx).backend();
             self.poll = Some(cx.spawn(async move |this, cx| loop {

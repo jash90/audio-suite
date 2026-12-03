@@ -21,8 +21,9 @@ impl CommandCentre {
             .into_any_element()
     }
 
-    /// J/K and ↩ in an area with a form go to the form's list. True when
-    /// the form took the command.
+    /// J/K and ↩ in an area with a form go to the form's list; ⌥↩ does
+    /// nothing there (the forms' rows have one action, and an Activity line
+    /// selected earlier is not on screen). True when the command is taken.
     pub(crate) fn forward_to_form(
         &mut self,
         command: &Command,
@@ -33,6 +34,7 @@ impl CommandCentre {
             Command::ListNext => Some(1),
             Command::ListPrevious => Some(-1),
             Command::RunPrimary => None,
+            Command::RunSecondary => return matches!(self.area, Area::Receive | Area::Network),
             _ => return false,
         };
         match (self.area, step) {

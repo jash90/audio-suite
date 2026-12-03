@@ -40,7 +40,29 @@ fn click(cx: &mut TestAppContext, o: &Opened, id: &str) {
 #[gpui::test]
 fn listen_plays_a_mac_from_the_keys_and_both_looks_show_it(cx: &mut TestAppContext) {
     let o = open(cx, LookId::CommandCentre);
+    // An Activity line with a secondary action ("Stop sending") selected,
+    // then Listen: ⌥↩ there must not run the line that is off screen.
+    run(cx, &o.model, Command::StartSending);
+    let at = o.model.read_with(cx, |m, _| {
+        let feed = m.feed();
+        let id = feed
+            .events()
+            .iter()
+            .find(|e| e.secondary.is_some())
+            .unwrap()
+            .id;
+        feed.order().iter().position(|o| *o == id).unwrap()
+    });
+    for _ in 0..=at {
+        press(cx, &o, "j");
+    }
     press(cx, &o, "cmd-3");
+    press(cx, &o, "alt-enter");
+    assert!(
+        o.model.read_with(cx, |m, _| m.snapshot().ui.sender.running),
+        "⌥↩ in Listen does nothing"
+    );
+    run(cx, &o.model, Command::StopSending);
     assert_eq!(
         label(cx, o.window, "listen-headline").as_deref(),
         Some("Off: Not playing")
@@ -277,7 +299,8 @@ pub(crate) fn open_on(cx: &mut TestAppContext, look: LookId, backend: Arc<ExtraB
             })
         })
         .expect("test window");
-    model.update(cx, |m, cx| m.refresh(cx));
+    // As `ui::app::open_window` does after opening it.
+    model.update(cx, |m, cx| m.set_window_open(true, cx));
     cx.run_until_parked();
     Opened {
         window,
@@ -335,6 +358,29 @@ fn the_mic_meter_reads_only_while_mic_audio_arrives(cx: &mut TestAppContext) {
             "the reads stop with the mic in {look:?}"
         );
         assert!(!exists(cx, o.window, "mic-meter"));
+
+        // Closing the window stops the reads too (the closed app polls
+        // only the activity, so the snapshot still says "meter").
+        backend.mic_live.store(true, Ordering::SeqCst);
+        refresh(cx, &o);
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        assert!(
+            backend.level_reads.load(Ordering::SeqCst) > stopped + 1,
+            "reading again in {look:?}"
+        );
+        // As the app's window-closed handler does.
+        cx.update_window(o.window, |_, window, _| window.remove_window())
+            .unwrap();
+        o.model.update(cx, |m, cx| m.set_window_open(false, cx));
+        cx.run_until_parked();
+        let closed = backend.level_reads.load(Ordering::SeqCst);
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(
+            backend.level_reads.load(Ordering::SeqCst) <= closed + 1,
+            "the reads stop with the window in {look:?}"
+        );
     }
 }
 

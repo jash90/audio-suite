@@ -108,6 +108,11 @@ impl AppModel {
         self.look
     }
 
+    /// The window is open (the app polls the full state only then).
+    pub fn window_open(&self) -> bool {
+        self.window_open
+    }
+
     pub fn busy(&self) -> bool {
         self.pending > 0
     }

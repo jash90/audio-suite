@@ -192,7 +192,8 @@ One column made only from the list fallback. Every row shows a status
 glyph, a title, a detail and its action buttons. Pick lists (device,
 receiver, quality) offer "Change… ⌘K", which opens the palette. J/K, ↩,
 ⌥↩, Escape and the ⌘1…⌘7 jumps work here too. It proves the seam: the
-look is about 130 lines and uses nothing but layers 1 and 2.
+look is about 130 lines and uses nothing but layers 1 and 2 (stage 2 added
+only the shared mic meter to it).
 
 ### One command registry
 - `Command` (in `core::command`) is the single list of actions.
@@ -294,7 +295,7 @@ the field and is not also taken as the list's ↩.
   is a complete working UI on its own.
 
 ## Tests
-73 tests in the crate:
+101 tests in the crate (73 from stage 1):
 - **Core (pure):**
   - the command registry: every command is reachable in every look, the
     palette alone runs everything a look could show, the
