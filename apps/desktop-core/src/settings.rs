@@ -19,6 +19,9 @@ use crate::model::{latency_name, parse_latency};
 pub struct Settings {
     /// Capture device (`None`: the default input).
     pub sender_device: Option<String>,
+    /// The user picked "Default input" on purpose, so the bridge loopback
+    /// is not chosen for them while `sender_device` is empty.
+    pub sender_default_input: bool,
     /// [`StreamQuality`] raw value, a LAN choice.
     pub quality: String,
     pub sender_volume: f32,
@@ -45,6 +48,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             sender_device: None,
+            sender_default_input: false,
             quality: StreamQuality::default().raw_value().to_owned(),
             sender_volume: 1.0,
             receiver: None,
@@ -205,6 +209,7 @@ mod tests {
         assert_eq!(store.load(), Settings::default(), "missing file: defaults");
         let settings = Settings {
             sender_device: Some("Studio Interface".into()),
+            sender_default_input: false,
             quality: "pcm".into(),
             sender_volume: 0.5,
             receiver: Some("Phone ABCD".into()),

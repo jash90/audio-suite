@@ -468,7 +468,7 @@ fn settings_load_at_start_and_shape_the_idle_view() {
     let mut core = AppCore::new(FakeEngine::default(), store, FakeLogin::default());
     let view = core.state().sender;
     assert_eq!((view.quality.as_str(), view.volume), ("opus96", 0.7));
-    assert_eq!(view.device, "Default input");
+    assert_eq!(view.device, "iPhone (Mac Audio Bridge)");
 }
 
 #[test]
@@ -1271,4 +1271,45 @@ fn internet_and_media_settings_load_at_start() {
     core.start_sending(None).unwrap();
     let call = &core.engine().calls[0];
     assert!(call.contains(&format!("host: Some({})", manual())) && call.contains("media_control: false"), "{call}");
+}
+
+#[test]
+fn the_bridge_loopback_is_the_default_capture_device() {
+    let (mut core, _, _) = core();
+    assert_eq!(core.state().sender.device, "iPhone (Mac Audio Bridge)");
+    core.start_sending(None).unwrap();
+    let start = core.engine().calls.iter().find(|c| c.starts_with("start_sender")).unwrap().clone();
+    assert!(start.contains("device: Some(\"iPhone (Mac Audio Bridge)\")"), "{start}");
+}
+
+#[test]
+fn without_a_bridge_device_the_default_input_stays() {
+    let engine = FakeEngine { missing_device: true, ..Default::default() };
+    let mut core = AppCore::new(engine, MemoryStore::default(), FakeLogin::default());
+    assert_eq!(core.state().sender.device, "Default input");
+    core.start_sending(None).unwrap();
+    let start = core.engine().calls.iter().find(|c| c.starts_with("start_sender")).unwrap().clone();
+    assert!(start.contains("device: None"), "{start}");
+}
+
+#[test]
+fn a_saved_device_wins_over_the_bridge_default() {
+    let store = MemoryStore {
+        initial: Settings { sender_device: Some("Built-in Microphone".into()), ..Settings::default() },
+        ..Default::default()
+    };
+    let mut core = AppCore::new(FakeEngine::default(), store, FakeLogin::default());
+    assert_eq!(core.state().sender.device, "Built-in Microphone");
+}
+
+#[test]
+fn choosing_default_input_on_purpose_is_kept() {
+    let (mut core, _, _) = core();
+    core.set_capture_device(None).unwrap();
+    assert_eq!(core.state().sender.device, "Default input");
+    core.set_capture_device(Some("iPhone (Mac Audio Bridge)".into())).unwrap();
+    core.set_capture_device(None).unwrap();
+    core.start_sending(None).unwrap();
+    let start = core.engine().calls.iter().rev().find(|c| c.starts_with("start_sender")).unwrap().clone();
+    assert!(start.contains("device: None"), "{start}");
 }

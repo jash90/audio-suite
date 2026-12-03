@@ -31,6 +31,8 @@ esac
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 OUT_DIR="${OUT_DIR:-$ROOT/target/release-tray}"
+# A fresh checkout has no target dir yet, and the build log goes there.
+mkdir -p "$CARGO_TARGET_DIR"
 ENTITLEMENTS="$ROOT/apps/desktop/Entitlements.plist"
 APP_NAME="Audio Suite"
 log() { printf '\n==> %s\n' "$*"; }
