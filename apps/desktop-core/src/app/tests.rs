@@ -559,6 +559,50 @@ fn the_switch_shows_the_login_item_not_the_shared_setting() {
     assert!(!core.state().settings.launch_at_login);
 }
 
+/// A login item waiting for approval, as `SystemLoginItem` reports it.
+#[derive(Clone, Default)]
+struct PendingLogin {
+    pending: Arc<Mutex<bool>>,
+    opened: Arc<Mutex<usize>>,
+}
+
+impl LoginItem for PendingLogin {
+    fn set_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        *self.pending.lock().unwrap() = enabled;
+        Ok(())
+    }
+    fn is_enabled(&self) -> Option<bool> {
+        Some(*self.pending.lock().unwrap())
+    }
+    fn needs_approval(&self) -> bool {
+        *self.pending.lock().unwrap()
+    }
+    fn open_settings(&self) -> Result<(), String> {
+        *self.opened.lock().unwrap() += 1;
+        Ok(())
+    }
+}
+
+#[test]
+fn a_login_item_waiting_for_approval_shows_until_it_is_allowed() {
+    let login = PendingLogin::default();
+    let mut pending = AppCore::new(FakeEngine::default(), MemoryStore::default(), login.clone());
+    assert!(!pending.state().login_needs_approval);
+    pending.set_launch_at_login(true).unwrap();
+    let state = pending.state();
+    assert!(state.settings.launch_at_login && state.login_needs_approval, "registered, waiting");
+    pending.open_login_items().unwrap();
+    assert_eq!(*login.opened.lock().unwrap(), 1);
+    // Allowed in System Settings: read again when the window opens, not on
+    // every poll.
+    *login.pending.lock().unwrap() = false;
+    assert!(pending.state().login_needs_approval, "not read on a poll");
+    assert!(!pending.refresh_devices().unwrap().login_needs_approval);
+    // A login item that cannot open the pane says so.
+    let (mut plain, _, _) = core();
+    assert!(plain.open_login_items().is_err());
+}
+
 #[test]
 fn a_refused_login_item_keeps_the_setting() {
     let store = MemoryStore::default();

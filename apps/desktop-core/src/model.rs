@@ -209,6 +209,9 @@ pub struct UiState {
     /// is in use anyway; the window shows this on its error line until a
     /// write succeeds.
     pub save_error: Option<String>,
+    /// "Launch at login" is registered but macOS waits for the user to
+    /// allow it in System Settings > General > Login Items.
+    pub login_needs_approval: bool,
 }
 
 pub fn quality_choices() -> Vec<Choice> {

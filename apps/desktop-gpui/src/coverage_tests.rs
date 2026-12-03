@@ -105,6 +105,10 @@ fn states() -> Vec<Snapshot> {
     pairing.peers.pairing_code = Some("123456".into());
     pairing.peers.pairing_seconds = 60;
     // Handoff off: Turn on.
+    // "Launch at login" waits for the user's approval.
+    let mut login_pending = rich_snapshot();
+    login_pending.ui.settings.launch_at_login = true;
+    login_pending.ui.login_needs_approval = true;
     let mut handoff_off = rich_snapshot();
     handoff_off.peers.enabled = false;
     handoff_off.peers.ready = false;
@@ -117,6 +121,7 @@ fn states() -> Vec<Snapshot> {
         crate::core::listen::tests::playing_snapshot(),
         crate::core::network::tests::manual_snapshot(),
         crate::core::permission::tests::permission_snapshot(),
+        login_pending,
         rich_snapshot(),
     ]
 }

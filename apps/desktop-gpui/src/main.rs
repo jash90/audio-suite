@@ -28,9 +28,15 @@ fn demo_backend() -> Arc<dyn Backend> {
 fn live_backend() -> Result<(Arc<dyn Backend>, WindowSettingsStore), String> {
     let settings = FileSettingsStore::default_path().ok_or("no settings directory")?;
     let engine = LiveEngine::start().map_err(|e| format!("could not start the audio engine: {e}"))?;
-    // A login item for this binary: the bundle (SMAppService) or, for a
-    // development build, a LaunchAgent of its own.
-    let login = SystemLoginItem::for_current_exe().unwrap_or_else(SystemLoginItem::unavailable);
+    // A login item for this binary: the bundle's login agent (SMAppService,
+    // starts with --background) or, for a development build, a LaunchAgent
+    // of its own. An earlier build's main-app item (it opened the window at
+    // login) moves to the agent; this runs after the instance guard, so the
+    // --background copy a new registration may start exits at once.
+    let mut login = SystemLoginItem::for_current_exe().unwrap_or_else(SystemLoginItem::unavailable);
+    if let Err(error) = login.migrate() {
+        eprintln!("suite-desktop-gpui: {error}");
+    }
     let mut core = AppCore::new(engine, FileSettingsStore::new(settings.clone()), login);
     // As the Tauri shell: automatic mode starts, the Bluetooth idle
     // listener comes back when it was left on.

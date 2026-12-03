@@ -11,6 +11,9 @@ use crate::core::view_model::{OptionVm, Snapshot};
 #[derive(Clone, Debug, PartialEq)]
 pub enum PreferenceAction {
     SetLaunchAtLogin(bool),
+    /// System Settings > General > Login Items, where macOS asks the user
+    /// to allow the login item.
+    OpenLoginItems,
     /// A latency raw value (`low`, `balanced`, `safe`).
     SetLatency(String),
     /// The idle disconnect on or off, after `minutes` (1 ..= 240).
@@ -20,13 +23,18 @@ pub enum PreferenceAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PreferenceActionKind {
     SetLaunchAtLogin,
+    OpenLoginItems,
     SetLatency,
     SetBtIdle,
 }
 
 impl PreferenceActionKind {
-    pub const ALL: [PreferenceActionKind; 3] =
-        [PreferenceActionKind::SetLaunchAtLogin, PreferenceActionKind::SetLatency, PreferenceActionKind::SetBtIdle];
+    pub const ALL: [PreferenceActionKind; 4] = [
+        PreferenceActionKind::SetLaunchAtLogin,
+        PreferenceActionKind::OpenLoginItems,
+        PreferenceActionKind::SetLatency,
+        PreferenceActionKind::SetBtIdle,
+    ];
 }
 
 fn minutes_text(minutes: f64) -> String {
@@ -37,6 +45,7 @@ impl PreferenceAction {
     pub fn kind(&self) -> PreferenceActionKind {
         match self {
             PreferenceAction::SetLaunchAtLogin(_) => PreferenceActionKind::SetLaunchAtLogin,
+            PreferenceAction::OpenLoginItems => PreferenceActionKind::OpenLoginItems,
             PreferenceAction::SetLatency(_) => PreferenceActionKind::SetLatency,
             PreferenceAction::SetBtIdle { .. } => PreferenceActionKind::SetBtIdle,
         }
@@ -46,6 +55,7 @@ impl PreferenceAction {
         match self {
             PreferenceAction::SetLaunchAtLogin(true) => "Launch at login: turn on".into(),
             PreferenceAction::SetLaunchAtLogin(false) => "Launch at login: turn off".into(),
+            PreferenceAction::OpenLoginItems => OPEN_LOGIN_ITEMS.into(),
             PreferenceAction::SetLatency(raw) => format!("Latency: {raw}"),
             PreferenceAction::SetBtIdle { enabled: false, .. } => "Disconnect idle Bluetooth headphones: turn off".into(),
             PreferenceAction::SetBtIdle { enabled: true, minutes } => {
@@ -54,6 +64,13 @@ impl PreferenceAction {
         }
     }
 }
+
+pub const OPEN_LOGIN_ITEMS: &str = "Open Login Items";
+
+/// The line while macOS waits for the user to allow the login item.
+pub const LOGIN_APPROVAL_TITLE: &str = "Launch at login waits for your approval";
+pub const LOGIN_APPROVAL_DETAIL: &str =
+    "Allow Audio Suite in System Settings > General > Login Items. It then starts in the menu bar at every login.";
 
 /// The idle times the palette and the plain list offer (the saved one is
 /// added when it is none of them).
@@ -76,8 +93,13 @@ pub struct BtIdleVm {
 /// The Settings area (the driver card has its own view model).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsVm {
+    /// This app's login item is registered (allowed or not).
     pub launch_at_login: bool,
     pub login_toggle: Command,
+    /// macOS waits for the user to allow the login item.
+    pub login_needs_approval: bool,
+    /// Opens System Settings > General > Login Items.
+    pub open_login_items: Command,
     /// The latency a receiver starts with.
     pub latencies: Vec<OptionVm>,
     /// `None` where this Mac has no idle listener.
@@ -133,6 +155,8 @@ pub fn settings_vm(snapshot: &Snapshot) -> SettingsVm {
     SettingsVm {
         launch_at_login: login,
         login_toggle: Command::Preference(PreferenceAction::SetLaunchAtLogin(!login)),
+        login_needs_approval: ui.login_needs_approval,
+        open_login_items: Command::Preference(PreferenceAction::OpenLoginItems),
         latencies,
         bt_idle,
     }
@@ -142,6 +166,7 @@ pub fn settings_vm(snapshot: &Snapshot) -> SettingsVm {
 pub fn palette(snapshot: &Snapshot, out: &mut Vec<PaletteEntry>) {
     let vm = settings_vm(snapshot);
     out.push(entry(vm.login_toggle.clone(), "Settings", "Launch at login").keywords(&["startup", "login item", "autostart"]).checked(vm.launch_at_login));
+    out.push(entry(vm.open_login_items.clone(), "Settings", OPEN_LOGIN_ITEMS).keywords(&["startup", "login item", "allow", "approve", "background"]));
     for option in &vm.latencies {
         out.push(
             entry(option.command.clone(), "Settings", format!("Latency: {}", option.label))
@@ -169,8 +194,15 @@ pub fn palette(snapshot: &Snapshot, out: &mut Vec<PaletteEntry>) {
 pub fn fallback(snapshot: &Snapshot, change: &(String, Command)) -> FallbackSection {
     let vm = settings_vm(snapshot);
     let row = |id: &str, status, title: String, detail: String| FallbackRow { id: id.into(), area: Area::Settings, status, title, detail, actions: Vec::new() };
-    let mut login = row("login", Status::Info, format!("Launch at login: {}", if vm.launch_at_login { "on" } else { "off" }), String::new());
+    let mut login = if vm.login_needs_approval {
+        row("login", Status::Attention, LOGIN_APPROVAL_TITLE.into(), LOGIN_APPROVAL_DETAIL.into())
+    } else {
+        row("login", Status::Info, format!("Launch at login: {}", if vm.launch_at_login { "on" } else { "off" }), String::new())
+    };
     login.actions.push((if vm.launch_at_login { "Turn off" } else { "Turn on" }.into(), vm.login_toggle.clone()));
+    if vm.login_needs_approval {
+        login.actions.push((OPEN_LOGIN_ITEMS.into(), vm.open_login_items.clone()));
+    }
     let latency = vm.latencies.iter().find(|l| l.selected).map(|l| l.label.clone()).unwrap_or_default();
     let mut latency = row("latency", Status::Info, format!("Latency: {latency}"), LATENCY_NOTE.into());
     latency.actions.push(change.clone());
@@ -228,6 +260,23 @@ mod tests {
         s.ui.bluetooth_idle.supported = false;
         assert!(settings_vm(&s).bt_idle.is_none());
         assert!(fallback(&s, &("Change".into(), Command::OpenPalette)).rows.iter().all(|r| r.id != "bt-idle"));
+    }
+
+    #[test]
+    fn a_login_item_waiting_for_approval_offers_login_items() {
+        let mut s = rich_snapshot();
+        let change = ("Change".to_owned(), Command::OpenPalette);
+        let row = |s: &Snapshot| fallback(s, &change).rows.into_iter().find(|r| r.id == "login").unwrap();
+        assert_eq!(row(&s).status, Status::Info);
+        assert_eq!(row(&s).actions.len(), 1, "only the switch while nothing waits");
+        s.ui.settings.launch_at_login = true;
+        s.ui.login_needs_approval = true;
+        let vm = settings_vm(&s);
+        assert!(vm.launch_at_login && vm.login_needs_approval);
+        assert_eq!(vm.login_toggle, Command::Preference(PreferenceAction::SetLaunchAtLogin(false)), "turning it off withdraws it");
+        let r = row(&s);
+        assert_eq!((r.status, r.title.as_str()), (Status::Attention, LOGIN_APPROVAL_TITLE));
+        assert_eq!(r.actions[1], (OPEN_LOGIN_ITEMS.to_owned(), Command::Preference(PreferenceAction::OpenLoginItems)));
     }
 
     #[test]

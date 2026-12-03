@@ -222,6 +222,7 @@ where
                 Command::UseReceivers => core.use_receivers(),
                 Command::SetInternetQuality(raw) => core.set_internet_quality(raw),
                 Command::Preference(PreferenceAction::SetLaunchAtLogin(enabled)) => core.set_launch_at_login(*enabled),
+                Command::Preference(PreferenceAction::OpenLoginItems) => core.open_login_items(),
                 Command::Preference(PreferenceAction::SetLatency(raw)) => core.set_latency(raw),
                 Command::Preference(PreferenceAction::SetBtIdle { enabled, minutes }) => core.set_bt_idle(*enabled, *minutes),
                 _ => unreachable!("every backend command is handled above"),

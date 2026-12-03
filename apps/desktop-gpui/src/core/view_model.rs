@@ -37,6 +37,7 @@ impl Snapshot {
                 qualities: quality_choices(),
                 latencies: latency_choices(),
                 save_error: None,
+                login_needs_approval: false,
                 mic: Default::default(),
             },
             driver: DriverView {

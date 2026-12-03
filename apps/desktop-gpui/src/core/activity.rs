@@ -195,6 +195,22 @@ impl ActivityFeed {
         crate::core::listen::observe(self, previous, next, at);
         crate::core::network::observe(self, previous, next, at);
         permission_observe(self, next, at);
+        login_approval_observe(self, next, at);
+    }
+}
+
+/// The login item waits for the user's approval: one line while it lasts.
+fn login_approval_observe(feed: &mut ActivityFeed, next: &Snapshot, at: f64) {
+    use crate::core::settings_area::{PreferenceAction, LOGIN_APPROVAL_DETAIL, LOGIN_APPROVAL_TITLE, OPEN_LOGIN_ITEMS};
+    if !next.ui.login_needs_approval {
+        feed.clear("login-approval");
+    } else if !feed.has_key("login-approval") {
+        feed.push(
+            draft(Status::Attention, Area::Settings, LOGIN_APPROVAL_TITLE, LOGIN_APPROVAL_DETAIL)
+                .key("login-approval")
+                .primary(OPEN_LOGIN_ITEMS, Command::Preference(PreferenceAction::OpenLoginItems)),
+            at,
+        );
     }
 }
 
@@ -395,6 +411,23 @@ mod tests {
         assert_eq!(feed.events()[0].title, "Audio driver not installed");
         assert_eq!(feed.events()[0].status, Status::Problem);
         assert_eq!(feed.events()[0].primary, Some(("Install".into(), Command::InstallDriver)));
+    }
+
+    #[test]
+    fn a_login_item_waiting_for_approval_is_one_line_while_it_waits() {
+        use crate::core::settings_area::{PreferenceAction, LOGIN_APPROVAL_TITLE};
+        let mut feed = ActivityFeed::new();
+        let a = idle();
+        let mut b = a.clone();
+        b.ui.login_needs_approval = true;
+        feed.observe(Some(&a), &b, 1.0);
+        feed.observe(Some(&b), &b, 2.0);
+        let lines: Vec<_> = feed.events().iter().filter(|e| e.title == LOGIN_APPROVAL_TITLE).collect();
+        assert_eq!(lines.len(), 1, "polled again: no duplicate");
+        assert_eq!(lines[0].status, Status::Attention);
+        assert_eq!(lines[0].primary.as_ref().map(|p| &p.1), Some(&Command::Preference(PreferenceAction::OpenLoginItems)));
+        feed.observe(Some(&b), &a, 3.0);
+        assert!(feed.events().iter().all(|e| e.title != LOGIN_APPROVAL_TITLE), "allowed: gone");
     }
 
     #[test]
