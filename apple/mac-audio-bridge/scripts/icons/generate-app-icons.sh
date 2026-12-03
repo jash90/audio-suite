@@ -6,13 +6,12 @@ cd "$(dirname "$0")/../.."
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-swift scripts/icons/render-icon.swift ios "$tmp/ios.png"
+swift scripts/icons/render-icon.swift "$tmp/ios.png"
 
-ios_set="Apps/Receiver-iOS/Assets.xcassets/AppIcon.appiconset"
+catalog="Apps/Receiver-iOS/Assets.xcassets"
+ios_set="$catalog/AppIcon.appiconset"
 mkdir -p "$ios_set"
-for catalog in Apps/Receiver-iOS/Assets.xcassets; do
-  printf '{\n  "info" : { "author" : "xcode", "version" : 1 }\n}\n' > "$catalog/Contents.json"
-done
+printf '{\n  "info" : { "author" : "xcode", "version" : 1 }\n}\n' > "$catalog/Contents.json"
 
 cp "$tmp/ios.png" "$ios_set/icon-1024.png"
 cat > "$ios_set/Contents.json" <<'JSON'
@@ -24,4 +23,4 @@ cat > "$ios_set/Contents.json" <<'JSON'
 }
 JSON
 
-echo "App icons generated."
+echo "App icon generated."

@@ -1,27 +1,25 @@
-// Renders the Mac Audio Bridge app icon as a 1024×1024 PNG.
-// Usage: swift scripts/icons/render-icon.swift <ios|macos> <output.png>
-// iOS: full-bleed square (the system applies the mask).
-// macOS: rounded "squircle" tile on the 1024 grid (824 pt tile, 100 pt margin) with a soft shadow.
+// Renders the Mac Audio Bridge iOS app icon as a 1024×1024 PNG: a full-bleed,
+// opaque square (the system applies the mask).
+// Usage: swift scripts/icons/render-icon.swift <output.png>
 import CoreGraphics
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
 let args = CommandLine.arguments
-guard args.count == 3, ["ios", "macos"].contains(args[1]) else {
-    FileHandle.standardError.write(Data("usage: render-icon.swift <ios|macos> <output.png>\n".utf8))
+guard args.count == 2 else {
+    FileHandle.standardError.write(Data("usage: render-icon.swift <output.png>\n".utf8))
     exit(2)
 }
-let platform = args[1]
-let outputURL = URL(fileURLWithPath: args[2])
+let outputURL = URL(fileURLWithPath: args[1])
 
 let size = 1024
 let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 guard let ctx = CGContext(
     data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
-    // iOS icons must be opaque; macOS icons keep alpha around the tile.
+    // iOS icons must be opaque.
     space: colorSpace,
-    bitmapInfo: (platform == "ios" ? CGImageAlphaInfo.noneSkipLast : CGImageAlphaInfo.premultipliedLast).rawValue
+    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
 ) else { fatalError("cannot create context") }
 
 func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {
@@ -34,22 +32,8 @@ func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {
 }
 
 // Tile geometry.
-let tile: CGRect = platform == "ios"
-    ? CGRect(x: 0, y: 0, width: size, height: size)
-    : CGRect(x: 100, y: 100, width: 824, height: 824)
-let tilePath: CGPath = platform == "ios"
-    ? CGPath(rect: tile, transform: nil)
-    : CGPath(roundedRect: tile, cornerWidth: 186, cornerHeight: 186, transform: nil)
-
-// macOS drop shadow under the tile.
-if platform == "macos" {
-    ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -12), blur: 28, color: color(0x000000, 0.35))
-    ctx.addPath(tilePath)
-    ctx.setFillColor(color(0x2A1E9E))
-    ctx.fillPath()
-    ctx.restoreGState()
-}
+let tile = CGRect(x: 0, y: 0, width: size, height: size)
+let tilePath = CGPath(rect: tile, transform: nil)
 
 // Background: diagonal indigo → cyan gradient.
 ctx.saveGState()

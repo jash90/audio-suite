@@ -142,7 +142,9 @@ Since then nothing in this stack has installed or removed a driver.
   entitlements, icon), the `Sender` target and scheme in `project.yml`.
 - `scripts/package-sender.sh` and `scripts/release-sender.sh` (Swift Sender
   zip and DMG; the second carried a signing identity and a notary profile name).
-- The macOS icon from `scripts/icons/generate-app-icons.sh` (iOS only now).
+- The macOS icon from `scripts/icons/generate-app-icons.sh` and its
+  branch in `render-icon.swift` (iOS only now; the iOS icon renders
+  byte-identical).
 
 Kept: `Packages/BridgeCore` (Receiver, compat), `Apps/Receiver-iOS`, `Driver`
 and its scripts (`install-driver.sh`, `uninstall-driver.sh`,
