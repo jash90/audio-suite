@@ -1,0 +1,304 @@
+//! The backend: `suite-desktop-core`'s [`AppCore`] and the audio driver
+//! behind one object-safe interface, so the window layers never name the
+//! engine type and the same UI runs on the live engine or the demo one.
+//!
+//! Every method may block (a sender start opens devices, a driver install
+//! waits on the administrator prompt): the UI calls them off the main
+//! thread only. The driver has its own lock, so an open password prompt
+//! never holds up the state polls or Stop and Quit.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+use suite_desktop_core::driver::{DriverManager, DriverView, Osascript};
+use suite_desktop_core::{AppCore, Engine, LoginItem, SettingsStore};
+
+use crate::core::command::{Command, Target};
+use crate::core::view_model::Snapshot;
+
+/// The audio driver actions (the administrator prompt for install/remove).
+pub trait DriverControl: Send + Sync {
+    fn status(&self) -> DriverView;
+    fn install(&self) -> Result<DriverView, String>;
+    fn remove(&self) -> Result<DriverView, String>;
+}
+
+impl DriverControl for DriverManager<Osascript> {
+    fn status(&self) -> DriverView {
+        DriverManager::status(self)
+    }
+    fn install(&self) -> Result<DriverView, String> {
+        DriverManager::install(self)
+    }
+    fn remove(&self) -> Result<DriverView, String> {
+        DriverManager::remove(self)
+    }
+}
+
+pub trait Backend: Send + Sync + 'static {
+    /// The full state (window open).
+    fn snapshot(&self) -> Snapshot;
+    /// `(sending, receiving)`: cheap, for the tray while the window is closed.
+    fn activity(&self) -> (bool, bool);
+    /// Runs a [`Target::Backend`] command; returns the state after it.
+    fn run(&self, command: &Command) -> Result<Snapshot, String>;
+    /// Stops both sides (quit, the tray's Stop).
+    fn shutdown(&self);
+}
+
+pub struct CoreBackend<E, S, L> {
+    core: Mutex<AppCore<E, S, L>>,
+    driver: Box<dyn DriverControl>,
+    /// One administrator prompt at a time.
+    driver_lock: Mutex<()>,
+    /// The last driver status (read again on refresh and after an action).
+    driver_view: Mutex<DriverView>,
+    /// Shut down (quitting): nothing may touch the core any more. A state
+    /// read would start the automatic-mode sender again.
+    closed: AtomicBool,
+    /// The last state read, returned (stopped) to readers after shutdown.
+    last: Mutex<Option<suite_desktop_core::model::UiState>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl<E: Engine + 'static, S: SettingsStore + 'static, L: LoginItem + 'static> CoreBackend<E, S, L> {
+    pub fn new(core: AppCore<E, S, L>, driver: Box<dyn DriverControl>) -> Self {
+        let driver_view = driver.status();
+        Self {
+            core: Mutex::new(core),
+            driver,
+            driver_lock: Mutex::new(()),
+            driver_view: Mutex::new(driver_view),
+            closed: AtomicBool::new(false),
+            last: Mutex::new(None),
+        }
+    }
+
+    fn with_state(&self, ui: suite_desktop_core::model::UiState) -> Snapshot {
+        Snapshot { ui, driver: lock(&self.driver_view).clone() }
+    }
+
+    fn driver_action(&self, install: bool) -> Result<Snapshot, String> {
+        let view = {
+            let _guard = lock(&self.driver_lock);
+            if install {
+                self.driver.install()
+            } else {
+                self.driver.remove()
+            }
+        };
+        // Read the status even after a failure: a cancelled prompt changed nothing.
+        *lock(&self.driver_view) = view.unwrap_or_else(|_| self.driver.status());
+        Ok(self.snapshot())
+    }
+}
+
+impl<E, S, L> Backend for CoreBackend<E, S, L>
+where
+    E: Engine + 'static,
+    S: SettingsStore + 'static,
+    L: LoginItem + 'static,
+{
+    fn snapshot(&self) -> Snapshot {
+        let mut core = lock(&self.core);
+        if self.closed.load(Ordering::SeqCst) {
+            let ui = lock(&self.last).clone().unwrap_or_else(|| Snapshot::empty().ui);
+            return self.with_state(ui);
+        }
+        let ui = core.state();
+        drop(core);
+        *lock(&self.last) = Some(ui.clone());
+        self.with_state(ui)
+    }
+
+    fn activity(&self) -> (bool, bool) {
+        let mut core = lock(&self.core);
+        if self.closed.load(Ordering::SeqCst) {
+            return (false, false);
+        }
+        core.activity()
+    }
+
+    fn run(&self, command: &Command) -> Result<Snapshot, String> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err("Audio Suite is quitting.".into());
+        }
+        if command.target() != Target::Backend {
+            return Err(format!("\"{}\" is not a backend command", command.title()));
+        }
+        match command {
+            Command::InstallDriver => return self.driver_action(true),
+            Command::RemoveDriver => return self.driver_action(false),
+            Command::RefreshDevices => {
+                *lock(&self.driver_view) = self.driver.status();
+            }
+            _ => {}
+        }
+        let ui = {
+            let mut core = lock(&self.core);
+            if self.closed.load(Ordering::SeqCst) {
+                return Err("Audio Suite is quitting.".into());
+            }
+            match command {
+                // ⌘↩: Start / Stop, or in automatic mode the output button.
+                Command::ToggleSending => match core.state().sender.follow {
+                    Some(follow) if follow.output_is_ours => core.switch_back_output(),
+                    Some(_) => core.use_iphone_output(),
+                    None if core.activity().0 => core.stop_sending(),
+                    None => {
+                        let device = core.settings().sender_device.clone();
+                        core.start_sending(device)
+                    }
+                },
+                Command::StartSending => {
+                    let device = core.settings().sender_device.clone();
+                    core.start_sending(device)
+                }
+                Command::StopSending => core.stop_sending(),
+                Command::SetSendDevice(device) => core.set_capture_device(device.clone()),
+                Command::SelectReceiver(receiver) => core.select_receiver(receiver.clone()),
+                Command::SetQuality(raw) => core.set_quality(raw),
+                Command::SetSendVolume(value) => core.set_sender_volume(*value),
+                Command::ToggleMute => {
+                    let muted = core.state().sender.muted;
+                    core.set_sender_muted(!muted)
+                }
+                Command::SetMediaControl(enabled) => core.set_media_control(*enabled),
+                Command::RefreshDevices => core.refresh_devices(),
+                Command::SetFollowOutput(enabled) => core.set_follow_output(*enabled),
+                Command::UseIphoneOutput => core.use_iphone_output(),
+                Command::SwitchBackOutput => core.switch_back_output(),
+                Command::ResumeStreaming => core.resume_streaming(),
+                Command::StopAll => {
+                    core.stop_all();
+                    Ok(core.state())
+                }
+                _ => unreachable!("every backend command is handled above"),
+            }
+        }?;
+        Ok(self.with_state(ui))
+    }
+
+    fn shutdown(&self) {
+        let mut core = lock(&self.core);
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            core.shutdown();
+            if let Some(last) = lock(&self.last).as_mut() {
+                last.sender.running = false;
+                last.sender.streaming_to = None;
+                last.receiver.running = false;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::demo::{self, DemoBackend, DEMO_BRIDGE};
+    use suite_desktop_core::driver::DriverState;
+
+    fn backend() -> DemoBackend {
+        demo::backend(Some("1.0"), false)
+    }
+
+    #[test]
+    fn automatic_mode_maps_the_toggle_to_the_output_buttons() {
+        let b = demo::backend(Some("1.0"), true);
+        let s = b.snapshot();
+        let follow = s.ui.sender.follow.expect("automatic mode runs at launch");
+        assert!(!follow.output_is_ours);
+        assert!(b.run(&Command::StartSending).is_err(), "manual Start is refused");
+        let s = b.run(&Command::ToggleSending).unwrap();
+        assert!(s.ui.sender.follow.unwrap().output_is_ours, "⌘↩ uses the iPhone as output");
+        assert!(b.activity().0);
+        let s = b.run(&Command::ToggleSending).unwrap();
+        assert!(!s.ui.sender.follow.unwrap().output_is_ours, "⌘↩ again switches back");
+        let s = b.run(&Command::SetFollowOutput(false)).unwrap();
+        assert!(s.ui.sender.follow.is_none());
+        assert!(b.run(&Command::StartSending).unwrap().ui.sender.running);
+    }
+
+    #[test]
+    fn stop_all_in_automatic_mode_switches_the_output_back() {
+        let b = demo::backend(Some("1.0"), true);
+        b.run(&Command::UseIphoneOutput).unwrap();
+        let s = b.run(&Command::StopAll).unwrap();
+        let follow = s.ui.sender.follow.expect("the automatic sender keeps waiting");
+        assert!(!follow.output_is_ours);
+    }
+
+    #[test]
+    fn start_uses_the_bridge_by_default_and_stop_stops() {
+        let b = backend();
+        let s = b.run(&Command::StartSending).unwrap();
+        assert!(s.ui.sender.running);
+        assert_eq!(s.ui.sender.device, DEMO_BRIDGE);
+        assert_eq!(b.activity(), (true, false));
+        let s = b.run(&Command::ToggleSending).unwrap();
+        assert!(!s.ui.sender.running);
+    }
+
+    #[test]
+    fn mute_toggles_while_sending_and_is_refused_otherwise() {
+        let b = backend();
+        assert!(b.run(&Command::ToggleMute).is_err());
+        b.run(&Command::StartSending).unwrap();
+        assert!(b.run(&Command::ToggleMute).unwrap().ui.sender.muted);
+        assert!(!b.run(&Command::ToggleMute).unwrap().ui.sender.muted);
+    }
+
+    #[test]
+    fn settings_commands_reach_the_core() {
+        let b = backend();
+        let s = b.run(&Command::SetSendVolume(0.5)).unwrap();
+        assert_eq!(s.ui.settings.sender_volume, 0.5);
+        let raw = s.ui.qualities.last().unwrap().value.clone();
+        assert_eq!(b.run(&Command::SetQuality(raw.clone())).unwrap().ui.settings.quality, raw);
+        assert!(b.run(&Command::SetQuality("nope".into())).is_err());
+        let s = b.run(&Command::SetSendDevice(None)).unwrap();
+        assert!(s.ui.settings.sender_default_input);
+        let s = b.run(&Command::SelectReceiver(Some("Test Phone".into()))).unwrap();
+        assert_eq!(s.ui.sender.selected_receiver.as_deref(), Some("Test Phone"));
+    }
+
+    #[test]
+    fn driver_actions_update_the_snapshot() {
+        let b = backend();
+        assert_eq!(b.snapshot().driver.state, DriverState::Outdated);
+        assert_eq!(b.run(&Command::InstallDriver).unwrap().driver.state, DriverState::Current);
+        assert_eq!(b.run(&Command::RemoveDriver).unwrap().driver.state, DriverState::Missing);
+    }
+
+    #[test]
+    fn shell_and_look_commands_are_refused() {
+        let b = backend();
+        assert!(b.run(&Command::Quit).is_err());
+        assert!(b.run(&Command::ListNext).is_err());
+    }
+
+    #[test]
+    fn nothing_restarts_after_shutdown() {
+        let b = demo::backend(Some("1.0"), true);
+        b.run(&Command::UseIphoneOutput).unwrap();
+        assert!(b.snapshot().ui.sender.running);
+        b.shutdown();
+        // A late poll or command must not start the automatic sender again.
+        assert!(!b.snapshot().ui.sender.running);
+        assert_eq!(b.activity(), (false, false));
+        assert!(b.run(&Command::UseIphoneOutput).is_err());
+        assert!(!b.snapshot().ui.sender.running);
+    }
+
+    #[test]
+    fn stop_all_stops_the_sender() {
+        let b = backend();
+        b.run(&Command::StartSending).unwrap();
+        let s = b.run(&Command::StopAll).unwrap();
+        assert!(!s.ui.sender.running);
+        b.shutdown();
+    }
+}

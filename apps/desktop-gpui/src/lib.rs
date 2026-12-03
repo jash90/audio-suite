@@ -1,0 +1,15 @@
+//! The Audio Suite menu-bar app with a native GPUI window.
+//!
+//! Three layers, so a completely different look can be added later:
+//! 1. [`core`]: state, commands, view models, feed. No GPUI types.
+//! 2. [`ui`]: services every look reuses (palette, keys, theme, widgets,
+//!    tray, the app model and the window shell).
+//! 3. [`looks`]: each look owns its root view and layout and talks only to
+//!    the two layers above.
+
+pub mod core;
+pub mod looks;
+pub mod ui;
+
+#[cfg(test)]
+mod window_tests;

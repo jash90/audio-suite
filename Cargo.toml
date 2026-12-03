@@ -15,6 +15,7 @@ members = [
     "apps/cli",
     "apps/desktop-core",
     "apps/desktop",
+    "apps/desktop-gpui",
 ]
 exclude = ["crates/bridge-proto/fuzz"]
 

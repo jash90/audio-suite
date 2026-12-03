@@ -1,0 +1,45 @@
+[package]
+name = "suite-desktop-gpui"
+version = "0.1.0"
+description = "Audio Suite tray app with a native GPUI window (looks: P3 command centre, plain list)."
+edition = "2021"
+# GPUI (the gpui-pre snapshot that gpui-component pins) needs a newer
+# toolchain than the core crates: it is edition 2024 and its macros use
+# `str::trim_prefix` (stable from 1.97). tray-icon 0.27 asks for 1.92.
+# The workspace MSRV stays as it is; this crate builds on macOS only in CI.
+rust-version = "1.97"
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "suite_desktop_gpui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "suite-desktop-gpui"
+path = "src/main.rs"
+# Everything testable is in the library; the binary only wires it up.
+test = false
+doctest = false
+bench = false
+
+[dependencies]
+suite-desktop-core = { path = "../desktop-core" }
+bridge-core = { path = "../../crates/bridge-core" }
+bridge-engine = { path = "../../crates/bridge-engine" }
+bridge-proto = { path = "../../crates/bridge-proto" }
+# gpui-kit bundles gpui (the gpui-pre snapshot), its platform layer and
+# gpui-component; all from crates.io, no git dependencies.
+gpui = { package = "gpui-pre", version = "=0.3.15" }
+gpui-kit = { version = "0.12", default-features = false, features = ["gpui-pre", "component", "assets"] }
+# The menu-bar icon and its native menu (muda, re-exported as tray_icon::menu);
+# the same versions the Tauri shell already uses.
+tray-icon = "0.27"
+async-channel = "2"
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
+gpui-kit = { version = "0.12", default-features = false, features = ["gpui-pre", "component", "assets", "test-support"] }

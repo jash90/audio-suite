@@ -1,0 +1,496 @@
+//! The activity feed. `suite-desktop-core` has no event stream; it is
+//! polled for its state. The feed is derived here, as a pure diff of two
+//! consecutive [`Snapshot`]s plus the errors commands return, so every look
+//! shows the same events and the derivation is tested without a window.
+//!
+//! Conditions that last (driver missing, phone not answering) carry a key:
+//! a new event with the same key replaces the old one instead of piling up.
+
+use suite_desktop_core::driver::DriverState;
+
+use crate::core::command::{Area, Command};
+use crate::core::status::Status;
+use crate::core::view_model::Snapshot;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActivityEvent {
+    pub id: u64,
+    /// Replaces an earlier event with the same key.
+    pub key: Option<&'static str>,
+    pub status: Status,
+    pub title: String,
+    pub detail: String,
+    pub area: Area,
+    /// Seconds on the feed's clock when it happened.
+    pub at: f64,
+    pub done: bool,
+    pub primary: Option<(String, Command)>,
+    pub secondary: Option<(String, Command)>,
+}
+
+/// How many events are kept; the oldest go first.
+pub const CAPACITY: usize = 200;
+
+#[derive(Clone, Debug, Default)]
+pub struct ActivityFeed {
+    events: Vec<ActivityEvent>,
+    next_id: u64,
+}
+
+/// What an event looks like before it gets an id and a time.
+struct Draft {
+    key: Option<&'static str>,
+    status: Status,
+    title: String,
+    detail: String,
+    area: Area,
+    primary: Option<(String, Command)>,
+    secondary: Option<(String, Command)>,
+}
+
+fn draft(status: Status, area: Area, title: impl Into<String>, detail: impl Into<String>) -> Draft {
+    Draft { key: None, status, title: title.into(), detail: detail.into(), area, primary: None, secondary: None }
+}
+
+impl Draft {
+    fn key(mut self, key: &'static str) -> Self {
+        self.key = Some(key);
+        self
+    }
+    fn primary(mut self, label: &str, command: Command) -> Self {
+        self.primary = Some((label.to_owned(), command));
+        self
+    }
+    fn secondary(mut self, label: &str, command: Command) -> Self {
+        self.secondary = Some((label.to_owned(), command));
+        self
+    }
+}
+
+impl ActivityFeed {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Newest first.
+    pub fn events(&self) -> &[ActivityEvent] {
+        &self.events
+    }
+
+    pub fn get(&self, id: u64) -> Option<&ActivityEvent> {
+        self.events.iter().find(|e| e.id == id)
+    }
+
+    /// Events grouped Problem › Needs attention › In progress › OK › Off ›
+    /// Info, newest first inside a group.
+    pub fn grouped(&self) -> Vec<(Status, Vec<&ActivityEvent>)> {
+        Status::ALL
+            .into_iter()
+            .map(|status| (status, self.events.iter().filter(|e| e.status == status).collect::<Vec<_>>()))
+            .filter(|(_, events)| !events.is_empty())
+            .collect()
+    }
+
+    /// The display order as a flat list of ids (what J/K walk).
+    pub fn order(&self) -> Vec<u64> {
+        self.grouped().into_iter().flat_map(|(_, events)| events.into_iter().map(|e| e.id)).collect()
+    }
+
+    /// Not-done events per status.
+    pub fn open_count(&self, status: Status) -> usize {
+        self.events.iter().filter(|e| e.status == status && !e.done).count()
+    }
+
+    /// Not-done problems and attention items: the "needs a look" badge.
+    pub fn needs_look(&self) -> usize {
+        self.events.iter().filter(|e| e.status.needs_look() && !e.done).count()
+    }
+
+    /// Not-done items that need a look, per area (sidebar badges).
+    pub fn needs_look_in(&self, area: Area) -> (usize, Option<Status>) {
+        let open: Vec<_> = self.events.iter().filter(|e| e.area == area && e.status.needs_look() && !e.done).collect();
+        let worst = open.iter().map(|e| e.status).min();
+        (open.len(), worst)
+    }
+
+    /// Flips done; false when there is no such event.
+    pub fn toggle_done(&mut self, id: u64) -> bool {
+        match self.events.iter_mut().find(|e| e.id == id) {
+            Some(event) => {
+                event.done = !event.done;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn mark_all_done(&mut self) {
+        for event in &mut self.events {
+            event.done = true;
+        }
+    }
+
+    fn push(&mut self, draft: Draft, at: f64) {
+        if let Some(key) = draft.key {
+            self.events.retain(|e| e.key != Some(key));
+        }
+        self.next_id += 1;
+        self.events.insert(
+            0,
+            ActivityEvent {
+                id: self.next_id,
+                key: draft.key,
+                status: draft.status,
+                title: draft.title,
+                detail: draft.detail,
+                area: draft.area,
+                at,
+                done: false,
+                primary: draft.primary,
+                secondary: draft.secondary,
+            },
+        );
+        self.events.truncate(CAPACITY);
+    }
+
+    /// Removes the condition `key` (it ended without an event of its own).
+    fn clear(&mut self, key: &'static str) {
+        self.events.retain(|e| e.key != Some(key));
+    }
+
+    /// A command that failed, with the core's reason.
+    pub fn record_error(&mut self, command: &Command, error: &str, at: f64) {
+        let area = match command.kind() {
+            crate::core::command::CommandKind::InstallDriver | crate::core::command::CommandKind::RemoveDriver => {
+                Area::Settings
+            }
+            _ => Area::Send,
+        };
+        self.push(
+            draft(Status::Problem, area, format!("{} did not work", command.title()), error.to_owned())
+                .primary("Try again", command.clone()),
+            at,
+        );
+    }
+
+    /// Adds the events between `previous` and `next`. With no previous
+    /// snapshot (the first poll), only lasting conditions are reported.
+    pub fn observe(&mut self, previous: Option<&Snapshot>, next: &Snapshot, at: f64) {
+        for draft in diff(previous, next) {
+            self.push(draft, at);
+        }
+        // Conditions that ended quietly.
+        if next.send_problem().is_none() {
+            self.clear("send-problem");
+        }
+        if next.ui.save_error.is_none() {
+            self.clear("save-error");
+        }
+        if next.ui.sender.follow_note.is_none() {
+            self.clear("follow-note");
+        }
+        if !released(next) {
+            self.clear("follow-released");
+        }
+    }
+}
+
+/// Automatic mode is paused by a phone.
+fn released(snapshot: &Snapshot) -> bool {
+    snapshot.ui.sender.follow.as_ref().is_some_and(|f| f.released)
+}
+
+fn diff(previous: Option<&Snapshot>, next: &Snapshot) -> Vec<Draft> {
+    let mut out = Vec::new();
+    let sender = &next.ui.sender;
+
+    // Lasting conditions: reported on the first poll too.
+    let was_problem = previous.and_then(Snapshot::send_problem);
+    if let Some(problem) = next.send_problem() {
+        if was_problem.as_deref() != Some(problem.as_str()) {
+            out.push(
+                draft(Status::Problem, Area::Send, problem, "Audio Suite keeps the stream ready and resumes when the phone answers.")
+                    .key("send-problem")
+                    .primary("Show stream", Command::Navigate(Area::Send))
+                    .secondary("Stop sending", Command::StopSending),
+            );
+        }
+    } else if was_problem.is_some() && sender.running {
+        out.push(draft(Status::Ok, Area::Send, "The phone answers again", "The stream continues."));
+    }
+
+    let previous_save = previous.and_then(|p| p.ui.save_error.clone());
+    if let Some(error) = &next.ui.save_error {
+        if previous_save.as_ref() != Some(error) {
+            out.push(
+                draft(Status::Problem, Area::Settings, "Could not save the settings", error.clone())
+                    .key("save-error")
+                    .primary("Show settings", Command::Navigate(Area::Settings)),
+            );
+        }
+    }
+
+    let note_before = previous.and_then(|p| p.ui.sender.follow_note.clone());
+    if let Some(note) = &next.ui.sender.follow_note {
+        if note_before.as_ref() != Some(note) {
+            out.push(
+                draft(Status::Attention, Area::Send, "Automatic streaming is not running", note.clone())
+                    .key("follow-note")
+                    .primary("Show stream", Command::Navigate(Area::Send)),
+            );
+        }
+    }
+    if released(next) && !previous.is_some_and(released) {
+        let title = match next.ui.sender.follow.as_ref().and_then(|f| f.used_by.clone()) {
+            Some(mac) => format!("Paused: iPhone used by {mac}"),
+            None => "Paused by the phone".to_owned(),
+        };
+        out.push(
+            draft(Status::Attention, Area::Send, title, "Resume streaming to iPhone to play there again.")
+                .key("follow-released")
+                .primary("Resume", Command::ResumeStreaming),
+        );
+    }
+
+    let driver_changed = previous.is_none_or(|p| p.driver.state != next.driver.state);
+    if driver_changed {
+        match next.driver.state {
+            DriverState::Missing => out.push(
+                draft(
+                    Status::Problem,
+                    Area::Settings,
+                    "Audio driver not installed",
+                    "Needed for the \"iPhone (Mac Audio Bridge)\" output. Installing asks for an administrator password.",
+                )
+                .key("driver")
+                .primary("Install", Command::InstallDriver)
+                .secondary("Show settings", Command::Navigate(Area::Settings)),
+            ),
+            DriverState::Outdated => out.push(
+                draft(
+                    Status::Attention,
+                    Area::Settings,
+                    match &next.driver.bundled {
+                        Some(v) => format!("Audio driver update to {v}"),
+                        None => "Audio driver update".to_owned(),
+                    },
+                    "Asks for an administrator password; sound stops for a few seconds.",
+                )
+                .key("driver")
+                .primary("Update", Command::InstallDriver),
+            ),
+            DriverState::Current if previous.is_some() => out.push(
+                draft(Status::Ok, Area::Settings, "Audio driver is up to date", next.driver.installed.clone().unwrap_or_default())
+                    .key("driver"),
+            ),
+            _ => {}
+        }
+    }
+
+    let tailscale_before = previous.map(|p| p.ui.internet.tailscale.as_str());
+    let tailscale = next.ui.internet.tailscale.as_str();
+    if tailscale_before != Some(tailscale) {
+        match tailscale {
+            "notRunning" | "notInstalled" => out.push(
+                draft(Status::Attention, Area::Network, "Tailscale is not running", next.ui.internet.tailscale_label.clone())
+                    .key("tailscale")
+                    .primary("Show network", Command::Navigate(Area::Network)),
+            ),
+            "on" if previous.is_some() => out.push(
+                draft(Status::Ok, Area::Network, "Tailscale is on", next.ui.internet.tailscale_label.clone()).key("tailscale"),
+            ),
+            _ => {}
+        }
+    }
+
+    // Transitions: need a previous snapshot.
+    let Some(previous) = previous else { return out };
+    let before = &previous.ui.sender;
+    // In automatic mode the sender runs all the time: "sending" starts and
+    // stops with the output (as the tray counts it).
+    let stop = next.stop_command();
+    let stop_label = if stop == Command::StopSending { "Stop sending" } else { "Switch back" };
+    if next.sending() && !previous.sending() {
+        out.push(
+            draft(Status::Progress, Area::Send, "Sending started", format!("{} · waiting for a phone", sender.device))
+                .key("sender")
+                .primary("Show stream", Command::Navigate(Area::Send))
+                .secondary(stop_label, stop.clone()),
+        );
+    } else if !next.sending() && previous.sending() && !released(next) {
+        // (A phone's pause has a line of its own, below.)
+        out.push(draft(Status::Off, Area::Send, "Sending stopped", before.device.clone()).key("sender"));
+    }
+    if sender.running && sender.streaming_to != before.streaming_to {
+        match &sender.streaming_to {
+            Some(to) => out.push(
+                draft(Status::Ok, Area::Send, format!("Streaming to {to}"), sender.device.clone())
+                    .key("sender")
+                    .primary("Show stream", Command::Navigate(Area::Send))
+                    .secondary(stop_label, stop.clone()),
+            ),
+            None => out.push(
+                draft(Status::Progress, Area::Send, "Waiting for a phone", "The phone disconnected or was switched off.")
+                    .key("sender"),
+            ),
+        }
+    }
+    let receiver = &next.ui.receiver;
+    let receiver_before = &previous.ui.receiver;
+    if receiver.running != receiver_before.running {
+        let mac = receiver.mac.clone().or_else(|| receiver_before.mac.clone()).unwrap_or_else(|| "a Mac".into());
+        out.push(if receiver.running {
+            draft(Status::Progress, Area::Receive, format!("Connecting to {mac}"), "Listen").key("receiver")
+        } else {
+            draft(Status::Off, Area::Receive, format!("Stopped playing {mac}"), "Listen").key("receiver")
+        });
+    } else if receiver.running && receiver.receiving && !receiver_before.receiving {
+        let mac = receiver.mac.clone().unwrap_or_else(|| "a Mac".into());
+        out.push(draft(Status::Ok, Area::Receive, format!("Playing {mac} here"), "Listen").key("receiver"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::view_model::tests::rich_snapshot;
+
+    fn idle() -> Snapshot {
+        let mut s = rich_snapshot();
+        s.ui.sender.running = false;
+        s.ui.sender.streaming_to = None;
+        s.driver.state = DriverState::Current;
+        s
+    }
+
+    #[test]
+    fn first_poll_reports_lasting_conditions_only() {
+        let mut feed = ActivityFeed::new();
+        let mut s = idle();
+        s.driver.state = DriverState::Missing;
+        feed.observe(None, &s, 0.0);
+        assert_eq!(feed.events().len(), 1);
+        assert_eq!(feed.events()[0].title, "Audio driver not installed");
+        assert_eq!(feed.events()[0].status, Status::Problem);
+        assert_eq!(feed.events()[0].primary, Some(("Install".into(), Command::InstallDriver)));
+    }
+
+    #[test]
+    fn start_stream_and_stop_make_one_sender_line() {
+        let mut feed = ActivityFeed::new();
+        let a = idle();
+        let mut b = a.clone();
+        b.ui.sender.running = true;
+        feed.observe(Some(&a), &b, 1.0);
+        assert_eq!(feed.events()[0].title, "Sending started");
+        let mut c = b.clone();
+        c.ui.sender.streaming_to = Some("Test Phone".into());
+        feed.observe(Some(&b), &c, 2.0);
+        // Same key: the line is replaced, not stacked.
+        assert_eq!(feed.events().len(), 1);
+        assert_eq!(feed.events()[0].title, "Streaming to Test Phone");
+        assert_eq!(feed.events()[0].status, Status::Ok);
+        feed.observe(Some(&c), &a, 3.0);
+        assert_eq!(feed.events().len(), 1);
+        assert_eq!(feed.events()[0].title, "Sending stopped");
+        assert_eq!(feed.events()[0].status, Status::Off);
+    }
+
+    #[test]
+    fn a_phone_that_stops_answering_is_a_problem_until_it_answers() {
+        let mut feed = ActivityFeed::new();
+        let a = rich_snapshot();
+        let mut b = a.clone();
+        b.ui.sender.link = Some("noResponse".into());
+        feed.observe(Some(&a), &b, 1.0);
+        assert_eq!(feed.needs_look(), 1);
+        let problem = &feed.events()[0];
+        assert_eq!(problem.status, Status::Problem);
+        assert_eq!(problem.secondary, Some(("Stop sending".into(), Command::StopSending)));
+        // Polled again unchanged: no duplicate.
+        feed.observe(Some(&b), &b, 2.0);
+        assert_eq!(feed.needs_look(), 1);
+        feed.observe(Some(&b), &a, 3.0);
+        assert_eq!(feed.needs_look(), 0, "the problem clears when it ends");
+        assert_eq!(feed.events()[0].title, "The phone answers again");
+    }
+
+    #[test]
+    fn groups_follow_the_status_order_and_order_walks_them() {
+        let mut feed = ActivityFeed::new();
+        let a = idle();
+        let mut b = a.clone();
+        b.ui.sender.running = true;
+        b.ui.internet.tailscale = "notRunning".into();
+        b.driver.state = DriverState::Missing;
+        feed.observe(Some(&a), &b, 1.0);
+        let groups: Vec<_> = feed.grouped().into_iter().map(|(s, _)| s).collect();
+        assert_eq!(groups, vec![Status::Problem, Status::Attention, Status::Progress]);
+        let order = feed.order();
+        assert_eq!(order.len(), 3);
+        assert_eq!(feed.get(order[0]).unwrap().status, Status::Problem);
+    }
+
+    #[test]
+    fn a_phone_that_takes_over_pauses_automatic_mode() {
+        use crate::core::view_model::tests::automatic_snapshot;
+        let mut feed = ActivityFeed::new();
+        let streaming = automatic_snapshot(true, false);
+        let paused = automatic_snapshot(true, true);
+        feed.observe(Some(&streaming), &paused, 1.0);
+        assert_eq!(feed.events()[0].title, "Paused: iPhone used by Test Mac (2)");
+        assert_eq!(feed.events()[0].primary, Some(("Resume".into(), Command::ResumeStreaming)));
+        feed.observe(Some(&paused), &paused, 2.0);
+        assert_eq!(feed.needs_look(), 1, "no duplicate while it lasts");
+        feed.observe(Some(&paused), &streaming, 3.0);
+        assert_eq!(feed.needs_look(), 0, "cleared when streaming resumes");
+    }
+
+    #[test]
+    fn automatic_mode_sends_with_the_output_not_the_sender() {
+        use crate::core::view_model::tests::automatic_snapshot;
+        let mut feed = ActivityFeed::new();
+        let mut idle = automatic_snapshot(false, false);
+        idle.ui.sender.running = false;
+        idle.ui.sender.follow = None;
+        idle.ui.settings.follow_output = false;
+        let waiting = automatic_snapshot(false, false);
+        feed.observe(Some(&idle), &waiting, 1.0);
+        assert!(feed.events().iter().all(|e| e.title != "Sending started"), "turning automatic mode on sends nothing");
+        let ours = automatic_snapshot(true, false);
+        feed.observe(Some(&waiting), &ours, 2.0);
+        let started = feed.events().iter().find(|e| e.title == "Sending started").unwrap();
+        assert_eq!(started.secondary, Some(("Switch back".into(), Command::SwitchBackOutput)));
+        feed.observe(Some(&ours), &waiting, 3.0);
+        assert_eq!(feed.events()[0].title, "Sending stopped");
+    }
+
+    #[test]
+    fn mark_done_and_counts() {
+        let mut feed = ActivityFeed::new();
+        feed.record_error(&Command::StartSending, "Port 49000 is in use.", 0.0);
+        feed.record_error(&Command::InstallDriver, "Cancelled.", 0.0);
+        assert_eq!(feed.needs_look(), 2);
+        assert_eq!(feed.needs_look_in(Area::Settings), (1, Some(Status::Problem)));
+        let id = feed.events()[0].id;
+        assert!(feed.toggle_done(id));
+        assert_eq!(feed.needs_look(), 1);
+        assert!(feed.toggle_done(id));
+        feed.mark_all_done();
+        assert_eq!(feed.needs_look(), 0);
+        assert!(!feed.toggle_done(9999));
+        assert_eq!(feed.events()[1].title, "Start sending did not work");
+        assert_eq!(feed.events()[1].primary, Some(("Try again".into(), Command::StartSending)));
+    }
+
+    #[test]
+    fn the_feed_is_capped() {
+        let mut feed = ActivityFeed::new();
+        for i in 0..(CAPACITY + 20) {
+            feed.record_error(&Command::StartSending, "x", i as f64);
+        }
+        assert_eq!(feed.events().len(), CAPACITY);
+        assert_eq!(feed.events()[0].at, (CAPACITY + 19) as f64, "newest first");
+    }
+}
