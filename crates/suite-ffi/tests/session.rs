@@ -10,9 +10,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use suite_ffi::test_support::{start_test_tone, FakeMac};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+
+use bridge_core::{AudioCodec, AudioDatagram, AudioPacket};
+use bridge_proto::keepalive::{KeepaliveFlags, ReceiverKeepalive};
 use suite_ffi::{
-    default_receiver_config, suite_ffi_render, Codec, MediaCommand, Receiver, ReceiverConfig, ReceiverError,
-    ReceiverEvent, ReceiverListener, SourceTarget, StreamQuality,
+    default_receiver_config, suite_ffi_render, Codec, GateMode, MediaCommand, Receiver, ReceiverConfig,
+    ReceiverError, ReceiverEvent, ReceiverListener, SourceTarget, StreamProfile, StreamQuality,
 };
 
 const DEADLINE: Duration = Duration::from_secs(20);
@@ -187,4 +191,110 @@ fn watchdog_reports_a_stall_and_stop_works_from_the_listener() {
     start_test_tone(receiver.udp_port(), 600, 600);
     eventually("stall reported", || listener.stalled.load(Ordering::SeqCst));
     eventually("stopped from the listener", || receiver.set_volume(1.0) == Err(ReceiverError::Stopped));
+}
+
+/// A fake Mac's audio socket: PCM16 datagrams carrying its source tag.
+struct FakeStream {
+    socket: UdpSocket,
+    tag: u32,
+    target: SocketAddr,
+    sequence: u32,
+}
+
+impl FakeStream {
+    fn new(tag: u32, port: u16) -> Self {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        socket.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        Self { socket, tag, target: SocketAddr::from((Ipv4Addr::LOCALHOST, port)), sequence: 0 }
+    }
+
+    fn send(&mut self, frames: u32) {
+        for _ in 0..frames {
+            let packet =
+                AudioPacket::new(AudioCodec::Pcm16, self.sequence, u64::from(self.sequence) * 240, vec![0; 960]);
+            self.socket.send_to(&AudioDatagram::with_primary(&packet, &[], self.tag).encoded(), self.target).unwrap();
+            self.sequence += 1;
+        }
+    }
+
+    /// Everything that came back (mic datagrams and keepalives).
+    fn drain(&self) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut bytes = [0u8; 256];
+        while let Ok((length, _)) = self.socket.recv_from(&mut bytes) {
+            out.push(bytes[..length].to_vec());
+        }
+        out
+    }
+}
+
+/// M4.4: the session no longer pins the first Mac. The app's arbiter moves
+/// the gate to the Mac the user picks while the first one still streams,
+/// and reopens it when that Mac leaves, so a third stream is adopted (and
+/// reported) again. The mic replies and the expensive-path keepalive flag
+/// follow on the session's own socket.
+#[test]
+fn the_gate_follows_the_app_and_reopens() {
+    let events = Arc::new(Events::default());
+    let mut config = config(SourceTarget::None);
+    config.watchdog = false;
+    let receiver = Receiver::start(config, Some(events.clone() as Arc<dyn ReceiverListener>)).unwrap();
+    let port = receiver.udp_port();
+    let mut first = FakeStream::new(1, port);
+    let mut second = FakeStream::new(2, port);
+    let adopted = |tag: u32| events.0.lock().unwrap().iter().filter(|e| **e == ReceiverEvent::SourceAdopted { tag }).count();
+
+    // The open gate adopts the first stream and locks onto it by itself.
+    first.send(20);
+    eventually("the first stream", || receiver.stats().received == 20);
+    eventually("the adoption event", || adopted(1) == 1);
+    second.send(10);
+    eventually("the second stream dropped", || receiver.stats().foreign == 10);
+
+    // The user picks the second Mac while the first one still streams.
+    receiver.set_gate_mode(GateMode::Locked { tag: 2 });
+    second.send(10);
+    first.send(5);
+    eventually("the second stream plays", || receiver.stats().received == 30);
+    eventually("the first stream dropped", || receiver.stats().foreign == 15);
+    assert_eq!(adopted(2), 0, "a stream the app let through is not an adoption");
+
+    // The mic goes back on the flow of the Mac that asks, never elsewhere.
+    assert!(receiver.send_mic(vec![b"mic-a".to_vec(), b"mic-b".to_vec()], 2));
+    assert!(!receiver.send_mic(vec![b"mic-x".to_vec()], 99));
+    let back = |stream: &FakeStream, wanted: usize| {
+        let mut got = Vec::new();
+        let start = Instant::now();
+        while got.iter().filter(|d: &&Vec<u8>| d.starts_with(b"mic")).count() < wanted && start.elapsed() < DEADLINE {
+            got.extend(stream.drain());
+        }
+        got
+    };
+    let at_second = back(&second, 2);
+    assert_eq!(at_second.iter().filter(|d| d.starts_with(b"mic")).collect::<Vec<_>>(), [b"mic-a", b"mic-b"]);
+    assert!(first.drain().iter().all(|d| !d.starts_with(b"mic")));
+    assert_eq!(receiver.stream_profile(), StreamProfile::Lan);
+    assert!(receiver.seconds_since_last_audio().is_some_and(|s| s < 10.0));
+
+    // The second Mac leaves; the arbiter reopens, excluding it.
+    receiver.set_gate_mode(GateMode::AdoptAny { excluding: vec![2] });
+    second.send(5);
+    first.send(10);
+    eventually("the first stream adopted again", || adopted(1) == 2);
+    eventually("the first stream plays again", || receiver.stats().received == 40);
+    assert_eq!(receiver.stats().foreign, 20);
+
+    // Cellular: the keepalives to the streaming Mac carry the flag.
+    receiver.set_expensive_path(true);
+    let start = Instant::now();
+    let mut flagged = false;
+    while !flagged && start.elapsed() < DEADLINE {
+        first.send(1);
+        flagged = first.drain().iter().any(|d| {
+            ReceiverKeepalive::decode(d).is_some_and(|flags| flags.contains(KeepaliveFlags::EXPENSIVE_PATH))
+        });
+    }
+    assert!(flagged, "no keepalive with the expensive-path flag");
+    receiver.stop();
+    assert!(!receiver.send_mic(vec![b"late".to_vec()], 1), "nothing is sent after stop");
 }

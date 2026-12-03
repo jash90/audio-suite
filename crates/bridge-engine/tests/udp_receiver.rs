@@ -195,3 +195,37 @@ fn a_taken_preferred_port_falls_back_to_an_ephemeral_one() {
     sender.send_to(&datagram(1, StreamProfile::Lan, TAG), (Ipv4Addr::LOCALHOST, receiver.port())).unwrap();
     wait_for(|| buffer.stats().received == 1);
 }
+
+#[test]
+fn replies_go_back_on_the_flow_of_the_source_tag() {
+    let (receiver, buffer) = start(UdpReceiverConfig { keepalives: false, ..config() });
+    let target = SocketAddr::from((Ipv4Addr::LOCALHOST, receiver.port()));
+    let first = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let second = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    // Nothing streams yet: no flow to reply on.
+    assert!(!receiver.send_to_source(&[b"mic".to_vec()], TAG));
+
+    first.send_to(&datagram(1, StreamProfile::Lan, TAG), target).unwrap();
+    wait_for(|| buffer.stats().received == 1);
+    receiver.set_gate_mode(SourceGateMode::Locked(9));
+    second.send_to(&datagram(1, StreamProfile::Lan, 9), target).unwrap();
+    wait_for(|| buffer.stats().received == 2);
+
+    let received = |socket: &UdpSocket| {
+        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut bytes = [0u8; 64];
+        let (length, from) = socket.recv_from(&mut bytes).unwrap();
+        assert_eq!(from.port(), receiver.port());
+        bytes[..length].to_vec()
+    };
+    assert!(receiver.send_to_source(&[b"to-first".to_vec()], TAG));
+    assert!(receiver.send_to_source(&[b"to-second-a".to_vec(), b"to-second-b".to_vec()], 9));
+    assert_eq!(received(&first), b"to-first");
+    assert_eq!(received(&second), b"to-second-a");
+    assert_eq!(received(&second), b"to-second-b");
+    // A tag no flow carries: dropped.
+    assert!(!receiver.send_to_source(&[b"lost".to_vec()], 77));
+    first.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    let mut bytes = [0u8; 64];
+    assert!(first.recv_from(&mut bytes).is_err(), "nothing else reaches the first flow");
+}

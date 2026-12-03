@@ -25,7 +25,7 @@ pub use events::{ReceiverEvent, ReceiverListener};
 pub use receiver::{Receiver, ReceiverStats};
 pub use render::{suite_ffi_render, Renderer, CHUNK_FRAMES};
 pub use types::{
-    default_receiver_config, engine_version, receiver_service_name, Codec, InternetQuality, LatencyMode, MediaCommand,
+    default_receiver_config, engine_version, receiver_service_name, Codec, GateMode, InternetQuality, LatencyMode, MediaCommand,
     NetworkKind, ReceiverConfig, ReceiverError, SourceInfo, SourceTarget, StallKind, StreamPath, StreamProfile,
     StreamQuality,
 };

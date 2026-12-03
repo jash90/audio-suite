@@ -158,6 +158,8 @@ pub struct UdpReceiver {
     inner: Arc<Inner>,
     port: u16,
     local_addresses: Vec<SocketAddr>,
+    /// The bound sockets, for replies on a sender's flow (the phone mic).
+    sockets: Vec<Arc<UdpSocket>>,
     threads: Vec<JoinHandle<()>>,
 }
 
@@ -206,13 +208,14 @@ impl UdpReceiver {
         }
         if config.keepalives {
             let inner = Arc::clone(&inner);
+            let sockets = sockets.clone();
             threads.push(
                 std::thread::Builder::new()
                     .name("udp-keepalive".into())
                     .spawn(move || keepalive_loop(&inner, &sockets))?,
             );
         }
-        Ok(Self { inner, port, local_addresses, threads })
+        Ok(Self { inner, port, local_addresses, sockets, threads })
     }
 
     /// The bound port (advertise this one).
@@ -269,6 +272,32 @@ impl UdpReceiver {
     /// Which source tags are let through (from the `SourceArbiter`).
     pub fn set_gate_mode(&self, mode: SourceGateMode) {
         lock(&self.inner.shared).gate.set_mode(mode);
+    }
+
+    /// Sends `datagrams` back on the flow of the sender whose stream carries
+    /// `source_tag` (the reply direction of its stream, like the keepalives:
+    /// no new port, works through NAT and the tailnet). Swift
+    /// `UDPReceiver.sendMic`: the phone's mic datagrams to the Mac that
+    /// asked for them. Of several flows with that tag, the one that
+    /// delivered last. Returns false, sending nothing, when no known flow
+    /// carries the tag (that Mac is not streaming here).
+    pub fn send_to_source(&self, datagrams: &[Vec<u8>], source_tag: u32) -> bool {
+        let target = {
+            let shared = lock(&self.inner.shared);
+            shared
+                .peers
+                .iter()
+                .filter(|p| p.source_tag == source_tag)
+                .max_by(|a, b| a.last_packet_arrival.total_cmp(&b.last_packet_arrival))
+                .map(|p| p.address)
+        };
+        let Some(target) = target else { return false };
+        let Some(socket) = socket_for(&self.sockets, target) else { return false };
+        for datagram in datagrams {
+            // Like the keepalives: a failed send is not worth a log line.
+            let _ = socket.send_to(datagram, target);
+        }
+        true
     }
 
     /// Stops and joins the threads.
@@ -452,6 +481,11 @@ fn ingest(inner: &Inner, data: &[u8], from: SocketAddr) -> bool {
 
 // MARK: - Keepalive
 
+/// The bound socket of `target`'s address family.
+fn socket_for(sockets: &[Arc<UdpSocket>], target: SocketAddr) -> Option<&Arc<UdpSocket>> {
+    sockets.iter().find(|s| s.local_addr().is_ok_and(|a| a.is_ipv4() == target.is_ipv4()))
+}
+
 fn keepalive_loop(inner: &Inner, sockets: &[Arc<UdpSocket>]) {
     loop {
         let interval = lock(&inner.shared).keepalive_interval;
@@ -489,8 +523,7 @@ fn send_keepalives(inner: &Inner, sockets: &[Arc<UdpSocket>]) {
     };
     let payload = ReceiverKeepalive::encode(KeepaliveFlags(inner.keepalive_flags.load(Ordering::Relaxed)));
     for target in targets {
-        let socket = sockets.iter().find(|s| s.local_addr().is_ok_and(|a| a.is_ipv4() == target.is_ipv4()));
-        if let Some(socket) = socket {
+        if let Some(socket) = socket_for(sockets, target) {
             // Errors (unreachable sender) are not worth a log line per datagram.
             if socket.send_to(&payload, target).is_ok() {
                 Counters::add(&inner.counters.keepalives_sent, 1);

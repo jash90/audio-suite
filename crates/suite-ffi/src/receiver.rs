@@ -28,7 +28,7 @@ use serde_json::Value;
 use crate::events::{translate, ReceiverEvent, ReceiverListener};
 use crate::render::Renderer;
 use crate::types::{
-    Codec, InternetQuality, LatencyMode, MediaCommand, NetworkKind, ReceiverConfig, ReceiverError, SourceInfo,
+    Codec, GateMode, InternetQuality, LatencyMode, MediaCommand, NetworkKind, ReceiverConfig, ReceiverError, SourceInfo,
     SourceTarget, StreamProfile, StreamQuality,
 };
 
@@ -79,6 +79,9 @@ struct Inner {
     connect_on_status: bool,
     watchdog: bool,
     latency: Mutex<LatencyMode>,
+    /// Source tags the open gate adopted (UDP receive threads), reported on
+    /// the event thread as [`ReceiverEvent::SourceAdopted`].
+    adopted: Mutex<mpsc::Receiver<u32>>,
 }
 
 /// The changing parts of the control hello (Swift `SourcesModel.hello()`).
@@ -100,8 +103,8 @@ pub struct Receiver {
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
-/// A snapshot of the session for the UI and the A/B comparison with the
-/// Swift engine: the fields `ReceiverModel.refreshStats` / `logStats` read.
+/// A snapshot of the session for the UI: the fields the iOS
+/// `ReceiverModel.refreshStats` / `logStats` read.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct ReceiverStats {
     // Jitter buffer (cumulative counters since start, frames are 5 ms).
@@ -268,6 +271,7 @@ fn run_events(inner: Arc<Inner>) {
             inner.note_control(event);
             out.extend(translate(event));
         }
+        out.extend(lock(&inner.adopted).try_iter().map(|tag| ReceiverEvent::SourceAdopted { tag }));
         let current = inner.current_sender();
         if current != sender {
             sender = current;
@@ -317,6 +321,7 @@ impl Receiver {
         let mode = config.latency.into();
         let buffer = Arc::new(JitterBuffer::new(JitterBufferConfig::latency(mode)));
         let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
+        let (adopted_tx, adopted) = mpsc::channel();
         let udp = UdpReceiver::start(
             Arc::clone(&buffer),
             clock,
@@ -325,6 +330,10 @@ impl Receiver {
                 ipv6: config.ipv6,
                 expensive_path: config.expensive_path,
                 latency_mode: mode,
+                on_source_adopted: Some(Box::new(move |tag| {
+                    // The event thread is gone only once the session stops.
+                    let _ = adopted_tx.send(tag);
+                })),
                 ..Default::default()
             },
         )?;
@@ -349,6 +358,7 @@ impl Receiver {
             connect_on_status: config.connect_on_status,
             watchdog: config.watchdog,
             latency: Mutex::new(config.latency),
+            adopted: Mutex::new(adopted),
         });
         let slot = match inner.start_control(&config.source) {
             Ok(slot) => slot,
@@ -458,6 +468,48 @@ impl Receiver {
         }
         let hello = self.inner.hello();
         let _ = self.inner.with_client(|client| client.update_hello(hello));
+    }
+
+    /// Which streams (source tags) play: the app's source arbiter sets it
+    /// whenever the active Mac changes, so the session follows the Mac the
+    /// user picks and reopens when that Mac leaves (Swift
+    /// `UDPReceiver.setGateMode`). A newly let-through stream starts a fresh
+    /// sequence space in the jitter buffer.
+    pub fn set_gate_mode(&self, mode: GateMode) {
+        if let Some(udp) = lock(&self.inner.udp).as_ref() {
+            udp.set_gate_mode(mode.into());
+        }
+    }
+
+    /// The keepalive's expensive-path flag (cellular / hotspot asks the Mac
+    /// for the WAN profile), for an app that keeps its own control clients
+    /// and so never calls [`Receiver::update_hello`]. Also used in the next
+    /// hello of this session's own control client.
+    pub fn set_expensive_path(&self, expensive: bool) {
+        lock(&self.inner.hello_parts).expensive_path = expensive;
+        if let Some(udp) = lock(&self.inner.udp).as_ref() {
+            udp.set_expensive_path(expensive);
+        }
+    }
+
+    /// Sends the phone's mic datagrams (already encoded, `MABA` version 5)
+    /// back on the flow of the Mac streaming with `source_tag`, from the
+    /// session's own socket (Swift `UDPReceiver.sendMic`). False, nothing
+    /// sent, when no flow carries that tag or the session stopped.
+    pub fn send_mic(&self, datagrams: Vec<Vec<u8>>, source_tag: u32) -> bool {
+        lock(&self.inner.udp).as_ref().is_some_and(|udp| udp.send_to_source(&datagrams, source_tag))
+    }
+
+    /// The current stream profile (cheap: one relaxed load), which the mic
+    /// encoder follows.
+    pub fn stream_profile(&self) -> StreamProfile {
+        lock(&self.inner.udp).as_ref().map(|udp| udp.profile().into()).unwrap_or(StreamProfile::Lan)
+    }
+
+    /// Seconds since the last accepted audio (`None`: none yet), without the
+    /// cost of a full [`Receiver::stats`].
+    pub fn seconds_since_last_audio(&self) -> Option<f64> {
+        lock(&self.inner.udp).as_ref().and_then(UdpReceiver::seconds_since_last_audio)
     }
 
     /// "Use this Mac": asks the Mac to stream here.
