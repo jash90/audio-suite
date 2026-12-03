@@ -170,15 +170,20 @@ function renderInternet(i) {
   if (document.activeElement !== input && !input.dataset.dirty) input.value = i.manualAddress ?? "";
   $("manual-tag").textContent = i.manualInUse ? "in use" : i.useManualAddress ? "chosen" : "";
   $("manual-back").hidden = !i.useManualAddress;
-  renderPeers(i.peers ?? []);
+  renderPeers(i.peers ?? [], i.tailscale);
 }
 
 // The tailnet peers: a pick fills the manual address with the peer's IP
 // and applies it like a typed one. Rebuilt only when the list changes, so
 // a poll cannot swallow a click.
 let peersKey = null;
-function renderPeers(peers) {
-  const key = JSON.stringify(peers);
+const NO_PEERS = {
+  on: "No other devices with an address on your tailnet.",
+  notRunning: "No Tailscale devices (Tailscale is not running).",
+  notInstalled: "No Tailscale devices (Tailscale is not installed).",
+};
+function renderPeers(peers, tailscale) {
+  const key = JSON.stringify([peers, tailscale]);
   if (key === peersKey) return;
   peersKey = key;
   const list = $("peers");
@@ -186,7 +191,7 @@ function renderPeers(peers) {
   if (!peers.length) {
     const li = document.createElement("li");
     li.className = "empty";
-    li.textContent = "No Tailscale devices (Tailscale is not running).";
+    li.textContent = NO_PEERS[tailscale] ?? "No Tailscale devices (checking Tailscale ...).";
     list.append(li);
     return;
   }

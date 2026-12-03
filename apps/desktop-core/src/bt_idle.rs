@@ -17,6 +17,14 @@ pub struct BtIdleReport {
     pub error: Option<String>,
 }
 
+/// The report for a listener thread: one that ended with no error while it
+/// should run (it panicked) reads as stopped, not as "starting".
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn thread_report(finished: bool, status: IdleStatus, error: Option<String>) -> BtIdleReport {
+    let error = error.or_else(|| finished.then(|| "the listener thread ended unexpectedly".to_owned()));
+    BtIdleReport { running: !finished, status, error }
+}
+
 /// How long is left, for a menu line: "45 s", "7 min".
 fn remaining(seconds: f64) -> String {
     let seconds = seconds.max(0.0).ceil() as u64;
@@ -61,6 +69,11 @@ pub fn status_line(supported: bool, enabled: bool, report: &BtIdleReport) -> Str
         IdlePhase::Grace => {
             format!("{} disconnecting in {}", names(&status.devices), remaining(status.remaining_seconds.unwrap_or(0.0)))
         }
+        // Held devices (disconnected by the listener, or a dry run) that are
+        // connected again wait for playback before a countdown restarts.
+        IdlePhase::NoCountdown if !status.devices.is_empty() => {
+            format!("{}: waiting for playback", names(&status.devices))
+        }
         IdlePhase::NoCountdown => format!("{PREFIX}: no Bluetooth headphones connected"),
     }
 }
@@ -84,14 +97,13 @@ mod mac {
 
     struct Sink {
         shared: Arc<Mutex<Shared>>,
-        verbose: bool,
     }
 
     impl HostSink for Sink {
         fn log(&self, message: &str) {
-            if self.verbose {
-                eprintln!("bt-idle: {message}");
-            }
+            // Always: the grace-window notice and a failed disconnect leave
+            // a trace in the app log, not only in dry run.
+            eprintln!("bt-idle: {message}");
         }
         fn status(&self, status: IdleStatus) {
             self.shared.lock().unwrap_or_else(|e| e.into_inner()).status = status;
@@ -125,7 +137,7 @@ mod mac {
             let dry_run = std::env::var_os("AUDIO_SUITE_BT_IDLE_DRY_RUN").is_some();
             let shared = Arc::new(Mutex::new(Shared::default()));
             let stop = Arc::new(AtomicBool::new(false));
-            let sink = Arc::new(Sink { shared: shared.clone(), verbose: dry_run });
+            let sink = Arc::new(Sink { shared: shared.clone() });
             let options = HostOptions { minutes, dry_run, ..HostOptions::default() };
             let thread = {
                 let (stop, shared) = (stop.clone(), shared.clone());
@@ -153,7 +165,7 @@ mod mac {
         pub fn report(&mut self) -> BtIdleReport {
             let Some(run) = &self.run else { return BtIdleReport::default() };
             let shared = run.shared.lock().unwrap_or_else(|e| e.into_inner());
-            BtIdleReport { running: !run.thread.is_finished(), status: shared.status.clone(), error: shared.error.clone() }
+            super::thread_report(run.thread.is_finished(), shared.status.clone(), shared.error.clone())
         }
     }
 
@@ -227,6 +239,23 @@ mod tests {
         assert_eq!(status_line(true, true, &playing), "Test Headphones: playing, no countdown");
         let none = report(IdlePhase::NoCountdown, &[], None);
         assert!(status_line(true, true, &none).contains("no Bluetooth headphones connected"));
+    }
+
+    #[test]
+    fn held_devices_that_are_connected_wait_for_playback() {
+        let held = report(IdlePhase::NoCountdown, &["Test Headphones"], None);
+        assert_eq!(status_line(true, true, &held), "Test Headphones: waiting for playback");
+    }
+
+    #[test]
+    fn a_finished_thread_without_an_error_reads_as_stopped() {
+        let gone = thread_report(true, IdleStatus::default(), None);
+        assert!(!gone.running);
+        assert_eq!(status_line(true, true, &gone), "Bluetooth idle disconnect: stopped (the listener thread ended unexpectedly)");
+        let alive = thread_report(false, IdleStatus::default(), None);
+        assert!(alive.running && alive.error.is_none());
+        let failed = thread_report(true, IdleStatus::default(), Some("no CoreAudio".into()));
+        assert_eq!(failed.error.as_deref(), Some("no CoreAudio"));
     }
 
     #[test]

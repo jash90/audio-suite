@@ -57,6 +57,11 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     }
 
     /// The tray menu's status line (cheap: no settings write, no snapshot).
+    /// Whether the listener exists on this system (else no menu line).
+    pub fn bt_idle_supported(&self) -> bool {
+        self.engine.bt_idle_supported()
+    }
+
     pub fn bt_idle_menu_line(&mut self) -> String {
         self.bt_idle_view().status
     }

@@ -38,7 +38,8 @@ struct AppState {
     /// takes the focus first, and must not show the window right again.
     hidden_at: Mutex<Option<Instant>>,
     /// The tray menu's Bluetooth idle status line (disabled item).
-    bt_idle_item: MenuItem<Wry>,
+    /// `None` where the listener is not available (no menu line there).
+    bt_idle_item: Option<MenuItem<Wry>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -236,7 +237,9 @@ fn watch_tray(app: AppHandle) {
                 (core.activity(), core.bt_idle_menu_line())
             };
             if line != shown_line {
-                let _ = state.bt_idle_item.set_text(&line);
+                if let Some(item) = &state.bt_idle_item {
+                    let _ = item.set_text(&line);
+                }
                 shown_line = line;
             }
             let now = TrayState::from_activity(activity);
@@ -288,14 +291,21 @@ fn main() {
             let mut core = AppCore::new(engine, FileSettingsStore::new(settings_path), Autostart(app.handle().clone()));
             // The Bluetooth idle listener comes back when it was left on.
             core.resume_bt_idle();
-            let bt_idle_line = core.bt_idle_menu_line();
-            let bt_idle_item = MenuItemBuilder::with_id("bt-idle-status", bt_idle_line).enabled(false).build(app)?;
+            let bt_idle_item = if core.bt_idle_supported() {
+                Some(MenuItemBuilder::with_id("bt-idle-status", core.bt_idle_menu_line()).enabled(false).build(app)?)
+            } else {
+                None
+            };
             app.manage(AppState { core: Mutex::new(core), hidden_at: Mutex::new(None), bt_idle_item: bt_idle_item.clone() });
 
             let open = MenuItemBuilder::with_id("open", "Open Audio Suite").build(app)?;
             let stop = MenuItemBuilder::with_id("stop", "Stop Sending and Receiving").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit Audio Suite").accelerator("Cmd+Q").build(app)?;
-            let menu = MenuBuilder::new(app).items(&[&open, &stop]).separator().item(&bt_idle_item).separator().item(&quit).build()?;
+            let mut menu = MenuBuilder::new(app).items(&[&open, &stop]).separator();
+            if let Some(item) = &bt_idle_item {
+                menu = menu.item(item).separator();
+            }
+            let menu = menu.item(&quit).build()?;
             TrayIconBuilder::with_id("main")
                 // A template image: macOS tints it for the menu bar.
                 .icon_templated(tauri::image::Image::from_bytes(TRAY_IDLE)?)
