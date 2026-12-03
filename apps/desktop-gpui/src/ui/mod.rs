@@ -6,6 +6,7 @@
 //! controls as look-independent forms ([`forms`]).
 
 pub mod app;
+pub mod draw;
 pub mod forms;
 pub mod keys;
 pub mod levels;
