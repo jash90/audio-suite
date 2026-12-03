@@ -412,7 +412,7 @@ the field and is not also taken as the list's ↩.
     waits for the user to allow it (`requiresApproval`), the switch is on,
     and the Settings form, the plain list row and the feed say so, with an
     "Open Login Items" button (`SMAppService.openSystemSettingsLoginItems`).
-    The approval is read again when the window opens. The setting is the
+    The login item is read again on every state read while the window is open, so allowing or removing it in System Settings shows without a restart. The setting is the
     shared `launch_at_login`;
   - latency defaults.
 - [x] **Talk through iPhone**: the mic level meter (`AppCore::mic_level`,
@@ -521,8 +521,8 @@ the field and is not also taken as the list's ↩.
   size it opens or switches to.
 - **Launch at login, until the Tauri app retires.** The setting is shared
   with the Tauri app, but the switch shows this app's own login item
-  (`LoginItem::is_enabled`, read at start, after each change and when the
-  window opens), so the Tauri app's choice does not show it as on. The
+  (`LoginItem::is_enabled`, read at start, after each change and on every
+  state read while the window is open), so the Tauri app's choice does not show it as on. The
   Tauri autostart plugin's LaunchAgent
   (`~/Library/LaunchAgents/Audio Suite.plist`) is left as it is, because
   the Tauri app still uses it. **Note for the Tauri retirement PR:**

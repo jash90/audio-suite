@@ -215,6 +215,10 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
 
     pub fn state(&mut self) -> UiState {
         self.ensure_follow();
+        // Read on every state (the window's poll; the closed window reads
+        // only `activity`): the user may allow or remove the item in System
+        // Settings while the window is open or just opened.
+        self.read_login_item();
         let snapshot = self.engine.sender_snapshot();
         if let Some(snapshot) = &snapshot {
             self.follow_selection(&snapshot.selection);
@@ -259,9 +263,6 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     pub fn refresh_devices(&mut self) -> CommandResult {
         self.devices = Some(self.engine.capture_devices());
         self.media_note = None;
-        // The login item may have been allowed or removed in System
-        // Settings meanwhile (not read on every poll: it asks launchd).
-        self.read_login_item();
         Ok(self.state())
     }
 
@@ -1006,7 +1007,11 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     pub fn set_launch_at_login(&mut self, enabled: bool) -> CommandResult {
         let result = self.login.set_enabled(enabled);
         self.read_login_item();
-        result?;
+        // Registered but waiting for the user's allowance: not a failure.
+        // The banner and the feed line say so, and the setting follows.
+        if !(enabled && self.login_needs_approval) {
+            result?;
+        }
         self.settings.launch_at_login = enabled;
         self.save();
         Ok(self.state())

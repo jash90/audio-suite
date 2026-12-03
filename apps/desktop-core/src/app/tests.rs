@@ -569,7 +569,8 @@ struct PendingLogin {
 impl LoginItem for PendingLogin {
     fn set_enabled(&mut self, enabled: bool) -> Result<(), String> {
         *self.pending.lock().unwrap() = enabled;
-        Ok(())
+        // As `SystemLoginItem`: registered, but waiting for the allowance.
+        if enabled { Err(crate::login_item::NEEDS_APPROVAL.into()) } else { Ok(()) }
     }
     fn is_enabled(&self) -> Option<bool> {
         Some(*self.pending.lock().unwrap())
@@ -588,16 +589,20 @@ fn a_login_item_waiting_for_approval_shows_until_it_is_allowed() {
     let login = PendingLogin::default();
     let mut pending = AppCore::new(FakeEngine::default(), MemoryStore::default(), login.clone());
     assert!(!pending.state().login_needs_approval);
-    pending.set_launch_at_login(true).unwrap();
-    let state = pending.state();
+    // Waiting for the allowance is not an error: the banner says it, and
+    // the shared setting is saved as on.
+    let state = pending.set_launch_at_login(true).unwrap();
     assert!(state.settings.launch_at_login && state.login_needs_approval, "registered, waiting");
+    assert!(pending.settings().launch_at_login);
     pending.open_login_items().unwrap();
     assert_eq!(*login.opened.lock().unwrap(), 1);
-    // Allowed in System Settings: read again when the window opens, not on
-    // every poll.
+    // Allowed in System Settings: the next state (the window's poll, also
+    // right after it opens) shows it, with no restart or refresh.
     *login.pending.lock().unwrap() = false;
-    assert!(pending.state().login_needs_approval, "not read on a poll");
-    assert!(!pending.refresh_devices().unwrap().login_needs_approval);
+    let state = pending.state();
+    assert!(!state.login_needs_approval && !state.settings.launch_at_login, "read again: the item is gone");
+    *login.pending.lock().unwrap() = true;
+    assert!(pending.state().login_needs_approval, "and waiting again");
     // A login item that cannot open the pane says so.
     let (mut plain, _, _) = core();
     assert!(plain.open_login_items().is_err());
