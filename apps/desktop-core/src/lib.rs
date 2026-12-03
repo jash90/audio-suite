@@ -9,6 +9,7 @@
 //! or a webview.
 
 pub mod app;
+pub mod driver;
 pub mod engine;
 pub mod live;
 pub mod model;

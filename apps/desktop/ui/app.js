@@ -326,10 +326,62 @@ async function refreshDevices() {
   }
 }
 
+// The audio driver (macOS): asked when the window opens, never polled. An
+// install or removal shows the administrator prompt, which hides the
+// window; the state is read again when it comes back.
+let removeArmed = null;
+function renderDriver(d) {
+  const card = $("driver");
+  const shown = d && d.state !== "unsupported" && !(d.state === "notBundled" && d.installed);
+  card.hidden = !shown;
+  if (!shown) return;
+  const texts = {
+    missing: ["Audio driver not installed",
+      "Needed for the \u201ciPhone (Mac Audio Bridge)\u201d output and the iPhone Mic input. Installing asks for an administrator password; sound stops for a few seconds."],
+    outdated: [`Audio driver update: ${d.installed} \u2192 ${d.bundled}`,
+      "Asks for an administrator password; sound stops for a few seconds while Core Audio restarts."],
+    current: [`Audio driver ${d.installed}`, ""],
+    notBundled: ["Audio driver not installed",
+      "This build carries no driver: install it from the Audio Suite release (or scripts/install-driver.sh in a checkout)."],
+  };
+  const [headline, detail] = texts[d.state] ?? ["Audio driver", ""];
+  $("driver-headline").textContent = headline;
+  $("driver-detail").textContent = detail;
+  $("driver-detail").hidden = !detail;
+  card.dataset.state = d.state;
+  $("driver-dot").className = `dot ${d.state === "current" ? "ok" : d.state === "outdated" ? "warn" : "bad"}`;
+  const install = $("driver-install");
+  install.hidden = !d.canInstall;
+  install.textContent = d.state === "outdated" ? "Update" : "Install";
+  install.disabled = false;
+  $("driver-remove").hidden = !d.canRemove;
+  disarmRemove();
+}
+function disarmRemove() {
+  clearTimeout(removeArmed);
+  removeArmed = null;
+  $("driver-remove").textContent = "Remove";
+}
+async function refreshDriver() {
+  try {
+    renderDriver(await invoke("get_driver"));
+  } catch (error) {
+    showError(String(error));
+  }
+}
+async function driverAction(command) {
+  try {
+    renderDriver(await invoke(command));
+  } catch (error) {
+    showError(String(error));
+  }
+}
+
 function startPolling() {
   if (pollTimer) return;
   // The device list is cached in Rust; look again whenever the window opens.
   refreshDevices();
+  refreshDriver();
   pollTimer = setInterval(refresh, 1000);
 }
 
@@ -408,6 +460,22 @@ $("recv-toggle").addEventListener("click", () => {
   else call("start_receiving", { mac: selectedMac });
 });
 $("latency").addEventListener("change", (e) => call("set_latency", { latency: e.target.value }));
+
+// Audio driver.
+$("driver-install").addEventListener("click", (e) => {
+  e.target.disabled = true;
+  driverAction("install_driver");
+});
+// Removal takes a second click within 4 s.
+$("driver-remove").addEventListener("click", () => {
+  if (!removeArmed) {
+    $("driver-remove").textContent = "Click again to remove";
+    removeArmed = setTimeout(disarmRemove, 4000);
+    return;
+  }
+  disarmRemove();
+  driverAction("remove_driver");
+});
 
 // App.
 $("login").addEventListener("change", (e) => call("set_launch_at_login", { enabled: e.target.checked }));

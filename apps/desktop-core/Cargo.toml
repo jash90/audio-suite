@@ -15,3 +15,5 @@ audio-io = { path = "../../crates/audio-io", features = ["cpal"] }
 discovery = { path = "../../crates/discovery", features = ["mdns"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Reads the HAL driver bundles' Info.plist (XML or binary).
+plist = "1"

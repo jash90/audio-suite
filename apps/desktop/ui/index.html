@@ -17,6 +17,15 @@
 
   <main>
     <section id="panel-send" role="tabpanel" aria-labelledby="tab-send">
+      <div class="card driver" id="driver" hidden>
+        <div class="line"><span class="dot" id="driver-dot"></span><strong id="driver-headline"></strong></div>
+        <p class="hint" id="driver-detail"></p>
+        <div class="row">
+          <button class="small" id="driver-install" hidden></button>
+          <button class="small" id="driver-remove" hidden>Remove</button>
+        </div>
+      </div>
+
       <div class="status" id="send-status">
         <span class="dot" id="send-dot"></span>
         <div>

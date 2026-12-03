@@ -45,6 +45,9 @@ targets:
   # Vendored ungive/mediaremote-adapter v0.7.7 (BSD-3-Clause), built as in
   # its CMakeLists.txt: ARC, default symbol visibility (the perl script finds
   # its functions by name), Foundation + AppKit + UniformTypeIdentifiers.
+  # Now Playing for the Rust sender: scripts/release-macos-tray.sh bundles
+  # the framework (Contents/Frameworks) and ThirdParty/mediaremote-adapter/
+  # bin/mediaremote-adapter.pl (Contents/Resources) into the tray app.
   MediaRemoteAdapter:
     type: framework
     platform: macOS
@@ -110,6 +113,12 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.jash90.MacAudioBridge.Driver
         PRODUCT_NAME: MacAudioBridge
         WRAPPER_EXTENSION: driver
+        # The driver's own version: the tray app compares it with the
+        # installed one and offers the update when it is newer. Bump both
+        # whenever the driver changes (an install restarts coreaudiod, so a
+        # bump that changes nothing costs every user a sound drop).
+        MARKETING_VERSION: "0.7.0"
+        CURRENT_PROJECT_VERSION: "7"
         INFOPLIST_FILE: Driver/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         MACH_O_TYPE: mh_bundle
@@ -145,3 +154,7 @@ schemes:
         Driver: all
     run:
       config: Debug
+  MediaRemoteAdapter:
+    build:
+      targets:
+        MediaRemoteAdapter: all

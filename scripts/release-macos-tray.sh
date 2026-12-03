@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Builds the macOS tray app as a signed, notarized, stapled "Audio Suite.app"
-# inside a DMG (or a zip with --zip).
+# inside a DMG (or a zip with --zip). The app carries, from
+# apple/mac-audio-bridge (built with xcodegen + xcodebuild, Release):
+#   Contents/Resources/MacAudioBridge.driver   the HAL driver; the app installs
+#       or updates it with the administrator prompt (apps/desktop-core driver.rs)
+#   Contents/Frameworks/MediaRemoteAdapter.framework and
+#   Contents/Resources/mediaremote-adapter.pl  Now Playing (now_playing_macos.rs)
 #
 # Usage: scripts/release-macos-tray.sh [--zip]
 #
@@ -79,7 +84,36 @@ ditto "$BUILT" "$APP"
 # Strip only the finished binary (see the build step).
 strip -x "$APP/Contents/MacOS/audio-suite"
 
+APPLE="$ROOT/apple/mac-audio-bridge"
+XC_DERIVED="$CARGO_TARGET_DIR/tray-xcode"
+log "Building the audio driver and mediaremote-adapter (Release, unsigned; signed below)..."
+command -v xcodegen >/dev/null || { echo "xcodegen is needed (brew install xcodegen)" >&2; exit 1; }
+(cd "$APPLE" && xcodegen generate --quiet)
+rm -rf "$XC_DERIVED/Build/Products"
+for scheme in Driver MediaRemoteAdapter; do
+    # The source paths are mapped like the Rust build's, so no home path
+    # ends up in the binaries (checked below).
+    xcodebuild -project "$APPLE/MacAudioBridge.xcodeproj" -scheme "$scheme" -configuration Release \
+        -derivedDataPath "$XC_DERIVED" CODE_SIGNING_ALLOWED=NO \
+        OTHER_CFLAGS="\$(inherited) -ffile-prefix-map=$ROOT=/src" \
+        build >"$CARGO_TARGET_DIR/tray-xcode-$scheme.log" 2>&1 \
+        || { grep -E "error:" "$CARGO_TARGET_DIR/tray-xcode-$scheme.log" | head -20 >&2; tail -5 "$CARGO_TARGET_DIR/tray-xcode-$scheme.log" >&2; exit 1; }
+done
+PRODUCTS="$XC_DERIVED/Build/Products/Release"
+ditto "$PRODUCTS/MacAudioBridge.driver" "$APP/Contents/Resources/MacAudioBridge.driver"
+mkdir -p "$APP/Contents/Frameworks"
+ditto "$PRODUCTS/MediaRemoteAdapter.framework" "$APP/Contents/Frameworks/MediaRemoteAdapter.framework"
+cp "$APPLE/ThirdParty/mediaremote-adapter/bin/mediaremote-adapter.pl" "$APP/Contents/Resources/mediaremote-adapter.pl"
+DRIVER_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Resources/MacAudioBridge.driver/Contents/Info.plist")
+DRIVER_BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Resources/MacAudioBridge.driver/Contents/Info.plist")
+echo "    driver $DRIVER_VERSION ($DRIVER_BUILD)"
+
 log "Signing (hardened runtime, timestamp)..."
+# Nested code first: the app's seal covers the driver and the framework.
+codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
+    "$APP/Contents/Resources/MacAudioBridge.driver"
+codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
+    "$APP/Contents/Frameworks/MediaRemoteAdapter.framework"
 codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" \
     --sign "$SIGN_IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"
@@ -151,11 +185,17 @@ for key in LSUIElement NSLocalNetworkUsageDescription NSAudioCaptureUsageDescrip
         echo "    Info.plist is MISSING $key" >&2; fail=1
     fi
 done
-BIN="$APP/Contents/MacOS/audio-suite"
-users=$(strings -a "$BIN" | grep -c '/Users/' || true)
-name=$(strings -a "$BIN" | grep -c -F "$(id -un)" || true)
-echo "    binary strings: /Users/ hits $users, username hits $name"
-[ "$users" = 0 ] && [ "$name" = 0 ] || { echo "home path leaks into the binary" >&2; fail=1; }
+for BIN in "$APP/Contents/MacOS/audio-suite" \
+    "$APP/Contents/Resources/MacAudioBridge.driver/Contents/MacOS/MacAudioBridge" \
+    "$APP/Contents/Frameworks/MediaRemoteAdapter.framework/MediaRemoteAdapter"; do
+    users=$(strings -a "$BIN" | grep -c '/Users/' || true)
+    name=$(strings -a "$BIN" | grep -c -F "$(id -un)" || true)
+    echo "    $(basename "$BIN") strings: /Users/ hits $users, username hits $name"
+    [ "$users" = 0 ] && [ "$name" = 0 ] || { echo "home path leaks into $BIN" >&2; fail=1; }
+done
+for nested in Resources/MacAudioBridge.driver Frameworks/MediaRemoteAdapter.framework Resources/mediaremote-adapter.pl; do
+    [ -e "$APP/Contents/$nested" ] || { echo "the app is MISSING Contents/$nested" >&2; fail=1; }
+done
 [ "$fail" = 0 ] || exit 1
 
 echo
