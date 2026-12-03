@@ -134,7 +134,8 @@ Receiver excludes `x86_64` for the simulator.
   If it stays taken, the callback conceals that 5 ms slot instead of waiting
   and counts it in `contendedPops`. The late frame is dropped at the next pop
   when the buffer is above its target (`caughtUpPops`), so a missed slot adds
-  no lasting latency. One stats snapshot per UI tick keeps the
+  no lasting latency (a 20 ms Opus frame keeps its first slot; a later part
+  goes instead). One stats snapshot per UI tick keeps the
   stats side of that small (`withStatsSnapshot`).
 - **Voice service class.** The receive socket carries what the Swift
   listener's `.interactiveVoice` set: DSCP EF and `NET_SERVICE_TYPE_VO`

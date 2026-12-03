@@ -175,7 +175,8 @@ pub const TRY_POP_ATTEMPTS: u32 = 256;
 /// played yet), and counts it in [`PlayoutShared::contended_pops`]. The
 /// missed slot's frame is dropped at the next successful pop when the buffer
 /// is above its target ([`PlayoutShared::caught_up_pops`]), so a missed pop
-/// costs no lasting latency.
+/// costs no lasting latency. The first slot of a 20 ms Opus frame is kept
+/// (the reader decodes the frame from it); a later part goes instead.
 pub fn try_jitter_source(
     buffer: Arc<JitterBuffer>,
     shared: Arc<PlayoutShared>,
@@ -184,11 +185,11 @@ pub fn try_jitter_source(
     move |payload: &mut [u8], skipped: &mut [u8]| {
         let started = Instant::now();
         for attempt in 0..TRY_POP_ATTEMPTS {
-            if let Some((slot, dropped)) = buffer.try_pop_into(payload, skipped, missed) {
-                // What could not be caught up is moot: the buffer is at or
-                // below its target.
-                missed = 0;
-                shared.caught_up_pops.fetch_add(dropped as u64, Ordering::Relaxed);
+            if let Some((slot, catch_up)) = buffer.try_pop_into(payload, skipped, missed) {
+                // Owed only when a 20 ms frame's first slot had to play;
+                // anything else is moot (the buffer is at or below target).
+                missed = catch_up.owed;
+                shared.caught_up_pops.fetch_add(catch_up.dropped as u64, Ordering::Relaxed);
                 shared.record_pop(started.elapsed());
                 return slot;
             }

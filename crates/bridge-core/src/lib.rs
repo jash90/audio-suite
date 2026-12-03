@@ -30,7 +30,7 @@ pub mod watchdog;
 pub use delay_histogram::{DelayHistogram, DelayPercentiles};
 pub use format::AudioFormat;
 pub use jitter_buffer::{
-    JitterBuffer, JitterBufferConfig, JitterBufferOutput, JitterBufferStats, JitterLatencyMode,
+    CatchUp, JitterBuffer, JitterBufferConfig, JitterBufferOutput, JitterBufferStats, JitterLatencyMode,
     PlayoutFrame, PlayoutSlot, TargetEstimator,
 };
 pub use packet::{

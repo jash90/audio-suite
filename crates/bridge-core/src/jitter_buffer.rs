@@ -141,6 +141,17 @@ pub struct PlayoutFrame {
     pub low_rate_copy: bool,
 }
 
+/// What [`JitterBuffer::try_pop_into`] did with the slots its caller missed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CatchUp {
+    /// Late frames dropped before the pop.
+    pub dropped: usize,
+    /// Missed slots still to catch up at the next pop: the next slot started
+    /// a multi-slot frame, which is played rather than dropped. Zero when the
+    /// buffer is at or below its target (nothing more to catch up).
+    pub owed: usize,
+}
+
 /// One playout slot from `pop_into`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayoutSlot {
@@ -448,17 +459,19 @@ impl JitterBuffer {
     /// because the lock was taken. Their frames are still buffered, one slot
     /// late each; before the pop, up to `missed` of them are dropped while the
     /// buffer is playing above its target and holds them, so a missed pop
-    /// does not add 5 ms of latency for good. The second value is how many
-    /// were dropped.
+    /// does not add 5 ms of latency for good. The first slot of a multi-slot
+    /// (20 ms Opus) frame is never dropped: the reader decodes the whole
+    /// frame from it. A later part of the frame goes instead, at a following
+    /// pop ([`CatchUp::owed`]).
     pub fn try_pop_into(
         &self,
         payload: &mut [u8],
         skipped_payload: &mut [u8],
         missed: usize,
-    ) -> Option<(PlayoutSlot, usize)> {
+    ) -> Option<(PlayoutSlot, CatchUp)> {
         try_guard(&self.state).map(|mut state| {
-            let dropped = state.catch_up(missed);
-            (state.pop(payload, skipped_payload), dropped)
+            let catch_up = state.catch_up(missed);
+            (state.pop(payload, skipped_payload), catch_up)
         })
     }
 
@@ -823,19 +836,24 @@ impl State {
 
     /// Drops up to `missed` next slots, the frames of pops the caller missed
     /// (see `JitterBuffer::try_pop_into`): only while playing, not waiting
-    /// out an underrun, above the target, and the next slot is buffered.
-    fn catch_up(&mut self, missed: usize) -> usize {
+    /// out an underrun, above the target, and the next slot is buffered. Stops
+    /// before the first slot of a multi-slot frame and owes the rest.
+    fn catch_up(&mut self, missed: usize) -> CatchUp {
         let mut dropped = 0;
         while dropped < missed && self.phase == Phase::Playing && !self.waiting && self.buffered_count > self.target {
             let Some(expected) = self.next_expected else { break };
             if !self.holds(expected) {
                 break;
             }
-            self.remove_slot((expected & SLOT_MASK) as usize);
+            let index = (expected & SLOT_MASK) as usize;
+            if self.slot_span[index] > 1 && self.slot_part[index] == 0 {
+                return CatchUp { dropped, owed: missed - dropped };
+            }
+            self.remove_slot(index);
             self.next_expected = Some(expected.wrapping_add(1));
             dropped += 1;
         }
-        dropped
+        CatchUp { dropped, owed: 0 }
     }
 
     fn should_trim(&mut self, expected: u32) -> bool {
@@ -988,7 +1006,7 @@ mod tests {
         assert_eq!(buffer.playout_depth().0, depth, "a failed try pops nothing");
         let mut frames = 0;
         for _ in 0..20 {
-            if let Some((PlayoutSlot::Frame(_), 0)) = buffer.try_pop_into(&mut payload, &mut skipped, 0) {
+            if let Some((PlayoutSlot::Frame(_), _)) = buffer.try_pop_into(&mut payload, &mut skipped, 0) {
                 frames += 1;
             }
         }
@@ -1003,21 +1021,56 @@ mod tests {
         }
         let (mut payload, mut skipped) = buffers();
         let first = match buffer.try_pop_into(&mut payload, &mut skipped, 0) {
-            Some((PlayoutSlot::Frame(frame), 0)) => frame.sequence,
+            Some((PlayoutSlot::Frame(frame), _)) => frame.sequence,
             other => panic!("expected a frame: {other:?}"),
         };
         let (depth, target) = buffer.playout_depth();
         assert!(depth > target + 2, "deep enough to catch up: {depth} / {target}");
         // Two missed pops: their frames are dropped, the third one plays.
         match buffer.try_pop_into(&mut payload, &mut skipped, 2) {
-            Some((PlayoutSlot::Frame(frame), 2)) => assert_eq!(frame.sequence, first + 3),
+            Some((PlayoutSlot::Frame(frame), CatchUp { dropped: 2, owed: 0 })) => assert_eq!(frame.sequence, first + 3),
             other => panic!("expected a caught-up frame: {other:?}"),
         }
         // Down at the target nothing more is dropped, whatever is owed.
         while buffer.playout_depth().0 > buffer.playout_depth().1 {
             buffer.try_pop_into(&mut payload, &mut skipped, 0);
         }
-        assert!(matches!(buffer.try_pop_into(&mut payload, &mut skipped, 5), Some((_, 0))));
+        let owed_five = buffer.try_pop_into(&mut payload, &mut skipped, 5);
+        assert!(matches!(owed_five, Some((_, CatchUp { dropped: 0, owed: 0 }))));
+    }
+
+    #[test]
+    fn catching_up_keeps_the_first_part_of_a_multi_slot_frame() {
+        let buffer = JitterBuffer::new(JitterBufferConfig::latency(JitterLatencyMode::Low));
+        let frame = |sequence: u32| {
+            let mut packet = AudioPacket::new(AudioCodec::Opus, sequence, u64::from(sequence) * 240, vec![7; 200]);
+            packet.frame_slots = 4;
+            packet
+        };
+        for group in 0..12 {
+            buffer.insert(&frame(group * 4), f64::from(group) * 0.02);
+        }
+        let (mut payload, mut skipped) = buffers();
+        // Pop to the end of a frame, so the next slot is a frame's part 0.
+        loop {
+            match buffer.try_pop_into(&mut payload, &mut skipped, 0) {
+                Some((PlayoutSlot::Frame(f), _)) if f.part == 3 => break,
+                Some(_) => {}
+                None => unreachable!(),
+            }
+        }
+        let (depth, target) = buffer.playout_depth();
+        assert!(depth > target + 2, "deep enough to catch up: {depth} / {target}");
+        // One missed slot: part 0 plays, the debt is kept ...
+        match buffer.try_pop_into(&mut payload, &mut skipped, 1) {
+            Some((PlayoutSlot::Frame(f), CatchUp { dropped: 0, owed: 1 })) => assert_eq!(f.part, 0),
+            other => panic!("part 0 must play: {other:?}"),
+        }
+        // ... and part 1 is dropped at the next pop instead.
+        match buffer.try_pop_into(&mut payload, &mut skipped, 1) {
+            Some((PlayoutSlot::Frame(f), CatchUp { dropped: 1, owed: 0 })) => assert_eq!(f.part, 2),
+            other => panic!("part 1 must be dropped: {other:?}"),
+        }
     }
 
     #[test]
@@ -1030,7 +1083,8 @@ mod tests {
         })
         .join();
         let (mut payload, mut skipped) = buffers();
-        assert_eq!(buffer.try_pop_into(&mut payload, &mut skipped, 0), Some((PlayoutSlot::Buffering, 0)));
+        let popped = buffer.try_pop_into(&mut payload, &mut skipped, 0);
+        assert_eq!(popped, Some((PlayoutSlot::Buffering, CatchUp::default())));
     }
 
     #[test]

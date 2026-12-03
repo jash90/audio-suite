@@ -611,6 +611,48 @@ mod tests {
     }
 
     #[test]
+    fn catching_up_never_drops_the_first_part_of_a_20_ms_frame() {
+        use bridge_proto::quality::StreamProfileExt;
+        let buffer = Arc::new(JitterBuffer::new(bridge_core::StreamProfile::Wan.jitter_config(JitterLatencyMode::Low)));
+        let renderer = Arc::new(Renderer::new(Arc::clone(&buffer)));
+        let mut sender = Opus20 {
+            buffer: Arc::clone(&buffer),
+            encoder: bridge_opus::Encoder::new(128_000).unwrap(),
+            group: 0,
+            tick: 0,
+        };
+        // Real time, then a burst of eight frames (a Wi-Fi power-save
+        // flush): the buffer plays well above its target.
+        for _ in 0..200 {
+            sender.step(&renderer);
+        }
+        for _ in 0..8 {
+            sender.tick = 0;
+            sender.feed_if_due();
+        }
+        // Miss exactly the slot that starts a frame (part 0).
+        let mut waited = 0;
+        loop {
+            let (depth, target) = buffer.playout_depth();
+            let next = sender.group * 4 - depth as u32;
+            if next % 4 == 0 {
+                assert!(depth > target + 4, "above the target when the slot is missed: {depth} / {target}");
+                render_while_locked(&buffer, &renderer, 240, 1);
+                break;
+            }
+            render(&renderer, 240);
+            waited += 1;
+            assert!(waited < 8, "no frame start came up");
+        }
+        let errors_before = renderer.reader_shared().stats().decode_errors;
+        for _ in 0..12 {
+            render(&renderer, 240);
+        }
+        assert_eq!(renderer.reader_shared().stats().decode_errors, errors_before, "parts 1-3 still decode");
+        assert_eq!(renderer.playout_shared().caught_up_pops(), 1, "a later part was dropped instead");
+    }
+
+    #[test]
     fn the_render_path_takes_no_blocking_lock() {
         let (buffer, renderer) = renderer();
         // In a debug build every blocking lock on the path below asserts it

@@ -49,7 +49,9 @@ behind a debug flag) and #24 (the tray takes over the driver).
     up: the reader conceals that one 5 ms slot and `PlayoutShared::contended_pops`
     counts it (stats `contendedPops`). The missed slot's frame is dropped at
     the next pop when the buffer is above its target (`caughtUpPops`), so it
-    adds no lasting latency. Nothing allocates on that path either.
+    adds no lasting latency. The first slot of a 20 ms Opus frame is never
+    dropped (the reader decodes the frame from it); a later part goes instead.
+    Nothing allocates on that path either.
   - Debug builds check it: the render callback runs in a
     `bridge_core::realtime::RealtimeScope`, and the jitter buffer's and the
     session's blocking lock helpers assert they are not called inside one.
