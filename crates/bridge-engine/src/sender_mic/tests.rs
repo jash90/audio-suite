@@ -148,7 +148,7 @@ fn the_status_follows_the_driver_the_demand_and_the_live_window() {
     // The phone's problem wins over "waiting".
     link.mic_state(1, MicState::new(true, false, false, Some("Microphone access is off".into())), &ctx, QUIET);
     assert_eq!(link.status().text(), "Mic: in use by a call — Microphone access is off");
-    assert_eq!(MicStatus::DriverMissing.text(), "Mic: needs the updated driver (install it below)");
+    assert_eq!(MicStatus::DriverMissing.text(), "Mic: needs the updated driver");
 }
 
 #[test]
@@ -304,6 +304,13 @@ fn a_feeder_that_cannot_start_is_reported_and_the_phone_is_still_asked() {
     runner.message(1, &ControlMessage::MicState(armed()), &controller, 0.0);
     assert_eq!(runner.poll(&controller, 0.0), vec![start(1)]);
     assert_eq!(lock(&runner.report()).feeder_error.as_deref(), Some("the device is missing"));
+    // The call ends: the error goes with it.
+    lock(&system.0).device = Some(false);
+    runner.poll(&controller, 0.5);
+    assert_eq!(runner.poll(&controller, 2.5), vec![stop(1)]);
+    assert_eq!(lock(&runner.report()).feeder_error, None);
+    lock(&system.0).device = Some(true);
+    assert_eq!(runner.poll(&controller, 3.0), vec![start(1)]);
     // The sender stops: micStop goes out, no feeder to stop.
     assert_eq!(runner.shutdown(), vec![stop(1)]);
     assert_eq!(lock(&system.0).stops, 0);

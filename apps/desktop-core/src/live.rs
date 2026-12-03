@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 use audio_io::{AudioSource, Clock, CpalSink, CpalSource, StreamCounters, SystemClock};
 use bridge_core::{spsc_ring, JitterBuffer, JitterBufferConfig};
 use bridge_engine::now_playing::platform_media_system;
+use bridge_engine::sender_mic::platform_mic_system;
 use bridge_engine::sender_control::{LocalCommand, SenderIdentity};
 use bridge_engine::sender_core::{RingSource, SenderSource};
 use bridge_engine::sender_internet::TailscaleState;
@@ -166,6 +167,10 @@ impl Engine for LiveEngine {
 
     fn sender_artwork(&mut self) -> Option<std::sync::Arc<Vec<u8>>> {
         self.call(|w| w.sender.as_ref().and_then(|s| s.service.artwork())).flatten()
+    }
+
+    fn sender_mic_level(&mut self) -> f32 {
+        self.call(|w| w.sender.as_ref().map_or(0.0, |s| s.service.mic_level())).unwrap_or(0.0)
     }
 
     fn receiver_running(&mut self) -> bool {
@@ -487,6 +492,8 @@ impl Worker {
         // Internet mode, as `suite send`: own tailnet addresses and direct /
         // relayed paths (read-only `tailscale status`).
         config.tailscale_probe = Some(Arc::new(CliTailscaleProbe::new()));
+        // "Talk through iPhone": the driver's iPhone Mic (macOS).
+        config.mic = platform_mic_system();
         // Without a media system (turned off, or none here) the phone's
         // play / pause mutes instead.
         let (media, media_error) = match request.media_control.then(platform_media_system) {
@@ -565,6 +572,7 @@ impl Worker {
             media_error: session.media_error.clone(),
             selection: session.service.selection(),
             at: self.clock.now(),
+            mic: session.service.mic(),
         })
     }
 

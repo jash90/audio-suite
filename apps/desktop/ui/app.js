@@ -323,6 +323,44 @@ function renderMedia(m, running) {
   $("media-state").textContent = text ?? "";
 }
 
+// "Talk through iPhone": the status line and, while mic audio arrives, a
+// level meter polled 10 times a second (only while the window is open).
+const MIC_TONES = { live: "ok", muted: "warn", waiting: "warn", error: "bad", off: "" };
+let micTimer = null;
+
+function renderMicLevel(level) {
+  $("mic-meter-fill").style.width = `${Math.round(level.fraction * 100)}%`;
+  $("mic-meter").setAttribute("aria-valuenow", String(level.db));
+}
+
+async function refreshMicLevel() {
+  try {
+    renderMicLevel(await invoke("get_mic_level"));
+  } catch {
+    // The next status poll tells what happened.
+  }
+}
+
+function setMicMeter(on) {
+  if (on && !micTimer) {
+    micTimer = setInterval(refreshMicLevel, 100);
+  } else if (!on && micTimer) {
+    clearInterval(micTimer);
+    micTimer = null;
+    renderMicLevel({ db: -60, fraction: 0 });
+  }
+}
+
+function renderMic(m) {
+  $("mic").hidden = !m.available;
+  $("mic-text").textContent = m.text;
+  $("mic-dot").className = `dot ${MIC_TONES[m.tone] ?? ""}`.trim();
+  $("mic-meter").hidden = !m.meter;
+  $("mic-note").textContent = m.note ?? "";
+  $("mic-note").hidden = !m.note;
+  setMicMeter(m.available && m.meter && pollTimer !== null);
+}
+
 function renderReceiver(r) {
   const list = $("macs");
   if (selectedMac === null && r.mac) selectedMac = r.mac;
@@ -399,6 +437,7 @@ function render(next) {
   renderSender(next.sender, next.settings, next.captureDevices);
   renderInternet(next.internet);
   renderMedia(next.media, next.sender.running);
+  renderMic(next.mic);
   renderReceiver(next.receiver);
   renderBluetoothIdle(next.bluetoothIdle);
   $("login").checked = next.settings.launchAtLogin;
@@ -483,6 +522,7 @@ function startPolling() {
 function stopPolling() {
   clearInterval(pollTimer);
   pollTimer = null;
+  setMicMeter(false);
 }
 
 // Tabs.

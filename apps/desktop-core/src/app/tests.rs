@@ -126,6 +126,8 @@ struct FakeEngine {
     bridge_lookups: usize,
     /// The automatic-mode output buttons pressed.
     output_actions: Vec<OutputAction>,
+    /// What the phone mic's meter reads.
+    mic_level: f32,
 }
 
 impl Engine for FakeEngine {
@@ -217,6 +219,9 @@ impl Engine for FakeEngine {
     fn sender_artwork(&mut self) -> Option<Arc<Vec<u8>>> {
         self.artwork_fetches += 1;
         self.picture.clone().map(Arc::new)
+    }
+    fn sender_mic_level(&mut self) -> f32 {
+        if self.sender.is_some() { self.mic_level } else { 0.0 }
     }
     fn tailscale(&mut self) -> TailscaleState {
         self.tailscale.clone()
@@ -1481,3 +1486,35 @@ fn the_menu_line_follows_the_listener() {
     assert_eq!(core.state().bluetooth_idle.status, "Test Headphones disconnects in 5 min");
 }
 mod follow;
+#[test]
+fn the_phone_mic_section_follows_the_senders_mic_report() {
+    use bridge_engine::sender_mic::{MicReport, MicStatus};
+    let (mut core, _, _) = core();
+    // No sender: no section, an empty meter.
+    assert!(!core.state().mic.available);
+    assert_eq!(core.mic_level(), MicLevelView { db: -60.0, fraction: 0.0 });
+    core.start_sending(None).unwrap();
+    // A sender without a mic system (not macOS): still no section.
+    assert!(!core.state().mic.available);
+    let set = |core: &mut Core, status: MicStatus| {
+        core.engine.sender.as_mut().unwrap().mic = Some(MicReport { status, ..Default::default() });
+    };
+    set(&mut core, MicStatus::Off);
+    let mic = core.state().mic;
+    assert!(mic.available && !mic.meter);
+    assert_eq!((mic.text.as_str(), mic.tone.as_str()), ("Mic: off", "off"));
+    set(&mut core, MicStatus::InUse { waiting_for: "waiting for the iPhone".into() });
+    assert_eq!(core.state().mic.text, "Mic: in use by a call — waiting for the iPhone");
+    set(&mut core, MicStatus::Live { phone: "Kasia's iPhone".into(), muted: false });
+    let mic = core.state().mic;
+    assert!(mic.meter);
+    assert_eq!((mic.text.as_str(), mic.tone.as_str()), ("Mic: Kasia's iPhone sending", "live"));
+    // The meter reads the level without building a snapshot.
+    core.engine.mic_level = 0.1;
+    let snapshots = core.engine.sender_snapshots;
+    assert_eq!(core.mic_level().db, -20.0);
+    assert_eq!(core.engine.sender_snapshots, snapshots);
+    core.stop_sending().unwrap();
+    assert!(!core.state().mic.available);
+    assert_eq!(core.mic_level().fraction, 0.0);
+}

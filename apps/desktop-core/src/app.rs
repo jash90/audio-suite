@@ -25,6 +25,10 @@ use crate::model::{CaptureDevice, DeviceKind};
 use crate::peers::peer_views;
 use crate::settings::{parse_manual_address, Settings, SettingsStore};
 
+mod mic;
+
+pub use mic::{mic_level_view, mic_view, MicLevelView, MicView};
+
 /// "Launch at login" (the Tauri autostart plugin in the app).
 pub trait LoginItem: Send {
     fn set_enabled(&mut self, enabled: bool) -> Result<(), String>;
@@ -147,6 +151,12 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
 
     // MARK: - State
 
+    /// The phone mic's level meter (no snapshot built: polled ~10 × per
+    /// second while mic audio arrives).
+    pub fn mic_level(&mut self) -> MicLevelView {
+        mic_level_view(self.engine.sender_mic_level())
+    }
+
     /// Whether the sender and the receiver are running, as `(sending,
     /// receiving)`. Cheap: no discovery, no device scan, no rate bookkeeping
     /// (the tray polls this while the window may never open).
@@ -174,6 +184,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         let sender = self.sender_view(snapshot.as_ref());
         let internet = self.internet_view(snapshot.as_ref());
         let media = self.media_view(snapshot.as_ref());
+        let mic = mic_view(snapshot.as_ref().and_then(|s| s.mic.as_ref()));
         let receiver = self.receiver_view();
         let bluetooth_idle = self.bt_idle_view();
         UiState {
@@ -181,6 +192,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             internet,
             media,
             bluetooth_idle,
+            mic,
             receiver,
             settings: self.settings.clone(),
             capture_devices: self.devices(),

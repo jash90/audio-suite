@@ -135,6 +135,12 @@ fn resume_streaming(state: State<'_, AppState>) -> Reply {
     lock(&state.core).resume_streaming()
 }
 
+/// The phone mic's level meter (polled while mic audio arrives).
+#[tauri::command(async)]
+fn get_mic_level(state: State<'_, AppState>) -> Result<suite_desktop_core::app::MicLevelView, String> {
+    Ok(lock(&state.core).mic_level())
+}
+
 /// The Now Playing artwork for `key` as a `data:` URL (kept out of the
 /// polled state; `None`: the picture changed since).
 #[tauri::command(async)]
@@ -299,6 +305,7 @@ fn main() {
             use_iphone_output,
             switch_back_output,
             resume_streaming,
+            get_mic_level,
             get_artwork,
             start_receiving,
             stop_receiving,

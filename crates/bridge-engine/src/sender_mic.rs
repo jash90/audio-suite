@@ -24,8 +24,9 @@
 //!   re-arm also makes it the target (Swift sends it from both paths).
 //! - Sessions that went away without a close (a phone that reconnected)
 //!   drop out of the mic state on the next pass.
-//! - "Needs the updated driver" points at the tray's driver section, not
-//!   `./scripts/install-driver.sh`.
+//! - "Needs the updated driver" names no script (Swift: `(./scripts/
+//!   install-driver.sh)`): the tray installs the driver itself and says
+//!   so in a note.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -64,7 +65,7 @@ pub enum MicStatus {
 impl MicStatus {
     pub fn text(&self) -> String {
         match self {
-            Self::DriverMissing => "Mic: needs the updated driver (install it below)".into(),
+            Self::DriverMissing => "Mic: needs the updated driver".into(),
             Self::Off => "Mic: off".into(),
             Self::InUse { waiting_for } => format!("Mic: in use by a call — {waiting_for}"),
             Self::Live { phone, muted: true } => format!("Mic: {phone} is muted"),
@@ -393,6 +394,7 @@ impl MicRunner {
             }
             Some(MicDemandAction::Stop) => {
                 self.engine.end();
+                self.feeder_error = None;
                 if self.feeder_running {
                     self.stop_feeder_at = Some(now + FEEDER_STOP_DELAY);
                 }

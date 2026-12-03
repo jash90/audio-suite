@@ -43,6 +43,8 @@ select { font: inherit; padding: 4px 6px; border-radius: 6px; border: 1px solid 
 .dot.ok { background: var(--ok); }
 .dot.warn { background: var(--warn); }
 .dot.bad { background: var(--bad); }
+.meter { height: 5px; margin-top: 8px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.meter > div { height: 100%; width: 0; background: var(--ok); }
 button { font: inherit; cursor: pointer; }
 button.primary { display: block; width: 100%; margin-top: 10px; padding: 7px; border: 0; border-radius: 7px; background: var(--accent); color: #fff; font-weight: 600; }
 button.primary.stop { background: var(--bad); }

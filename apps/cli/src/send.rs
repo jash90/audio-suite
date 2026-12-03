@@ -155,6 +155,8 @@ pub fn run(options: SendOptions) -> Result<(), String> {
     config.events_path = options.log_dir.as_ref().map(|dir| dir.join("sender-events.jsonl"));
     // Internet mode: own tailnet addresses and direct/relay paths (read-only).
     config.tailscale_probe = Some(Arc::new(CliTailscaleProbe::new()));
+    // "Talk through iPhone": the driver's iPhone Mic (macOS).
+    config.mic = bridge_engine::sender_mic::platform_mic_system();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     let source = std::mem::replace(&mut capture.source, Box::new(ToneSource::new()));
     let media = if options.media_control {
@@ -225,6 +227,7 @@ pub fn run(options: SendOptions) -> Result<(), String> {
 
     let mut last_status = Instant::now();
     let mut last_errors = 0;
+    let mut last_mic = None;
     while !stop.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(100));
         while let Ok(event) = browse.try_recv() {
@@ -242,6 +245,17 @@ pub fn run(options: SendOptions) -> Result<(), String> {
                 last_errors = errors;
                 println!("capture: the device stream failed; the receiver gets silence (restart `suite send`)");
                 service.set_problem(Some(CAPTURE_FAILED.to_owned()));
+            }
+        }
+        // The phone mic: a line when its state changes.
+        if let Some(mic) = service.mic() {
+            let line = match &mic.feeder_error {
+                Some(error) => format!("{} (the mic feed could not start: {error})", mic.status.text()),
+                None => mic.status.text(),
+            };
+            if last_mic.as_ref() != Some(&line) {
+                println!("{line}");
+                last_mic = Some(line);
             }
         }
         if last_status.elapsed() >= STATUS_INTERVAL {
