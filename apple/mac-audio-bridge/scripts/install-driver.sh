@@ -24,7 +24,7 @@ fi
 
 if [ ! -d "$DRIVER" ]; then
     echo "==> Driver bundle not found, building (Driver scheme, Debug)..."
-    xcodebuild -project MacAudioBridge.xcodeproj -scheme Driver -configuration Debug -derivedDataPath build/dd -allowProvisioningUpdates build
+    SUITECORE_VARIANT=none xcodebuild -project MacAudioBridge.xcodeproj -scheme Driver -configuration Debug -derivedDataPath build/dd -allowProvisioningUpdates build
 fi
 
 echo "==> Replacing /Library/Audio/Plug-Ins/HAL/MacAudioBridge.driver (sudo)..."

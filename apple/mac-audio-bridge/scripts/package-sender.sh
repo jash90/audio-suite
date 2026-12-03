@@ -21,7 +21,7 @@ fi
 
 for scheme in Sender Driver; do
     echo "==> Building $scheme (Release)..."
-    xcodebuild -project MacAudioBridge.xcodeproj -scheme "$scheme" \
+    SUITECORE_VARIANT=none xcodebuild -project MacAudioBridge.xcodeproj -scheme "$scheme" \
         -configuration Release -derivedDataPath "$DERIVED" \
         -allowProvisioningUpdates build 2>&1 | grep -E "error:|BUILD" || true
 done

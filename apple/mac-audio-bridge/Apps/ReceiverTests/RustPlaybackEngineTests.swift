@@ -1,17 +1,17 @@
-// Runs the Rust engine end to end without audio output: BridgeCore-encoded
-// datagrams (the Mac sender's wire format) over loopback into SuiteCore's
-// UDP socket, and the render block called directly into plain buffers (no
-// AVAudioEngine, no audio session, nothing audible). Hostless unit tests of
-// the opt-in `ReceiverRust` target (scheme `Receiver-Rust`, Debug, iOS
-// simulator); see docs/rust-engine.md.
+// Runs the receiver's engine (SuiteCore) end to end without audio output:
+// BridgeCore-encoded datagrams (the Mac sender's wire format) over loopback
+// into the session's UDP socket, and the render block called directly into
+// plain buffers (no AVAudioEngine, no audio session, nothing audible).
+// Hostless unit tests of the `Receiver` scheme (iOS simulator); see
+// docs/rust-engine.md.
 //
 // No `FakeMac` here: the engine runs with `source: .none`, so it opens no
 // control connection to fake, and SuiteCore's testing variant (the only one
 // with `FakeMac`) cannot be linked next to the app variant.
-#if SUITECORE && DEBUG
 import AVFoundation
 import BridgeCore
 import Darwin
+import Synchronization
 import Testing
 
 @Suite(.serialized)
@@ -20,17 +20,27 @@ struct RustPlaybackEngineTests {
     /// order, so the expected level does not depend on the wire endianness.
     private static let level = Float(Int16(0x3030)) / 32768
     private static let payload = Data(repeating: 0x30, count: AudioFormat.pcm16FrameBytes)
-    /// A second Mac's stream, at a different level.
+    /// A second Mac's stream (or audio sent while playback is yielded), at a
+    /// different level.
     private static let otherPayload = Data(repeating: 0x10, count: AudioFormat.pcm16FrameBytes)
     private static let otherLevel = Float(Int16(0x1010)) / 32768
-    private static let firstTag: UInt32 = 0x1111_1111
-    private static let otherTag: UInt32 = 0x2222_2222
+    /// A third Mac's stream.
+    private static let thirdPayload = Data(repeating: 0x20, count: AudioFormat.pcm16FrameBytes)
+    private static let thirdLevel = Float(Int16(0x2020)) / 32768
+    private static let firstTag: UInt32 = SourceTag.make(sourceID: "rust-engine-test-mac-a")
+    private static let otherTag: UInt32 = SourceTag.make(sourceID: "rust-engine-test-mac-b")
+
+    /// A started engine (its UDP socket bound).
+    private static func startedEngine(_ name: String) throws -> RustPlaybackEngine {
+        let engine = RustPlaybackEngine(receiverID: "rust-engine-\(name)", advertisedName: "Engine \(name)", latency: .low)
+        try engine.start()
+        return engine
+    }
 
     @Test func rendersLoopbackAudioAndFeedsTheWatchdogCounters() throws {
-        let engine = try RustPlaybackEngine(
-            receiverID: "rust-engine-test", advertisedName: "Rust engine test", latency: .low)
+        let engine = try Self.startedEngine("render")
         engine.restart()
-        let sender = try LoopbackSender(port: engine.udpPort, ipv6: true)
+        let sender = try LoopbackSender(port: try #require(engine.udpPort), ipv6: true)
         let output = RenderTarget(frames: AudioFormat.samplesPerFrame)
         let render = engine.makeRenderBlock()
         var stream = Stream(tag: Self.firstTag, payload: Self.payload)
@@ -48,12 +58,12 @@ struct RustPlaybackEngineTests {
             step()
             steps += 1
         }
-        #expect(output.isAt(Self.level), "no audio after \(steps) render calls: \(engine.statsJSONLine())")
+        #expect(output.isAt(Self.level), "no audio after \(steps) render calls: \(engine.statsJSONLine() ?? "")")
         #expect(output.left[0] == output.right[0])
         #expect(engine.renderCallCount == steps)
 
         let stats = engine.jitterStats
-        #expect(stats.received > 0, "\(engine.statsJSONLine())")
+        #expect(stats.received > 0, "\(engine.statsJSONLine() ?? "")")
         #expect(stats.played > 0)
         #expect(engine.playoutStream == PlayoutStream(codec: .pcm16, payloadBytes: AudioFormat.pcm16FrameBytes))
 
@@ -69,48 +79,197 @@ struct RustPlaybackEngineTests {
             step()
             steps += 1
         }
-        #expect(output.isAt(Self.level), "no audio after restart: \(engine.statsJSONLine())")
+        #expect(output.isAt(Self.level), "no audio after restart: \(engine.statsJSONLine() ?? "")")
     }
 
-    /// The session locks onto the first stream it hears and has no API to
-    /// reopen the gate: a second Mac (another source tag) is dropped for
-    /// the engine's lifetime, even after the first one stops.
-    @Test func keepsTheFirstSenderAndDropsAnother() throws {
-        let engine = try RustPlaybackEngine(
-            receiverID: "rust-engine-gate-test", advertisedName: "Rust gate test", latency: .low)
+    /// Before `start` (or when it failed) the engine is inert, not a crash:
+    /// the render block plays silence, every reading is zero, the mic and
+    /// the gate are no-ops. Settings made meanwhile apply at the start.
+    @Test func anUnstartedEngineRendersSilenceAndReadsZero() throws {
+        let engine = RustPlaybackEngine(receiverID: "rust-engine-idle", advertisedName: "Engine idle", latency: .low)
+        engine.setGateMode(.locked(Self.otherTag))
+        engine.setExpensivePath(true)
+        engine.setLatencyMode(.safe)
+        let output = RenderTarget(frames: AudioFormat.samplesPerFrame)
+        output.left.update(repeating: 1)
+        output.right.update(repeating: 1)
+        output.render(with: engine.makeRenderBlock())
+        #expect(output.peak == 0)
+        #expect(engine.udpPort == nil)
+        #expect(engine.renderCallCount == 0)
+        #expect(engine.jitterStats.received == 0)
+        #expect(engine.playoutStream == nil)
+        #expect(engine.statsJSONLine() == nil)
+        #expect(engine.secondsSinceLastAudio() == nil)
+        #expect(!engine.sendMic([Data([1, 2, 3])], toSource: Self.otherTag))
         engine.restart()
-        let first = try LoopbackSender(port: engine.udpPort, ipv6: false)
-        let other = try LoopbackSender(port: engine.udpPort, ipv6: true)
+        engine.beginFadeOut()
+
+        // The gate set before the start holds: only the other Mac plays.
+        try engine.start()
+        let port = try #require(engine.udpPort)
+        let first = try LoopbackSender(port: port, ipv6: false)
+        var firstStream = Stream(tag: Self.firstTag, payload: Self.payload)
+        for _ in 0..<20 { first.send(firstStream.next()) }
+        #expect(waitUntil { engine.statsJSONLine()?.contains("\"foreignDropped\":20,") == true })
+        #expect(engine.jitterStats.received == 0)
+        #expect(engine.statsJSONLine()?.contains("\"latencyMode\":\"safe\"") == true, "\(engine.statsJSONLine() ?? "")")
+    }
+
+    /// M4.4: the session no longer keeps the first Mac for good. Driven by
+    /// the app's `SourceArbiter`, as `SourcesModel` does: the open gate
+    /// adopts the first Mac (reported through `onSourceAdopted`); the user
+    /// picks another Mac while the first still streams, and it plays; the
+    /// user disconnects it, the gate reopens and adopts a third Mac; the
+    /// user goes back to the first Mac, and it plays again. The mic follows
+    /// the active Mac's flow.
+    @Test func followsTheArbiterFromMacToMac() throws {
+        let engine = try Self.startedEngine("gate")
+        engine.restart()
+        let adopted = Mutex<[UInt32]>([])
+        engine.onSourceAdopted = { tag in adopted.withLock { $0.append(tag) } }
+        let port = try #require(engine.udpPort)
+        let macA = try LoopbackSender(port: port, ipv6: false)
+        let macB = try LoopbackSender(port: port, ipv6: true)
+        let macC = try LoopbackSender(port: port, ipv6: false)
         let output = RenderTarget(frames: AudioFormat.samplesPerFrame)
         let render = engine.makeRenderBlock()
-        var firstStream = Stream(tag: Self.firstTag, payload: Self.payload)
-        var otherStream = Stream(tag: Self.otherTag, payload: Self.otherPayload)
+        var streamA = Stream(tag: Self.firstTag, payload: Self.payload)
+        var streamB = Stream(tag: Self.otherTag, payload: Self.otherPayload)
+        let thirdTag: UInt32 = SourceTag.make(sourceID: "rust-engine-test-mac-c")
+        var streamC = Stream(tag: thirdTag, payload: Self.thirdPayload)
+        let (idA, idB) = ("rust-engine-test-mac-a", "rust-engine-test-mac-b")
+
+        var arbiter = SourceArbiter()
+        for (id, name) in [(idA, "Mac A"), (idB, "Mac B")] {
+            arbiter.sourceSeen(id: id, name: name)
+            arbiter.controlConnected(id: id)
+            _ = arbiter.statusReceived(id: id, Self.status(id, name, streaming: false))
+        }
+        engine.setGateMode(arbiter.gateMode)
+        #expect(arbiter.gateMode == .adoptAny(excluding: []))
+
+        /// The given Macs stream; renders until `level` plays (up to 4 s).
+        func play(_ macs: Set<Character>, until level: Float) -> Bool {
+            for _ in 0..<800 {
+                if macs.contains("A") { macA.send(streamA.next()) }
+                if macs.contains("B") { macB.send(streamB.next()) }
+                if macs.contains("C") { macC.send(streamC.next()) }
+                usleep(5_000)
+                output.render(with: render)
+                if output.isAt(level) { return true }
+            }
+            return false
+        }
+
+        // Nothing is active: Mac A, heard first, is adopted; then its status
+        // says it streams here and the arbiter makes it active.
+        #expect(play(["A"], until: Self.level), "Mac A not adopted: \(engine.statsJSONLine() ?? "")")
+        #expect(waitUntil { adopted.withLock { $0 } == [Self.firstTag] })
+        arbiter.audioAdopted(tag: Self.firstTag)
+        _ = arbiter.statusReceived(id: idA, Self.status(idA, "Mac A", streaming: true))
+        engine.setGateMode(arbiter.gateMode)
+        #expect(arbiter.activeID == idA)
+        #expect(arbiter.gateMode == .locked(Self.firstTag))
+
+        // The user picks Mac B while Mac A still streams: B plays.
+        _ = arbiter.userConnect(id: idB)
+        engine.setGateMode(arbiter.gateMode)
+        #expect(arbiter.gateMode == .locked(Self.otherTag))
+        #expect(play(["A", "B"], until: Self.otherLevel), "Mac B does not play: \(engine.statsJSONLine() ?? "")")
+        #expect(adopted.withLock { $0 } == [Self.firstTag], "a Mac the arbiter let through is no adoption")
+
+        // The mic goes back on the active Mac's flow only.
+        #expect(engine.sendMic([Data("mic-b".utf8)], toSource: Self.otherTag))
+        #expect(macB.receive(prefix: "mic") == Data("mic-b".utf8))
+        #expect(macA.receive(prefix: "mic", timeout: 0.2) == nil)
+        #expect(!engine.sendMic([Data("mic-x".utf8)], toSource: 0x5555_5555))
+
+        // The user disconnects Mac B: the gate reopens (without A and B,
+        // which the user turned away), and Mac C, starting now, is adopted.
+        _ = arbiter.userDisconnect(id: idB)
+        engine.setGateMode(arbiter.gateMode)
+        #expect(arbiter.gateMode == .adoptAny(excluding: [Self.firstTag, Self.otherTag]))
+        #expect(play(["A", "B", "C"], until: Self.thirdLevel), "the gate did not reopen: \(engine.statsJSONLine() ?? "")")
+        #expect(waitUntil { adopted.withLock { $0 } == [Self.firstTag, thirdTag] })
+        arbiter.audioAdopted(tag: thirdTag)
+        engine.setGateMode(arbiter.gateMode)
+        #expect(arbiter.gateMode == .locked(thirdTag))
+
+        // Back to Mac A, the first one, which the old session kept for good.
+        _ = arbiter.userConnect(id: idA)
+        engine.setGateMode(arbiter.gateMode)
+        #expect(arbiter.gateMode == .locked(Self.firstTag))
+        #expect(play(["A", "B", "C"], until: Self.level), "Mac A does not play again: \(engine.statsJSONLine() ?? "")")
+    }
+
+    /// #19 on this engine: while playback is yielded to another app the
+    /// audio engine is stopped (no render calls) but the Mac's datagrams
+    /// keep arriving. The resume (`AudioOutput.start` → `restart`) must not
+    /// play that backlog, and the watchdog, reset on resume as
+    /// `PlaybackController` does, must not take the yielded time for a stall.
+    @Test func resumeAfterYieldPlaysFreshAudioWithoutAStall() throws {
+        let engine = try Self.startedEngine("yield")
+        engine.restart()
+        let sender = try LoopbackSender(port: try #require(engine.udpPort), ipv6: false)
+        let output = RenderTarget(frames: AudioFormat.samplesPerFrame)
+        let render = engine.makeRenderBlock()
+        var stream = Stream(tag: Self.firstTag, payload: Self.payload)
+        var watchdog = PlaybackWatchdog()
+        let clock = ContinuousClock()
+        let started = clock.now
+        func seconds() -> TimeInterval {
+            let elapsed = clock.now - started
+            return TimeInterval(elapsed.components.seconds) + TimeInterval(elapsed.components.attoseconds) / 1e18
+        }
+        var restarts = 0
+        func supervise() {
+            let stats = engine.jitterStats
+            let verdict = watchdog.evaluate(
+                now: seconds(), received: stats.received, played: stats.played, renderCalls: engine.renderCallCount)
+            if case .restart = verdict { restarts += 1 }
+        }
 
         var steps = 0
         while steps < 800, !output.isAt(Self.level) {
-            first.send(firstStream.next())
+            sender.send(stream.next())
             usleep(5_000)
             output.render(with: render)
+            if steps % 50 == 0 { supervise() }
             steps += 1
         }
-        #expect(output.isAt(Self.level), "first sender not adopted: \(engine.statsJSONLine())")
+        #expect(output.isAt(Self.level), "\(engine.statsJSONLine() ?? "")")
 
-        // The first Mac goes quiet: wait until every datagram it sent has
-        // landed (one frame each); then another one streams for 1 s.
-        #expect(waitUntil { engine.jitterStats.received == steps }, "\(engine.statsJSONLine())")
-        let receivedBefore = engine.jitterStats.received
-        var heardOther = false
-        for _ in 0..<200 {
-            other.send(otherStream.next())
+        // Yielded: the engine fades out and stops rendering; the watchdog is
+        // not fed; 1.5 s of other audio arrives meanwhile.
+        engine.beginFadeOut()
+        output.render(with: render)
+        var yielded = Stream(tag: Self.firstTag, payload: Self.otherPayload, startingAt: stream.sequence)
+        for _ in 0..<300 {
+            sender.send(yielded.next())
+            usleep(5_000)
+        }
+        let sent = steps + 300
+        #expect(waitUntil { engine.jitterStats.received >= sent }, "\(engine.statsJSONLine() ?? "")")
+
+        // Resume: what PlaybackController and AudioOutput do.
+        watchdog.reset()
+        engine.restart()
+        stream = Stream(tag: Self.firstTag, payload: Self.payload, startingAt: yielded.sequence)
+        var heardBacklog = false
+        steps = 0
+        while steps < 800, !output.isAt(Self.level) {
+            sender.send(stream.next())
             usleep(5_000)
             output.render(with: render)
-            if output.isAt(Self.otherLevel) { heardOther = true }
+            if output.left.contains(where: { abs($0 - Self.otherLevel) < 1e-4 }) { heardBacklog = true }
+            if steps % 50 == 0 { supervise() }
+            steps += 1
         }
-        #expect(!heardOther)
-        // Every datagram of the other Mac lands in the gate's drop count,
-        // and none in the jitter buffer.
-        #expect(waitUntil { engine.statsJSONLine().contains("\"foreignDropped\":200,") }, "\(engine.statsJSONLine())")
-        #expect(engine.jitterStats.received == receivedBefore, "\(engine.statsJSONLine())")
+        #expect(output.isAt(Self.level), "no audio after the resume: \(engine.statsJSONLine() ?? "")")
+        #expect(!heardBacklog, "the audio received while yielded was played")
+        supervise()
+        #expect(restarts == 0)
     }
 
     /// A stats tick costs ONE full `stats()` call however many readings it
@@ -118,8 +277,7 @@ struct RustPlaybackEngineTests {
     /// supervision read right after it reuses that snapshot. Reads outside a
     /// tick stay live. (The old code made one full call per reading.)
     @Test func aStatsTickMakesOneFullCall() throws {
-        let engine = try RustPlaybackEngine(
-            receiverID: "rust-engine-stats-test", advertisedName: "Rust stats test", latency: .low)
+        let engine = try Self.startedEngine("stats")
         let before = engine.fullStatsCalls
 
         // What `ReceiverModel.refreshStats` reads in one tick.
@@ -155,8 +313,7 @@ struct RustPlaybackEngineTests {
     /// an `AVAudioSourceNode` may be, it still renders, and the renderer
     /// goes away only with the last block.
     @Test func renderBlockKeepsTheRendererAlive() throws {
-        var engine: RustPlaybackEngine? = try RustPlaybackEngine(
-            receiverID: "rust-engine-lifetime-test", advertisedName: "Rust lifetime test", latency: .low)
+        var engine: RustPlaybackEngine? = try Self.startedEngine("lifetime")
         weak var renderer = engine?.render.renderer
         var render = engine?.makeRenderBlock()
         engine = nil
@@ -170,6 +327,14 @@ struct RustPlaybackEngineTests {
 
         render = nil
         #expect(renderer == nil)
+    }
+
+    private static func status(_ id: String, _ name: String, streaming: Bool) -> SourceStatus {
+        SourceStatus(
+            sourceID: id, name: name, sourceTag: SourceTag.make(sourceID: id), driverInstalled: true,
+            outputIsOurs: streaming, streamingToYou: streaming, streamingTo: streaming ? "iPhone" : nil,
+            audioPlaying: streaming, outputDeviceName: nil, volume: 1, muted: false, quality: .opus192,
+            usedBy: nil, problem: nil)
     }
 }
 
@@ -262,11 +427,13 @@ private func waitUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) -> Bo
 private struct Stream {
     let tag: UInt32
     let payload: Data
-    private var sequence: UInt32 = 0
+    /// The next frame's sequence number.
+    private(set) var sequence: UInt32
 
-    init(tag: UInt32, payload: Data) {
+    init(tag: UInt32, payload: Data, startingAt sequence: UInt32 = 0) {
         self.tag = tag
         self.payload = payload
+        self.sequence = sequence
     }
 
     mutating func next() -> Data {
@@ -327,7 +494,8 @@ private final class RenderTarget {
     }
 }
 
-/// A UDP socket sending to `127.0.0.1:port` or `[::1]:port`.
+/// A UDP socket sending to `127.0.0.1:port` or `[::1]:port`, like a Mac's
+/// audio socket (it also reads what comes back on that flow).
 private final class LoopbackSender {
     private let socket: Int32
     private var storage = sockaddr_storage()
@@ -357,6 +525,22 @@ private final class LoopbackSender {
 
     deinit { close(socket) }
 
+    /// The next datagram that comes back starting with `prefix` (keepalives
+    /// are skipped), or nil after `timeout` seconds.
+    func receive(prefix: String, timeout: TimeInterval = 5) -> Data? {
+        let deadline = Date().addingTimeInterval(timeout)
+        var buffer = [UInt8](repeating: 0, count: 2048)
+        var wait = timeval(tv_sec: 0, tv_usec: 20_000)
+        setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
+        while Date() < deadline {
+            let count = recv(socket, &buffer, buffer.count, 0)
+            guard count > 0 else { continue }
+            let data = Data(buffer[0..<count])
+            if data.starts(with: Data(prefix.utf8)) { return data }
+        }
+        return nil
+    }
+
     func send(_ data: Data) {
         let length = length
         _ = data.withUnsafeBytes { bytes in
@@ -368,4 +552,3 @@ private final class LoopbackSender {
         }
     }
 }
-#endif

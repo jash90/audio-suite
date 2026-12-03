@@ -3,11 +3,10 @@ import BridgeCore
 import Foundation
 
 /// Plays a `PlaybackEngine` through an `AVAudioSourceNode` (48 kHz stereo,
-/// deinterleaved Float32 render format). The engine supplies the render
-/// block and the playout state (the Swift engine: the jitter buffer read
-/// through a `PCMFrameReader`, with smooth concealment — fades and
-/// crossfades, never a hard step); this class owns the session and the
-/// `AVAudioEngine` for every engine.
+/// deinterleaved Float32 render format). The engine (`RustPlaybackEngine`)
+/// supplies the render block and the playout state, with smooth
+/// concealment (fades and crossfades, never a hard step); this class owns
+/// the session and the `AVAudioEngine`.
 ///
 /// Lifecycle is driven by `PlaybackController`: `start()` is idempotent in
 /// effect and safe to call again whenever the engine may have stopped (it

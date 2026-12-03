@@ -38,6 +38,15 @@ pub enum ReceiverEvent {
     Refused { peer: String },
     /// Audio now comes from another address (`None`: none adopted).
     SenderChanged { address: Option<String> },
+    /// The gate, open (`GateMode::AdoptAny`), adopted the stream with this
+    /// source tag by itself; the app's arbiter decides what it means (Swift
+    /// `UDPReceiver.onSourceAdopted`).
+    SourceAdopted { tag: u32 },
+    /// The UDP socket died (iOS can reclaim a suspended app's sockets) and
+    /// the session bound a new one, on this port: the same one when it was
+    /// free. Advertise it again (the old `NWListener` was recreated the
+    /// same way).
+    SocketRebound { port: u16 },
     /// The playout reader started playing another codec or frame size
     /// (also the first frame of a stream).
     CodecChanged { codec: Codec, frame_ms: u32, payload_bytes: u32 },

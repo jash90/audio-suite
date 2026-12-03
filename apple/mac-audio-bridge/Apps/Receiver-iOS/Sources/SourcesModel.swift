@@ -46,7 +46,7 @@ final class SourcesModel: ObservableObject {
 
     private var arbiter: SourceArbiter
     private var mediaRouter = MediaControlRouter()
-    private let receiver: UDPReceiver
+    private let receiver: RustPlaybackEngine
     private var browser: SourceBrowser?
     private var clients: [String: ControlClient] = [:]
     /// Generation of each current client; events of replaced ones are stale.
@@ -105,7 +105,7 @@ final class SourcesModel: ObservableObject {
     /// An adopted stream without a known Mac is let go after this silence.
     private static let unknownSilence: TimeInterval = 3
 
-    /// Stable per install; sent in the hello (and given to the Rust engine).
+    /// Stable per install; sent in the hello (and given to the receiver session).
     static let phoneID: String = {
         let defaults = UserDefaults.standard
         if let stored = defaults.string(forKey: phoneIDKey) { return stored }
@@ -114,7 +114,7 @@ final class SourcesModel: ObservableObject {
         return fresh
     }()
 
-    init(receiver: UDPReceiver) {
+    init(receiver: RustPlaybackEngine) {
         self.receiver = receiver
         let defaults = UserDefaults.standard
         let lastUsed = defaults.string(forKey: Self.lastIDKey).map { id in

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use audio_io::SystemClock;
 use bridge_core::{AudioCodec, AudioDatagram, AudioPacket, JitterBuffer, StreamProfile};
+use bridge_engine::voice_socket::expected_voice_marking;
 use bridge_engine::{UdpReceiver, UdpReceiverConfig};
 use bridge_proto::arbiter::SourceGateMode;
 use bridge_proto::keepalive::{KeepaliveFlags, ReceiverKeepalive};
@@ -194,4 +195,92 @@ fn a_taken_preferred_port_falls_back_to_an_ephemeral_one() {
     let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     sender.send_to(&datagram(1, StreamProfile::Lan, TAG), (Ipv4Addr::LOCALHOST, receiver.port())).unwrap();
     wait_for(|| buffer.stats().received == 1);
+}
+
+#[test]
+fn replies_go_back_on_the_flow_of_the_source_tag() {
+    let (receiver, buffer) = start(UdpReceiverConfig { keepalives: false, ..config() });
+    let target = SocketAddr::from((Ipv4Addr::LOCALHOST, receiver.port()));
+    let first = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let second = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    // Nothing streams yet: no flow to reply on.
+    assert!(!receiver.send_to_source(&[b"mic".to_vec()], TAG));
+
+    first.send_to(&datagram(1, StreamProfile::Lan, TAG), target).unwrap();
+    wait_for(|| buffer.stats().received == 1);
+    receiver.set_gate_mode(SourceGateMode::Locked(9));
+    second.send_to(&datagram(1, StreamProfile::Lan, 9), target).unwrap();
+    wait_for(|| buffer.stats().received == 2);
+
+    let received = |socket: &UdpSocket| {
+        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut bytes = [0u8; 64];
+        let (length, from) = socket.recv_from(&mut bytes).unwrap();
+        assert_eq!(from.port(), receiver.port());
+        bytes[..length].to_vec()
+    };
+    assert!(receiver.send_to_source(&[b"to-first".to_vec()], TAG));
+    assert!(receiver.send_to_source(&[b"to-second-a".to_vec(), b"to-second-b".to_vec()], 9));
+    // The mic leaves with the voice service class of the receive socket.
+    assert_eq!(receiver.reply_voice_marking(TAG), Some(expected_voice_marking()));
+    assert_eq!(receiver.reply_voice_marking(77), None);
+    assert_eq!(received(&first), b"to-first");
+    assert_eq!(received(&second), b"to-second-a");
+    assert_eq!(received(&second), b"to-second-b");
+    // A tag no flow carries: dropped.
+    assert!(!receiver.send_to_source(&[b"lost".to_vec()], 77));
+    first.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    let mut bytes = [0u8; 64];
+    assert!(first.recv_from(&mut bytes).is_err(), "nothing else reaches the first flow");
+}
+
+#[test]
+fn a_dead_socket_is_reported_and_rebound_on_the_same_port() {
+    let (mut receiver, buffer) = start(UdpReceiverConfig { keepalives: false, ..config() });
+    let port = receiver.port();
+    let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let target = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    sender.send_to(&datagram(1, StreamProfile::Lan, TAG), target).unwrap();
+    wait_for(|| buffer.stats().received == 1);
+    receiver.set_gate_mode(SourceGateMode::Locked(TAG));
+    assert!(!receiver.receive_failed());
+
+    // Every receive fails, as on a socket iOS reclaimed: reported, and
+    // nothing more is received.
+    receiver.inject_receive_failure();
+    wait_for(|| receiver.receive_failed());
+    sender.send_to(&datagram(2, StreamProfile::Lan, TAG), target).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(buffer.stats().received, 1);
+
+    // The rebind takes the same port and keeps the gate and the counters.
+    receiver.rebind().unwrap();
+    assert_eq!(receiver.port(), port);
+    // The new sockets carry the voice service class too.
+    assert!(receiver.voice_markings().iter().all(|m| *m == expected_voice_marking()));
+    assert!(!receiver.receive_failed());
+    sender.send_to(&datagram(3, StreamProfile::Lan, TAG), target).unwrap();
+    sender.send_to(&datagram(4, StreamProfile::Lan, 9), target).unwrap();
+    wait_for(|| buffer.stats().received == 2);
+    wait_for(|| receiver.counters().foreign == 1);
+    // The mic still goes back on the sender's flow.
+    assert!(receiver.send_to_source(&[b"mic".to_vec()], TAG));
+    sender.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut bytes = [0u8; 64];
+    let (length, from) = sender.recv_from(&mut bytes).unwrap();
+    assert_eq!((&bytes[..length], from.port()), (&b"mic"[..], port));
+    assert_eq!(receiver.reply_voice_marking(TAG), Some(expected_voice_marking()));
+}
+
+#[test]
+fn both_receive_sockets_carry_the_voice_service_class() {
+    // The Swift listener's `.interactiveVoice`: DSCP EF, and on Apple
+    // platforms SO_NET_SERVICE_TYPE = NET_SERVICE_TYPE_VO.
+    let (receiver, _) = start(UdpReceiverConfig { ipv6: true, ..config() });
+    let markings = receiver.voice_markings();
+    assert!(!markings.is_empty());
+    assert_eq!(markings.len(), receiver.local_addresses().len());
+    for marking in markings {
+        assert_eq!(marking, expected_voice_marking());
+    }
 }

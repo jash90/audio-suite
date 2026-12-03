@@ -12,14 +12,15 @@ it, and the Mac's volume keys control the iPhone loudness. See
 
 ```bash
 xcodegen generate
-xcodebuild -project MacAudioBridge.xcodeproj -scheme Sender -destination 'platform=macOS' build
+SUITECORE_VARIANT=none xcodebuild -project MacAudioBridge.xcodeproj -scheme Sender -destination 'platform=macOS' build
 xcodebuild -project MacAudioBridge.xcodeproj -scheme Receiver -destination 'generic/platform=iOS' build
 cd Packages/BridgeCore && swift test
 ```
 
-The receiver can also be built with the Rust engine (`apple/SuiteCore`) for A/B
-tests (Debug only, opt-in when generating the project): see
-[docs/rust-engine.md](docs/rust-engine.md).
+The receiver plays through the Rust engine (`apple/SuiteCore`). Build its
+XCFramework first, from the repository root: `scripts/build-suitecore.sh`. The
+Sender and Driver do not need it: `SUITECORE_VARIANT=none` resolves a stand-in
+package. See [docs/rust-engine.md](docs/rust-engine.md).
 
 Install the driver (sudo; builds the Driver scheme if needed):
 

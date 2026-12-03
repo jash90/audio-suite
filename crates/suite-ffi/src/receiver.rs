@@ -8,7 +8,7 @@
 //! audio thread.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::{JoinHandle, ThreadId};
@@ -28,16 +28,19 @@ use serde_json::Value;
 use crate::events::{translate, ReceiverEvent, ReceiverListener};
 use crate::render::Renderer;
 use crate::types::{
-    Codec, InternetQuality, LatencyMode, MediaCommand, NetworkKind, ReceiverConfig, ReceiverError, SourceInfo,
+    Codec, GateMode, InternetQuality, LatencyMode, MediaCommand, NetworkKind, ReceiverConfig, ReceiverError, SourceInfo,
     SourceTarget, StreamProfile, StreamQuality,
 };
 
 /// Event-thread tick: control events, sender and codec changes.
 const TICK: Duration = Duration::from_millis(20);
+/// Pause before trying again when a dead socket could not be rebound.
+const REBIND_RETRY: Duration = Duration::from_secs(1);
 /// Watchdog cadence (Swift `PlaybackController.superviseInterval`).
 const WATCHDOG_INTERVAL: f64 = 0.25;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    bridge_core::realtime::assert_may_block("suite-ffi session");
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -68,7 +71,8 @@ struct Inner {
     buffer: Arc<JitterBuffer>,
     renderer: Arc<Renderer>,
     udp: Mutex<Option<UdpReceiver>>,
-    port: u16,
+    /// The bound UDP port; changes only when a rebind cannot get it back.
+    port: AtomicU16,
     control: Mutex<ControlSlot>,
     state: Mutex<ControlState>,
     listener: Mutex<Option<Arc<dyn ReceiverListener>>>,
@@ -79,6 +83,9 @@ struct Inner {
     connect_on_status: bool,
     watchdog: bool,
     latency: Mutex<LatencyMode>,
+    /// Source tags the open gate adopted (UDP receive threads), reported on
+    /// the event thread as [`ReceiverEvent::SourceAdopted`].
+    adopted: Mutex<mpsc::Receiver<u32>>,
 }
 
 /// The changing parts of the control hello (Swift `SourcesModel.hello()`).
@@ -100,8 +107,8 @@ pub struct Receiver {
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
-/// A snapshot of the session for the UI and the A/B comparison with the
-/// Swift engine: the fields `ReceiverModel.refreshStats` / `logStats` read.
+/// A snapshot of the session for the UI: the fields the iOS
+/// `ReceiverModel.refreshStats` / `logStats` read.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct ReceiverStats {
     // Jitter buffer (cumulative counters since start, frames are 5 ms).
@@ -160,6 +167,9 @@ pub struct ReceiverStats {
     pub render_calls: u64,
     pub rendered_frames: u64,
     pub contended_renders: u64,
+    /// Playout slots concealed because the jitter buffer was locked when the
+    /// render callback asked (it never waits for the lock).
+    pub contended_pops: u64,
     pub max_render_us: f64,
     pub max_callback_gap_ms: f64,
     pub max_pop_us: f64,
@@ -211,6 +221,29 @@ impl Inner {
         lock(&self.udp).as_ref().and_then(UdpReceiver::current_sender)
     }
 
+    /// When the UDP socket died, binds a new one (the gate, the senders and
+    /// the counters carry over). `SocketRebound` on success, `Error` when
+    /// the bind failed (tried again after `REBIND_RETRY`).
+    fn rebind_if_dead(&self) -> Option<ReceiverEvent> {
+        let mut udp = lock(&self.udp);
+        let udp = udp.as_mut().filter(|udp| udp.receive_failed())?;
+        Some(match udp.rebind() {
+            Ok(()) => {
+                self.port.store(udp.port(), Ordering::Relaxed);
+                ReceiverEvent::SocketRebound { port: udp.port() }
+            }
+            Err(error) => ReceiverEvent::Error { message: format!("UDP socket rebind failed: {error}") },
+        })
+    }
+
+    /// Test hook: see [`UdpReceiver::inject_receive_failure`].
+    #[cfg(feature = "test-support")]
+    fn inject_receive_failure(&self) {
+        if let Some(udp) = lock(&self.udp).as_ref() {
+            udp.inject_receive_failure();
+        }
+    }
+
     /// Session bookkeeping for one control event (no listener calls here).
     fn note_control(&self, event: &ControlEvent) {
         let mut send_connect = false;
@@ -260,14 +293,24 @@ fn run_events(inner: Arc<Inner>) {
     let mut next_watch = WATCHDOG_INTERVAL;
     let mut sender: Option<SocketAddr> = None;
     let mut stream_key: Option<(Codec, usize)> = None;
+    let mut next_rebind = Instant::now();
     while !inner.stopping.load(Ordering::Relaxed) {
         let mut out = Vec::new();
+        if Instant::now() >= next_rebind {
+            if let Some(event) = inner.rebind_if_dead() {
+                if matches!(event, ReceiverEvent::Error { .. }) {
+                    next_rebind = Instant::now() + REBIND_RETRY;
+                }
+                out.push(event);
+            }
+        }
         let drained: Vec<ControlEvent> =
             lock(&inner.control).events.as_ref().map(|events| events.try_iter().collect()).unwrap_or_default();
         for event in &drained {
             inner.note_control(event);
             out.extend(translate(event));
         }
+        out.extend(lock(&inner.adopted).try_iter().map(|tag| ReceiverEvent::SourceAdopted { tag }));
         let current = inner.current_sender();
         if current != sender {
             sender = current;
@@ -317,6 +360,7 @@ impl Receiver {
         let mode = config.latency.into();
         let buffer = Arc::new(JitterBuffer::new(JitterBufferConfig::latency(mode)));
         let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
+        let (adopted_tx, adopted) = mpsc::channel();
         let udp = UdpReceiver::start(
             Arc::clone(&buffer),
             clock,
@@ -325,12 +369,16 @@ impl Receiver {
                 ipv6: config.ipv6,
                 expensive_path: config.expensive_path,
                 latency_mode: mode,
+                on_source_adopted: Some(Box::new(move |tag| {
+                    // The event thread is gone only once the session stops.
+                    let _ = adopted_tx.send(tag);
+                })),
                 ..Default::default()
             },
         )?;
         let renderer = Arc::new(Renderer::new(Arc::clone(&buffer)));
         let inner = Arc::new(Inner {
-            port: udp.port(),
+            port: AtomicU16::new(udp.port()),
             buffer,
             renderer,
             udp: Mutex::new(Some(udp)),
@@ -349,6 +397,7 @@ impl Receiver {
             connect_on_status: config.connect_on_status,
             watchdog: config.watchdog,
             latency: Mutex::new(config.latency),
+            adopted: Mutex::new(adopted),
         });
         let slot = match inner.start_control(&config.source) {
             Ok(slot) => slot,
@@ -409,8 +458,10 @@ impl Receiver {
     }
 
     /// The bound UDP port; the app advertises it as `_macaudiobridge._udp`.
+    /// It changes only after a rebind that could not get it back (see
+    /// [`ReceiverEvent::SocketRebound`]).
     pub fn udp_port(&self) -> u16 {
-        self.inner.port
+        self.inner.port.load(Ordering::Relaxed)
     }
 
     /// Replaces the control connection: closes the old one (sending
@@ -458,6 +509,48 @@ impl Receiver {
         }
         let hello = self.inner.hello();
         let _ = self.inner.with_client(|client| client.update_hello(hello));
+    }
+
+    /// Which streams (source tags) play: the app's source arbiter sets it
+    /// whenever the active Mac changes, so the session follows the Mac the
+    /// user picks and reopens when that Mac leaves (Swift
+    /// `UDPReceiver.setGateMode`). A newly let-through stream starts a fresh
+    /// sequence space in the jitter buffer.
+    pub fn set_gate_mode(&self, mode: GateMode) {
+        if let Some(udp) = lock(&self.inner.udp).as_ref() {
+            udp.set_gate_mode(mode.into());
+        }
+    }
+
+    /// The keepalive's expensive-path flag (cellular / hotspot asks the Mac
+    /// for the WAN profile), for an app that keeps its own control clients
+    /// and so never calls [`Receiver::update_hello`]. Also used in the next
+    /// hello of this session's own control client.
+    pub fn set_expensive_path(&self, expensive: bool) {
+        lock(&self.inner.hello_parts).expensive_path = expensive;
+        if let Some(udp) = lock(&self.inner.udp).as_ref() {
+            udp.set_expensive_path(expensive);
+        }
+    }
+
+    /// Sends the phone's mic datagrams (already encoded, `MABA` version 5)
+    /// back on the flow of the Mac streaming with `source_tag`, from the
+    /// session's own socket (Swift `UDPReceiver.sendMic`). False, nothing
+    /// sent, when no flow carries that tag or the session stopped.
+    pub fn send_mic(&self, datagrams: Vec<Vec<u8>>, source_tag: u32) -> bool {
+        lock(&self.inner.udp).as_ref().is_some_and(|udp| udp.send_to_source(&datagrams, source_tag))
+    }
+
+    /// The current stream profile (cheap: one relaxed load), which the mic
+    /// encoder follows.
+    pub fn stream_profile(&self) -> StreamProfile {
+        lock(&self.inner.udp).as_ref().map(|udp| udp.profile().into()).unwrap_or(StreamProfile::Lan)
+    }
+
+    /// Seconds since the last accepted audio (`None`: none yet), without the
+    /// cost of a full [`Receiver::stats`].
+    pub fn seconds_since_last_audio(&self) -> Option<f64> {
+        lock(&self.inner.udp).as_ref().and_then(UdpReceiver::seconds_since_last_audio)
     }
 
     /// "Use this Mac": asks the Mac to stream here.
@@ -581,6 +674,7 @@ impl Receiver {
             render_calls: renderer.render_calls(),
             rendered_frames: renderer.stream_counters().snapshot().frames_played,
             contended_renders: renderer.render_counters().contended.load(Ordering::Relaxed),
+            contended_pops: renderer.playout_shared().contended_pops(),
             max_render_us: timing.max_render.as_secs_f64() * 1e6,
             max_callback_gap_ms: timing.max_gap.as_secs_f64() * 1000.0,
             max_pop_us: renderer.playout_shared().max_pop().as_secs_f64() * 1e6,
@@ -643,6 +737,8 @@ impl Receiver {
         put("totalLatencyMs", tenths(buffer_ms + output_ms));
         put("renderCalls", Value::from(renderer.render_calls()));
         put("contendedRenders", Value::from(renderer.render_counters().contended.load(Ordering::Relaxed)));
+        put("contendedPops", Value::from(renderer.playout_shared().contended_pops()));
+        put("caughtUpPops", Value::from(renderer.playout_shared().caught_up_pops()));
         put("maxRenderMs", hundredths(timing.max_render.as_secs_f64() * 1000.0));
         put("maxCallbackGapMs", hundredths(timing.max_gap.as_secs_f64() * 1000.0));
         put("maxPopUs", Value::from((max_pop.as_secs_f64() * 1e6).round()));
@@ -667,5 +763,12 @@ impl Receiver {
 impl Drop for Receiver {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Receiver {
+    pub(crate) fn inject_receive_failure(&self) {
+        self.inner.inject_receive_failure();
     }
 }

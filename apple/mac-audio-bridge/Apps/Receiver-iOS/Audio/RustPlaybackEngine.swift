@@ -1,61 +1,160 @@
-// The Rust engine for A/B tests against the Swift one: Debug builds of the
-// `ReceiverRust` target only (see docs/rust-engine.md). The default
-// `Receiver` target and every release build compile this file to nothing.
-#if SUITECORE && DEBUG
 import AVFoundation
 import BridgeCore
 import dnssd
 import Foundation
 import os
 import SuiteCore
+import Synchronization
 
-/// Plays through SuiteCore (`crates/suite-ffi`): its `Receiver`
-/// owns the UDP socket, the jitter buffer, the Opus decoder and the playout
-/// reader, and `AudioOutput`'s render block pulls it with
-/// `suite_ffi_render`. Swift keeps the session, the `AVAudioEngine`, the
-/// interruption / route handling (`PlaybackController`, `AudioFocusPolicy`)
-/// and the watchdog: the session runs with `watchdog: false`, and the
-/// app's `PlaybackWatchdog` is fed with this engine's counters, so both A/B
-/// arms share one restart policy.
+/// The receiver's playback engine: SuiteCore (`crates/suite-ffi`, the
+/// Rust engine of this repository). Its session owns the UDP socket, the
+/// source gate, the jitter buffer, the Opus decoder and the playout reader,
+/// and `AudioOutput`'s render block pulls it with `suite_ffi_render`. Swift
+/// keeps the session, the `AVAudioEngine`, the interruption / route / audio
+/// focus handling (`PlaybackController`, `AudioFocusPolicy`), the watchdog
+/// (the session runs with `watchdog: false` and `PlaybackWatchdog` reads
+/// this engine's counters), the control connections and the source arbiter
+/// (`SourcesModel`, `SourceTarget.none` here), and the phone mic's capture
+/// and encoding (`MicrophoneModel`).
+///
+/// The arbiter drives the session's gate (`setGateMode`): the Mac the user
+/// picks plays, and the gate reopens when that Mac leaves; a stream the open
+/// gate adopts by itself is reported through `onSourceAdopted`. The mic's
+/// datagrams go back on the flow of the Mac that asked (`sendMic`).
+///
+/// The session starts in `start()` (the app's start), not at creation, so a
+/// failed start is a failed phase in the UI instead of a crash; before it,
+/// the render block plays silence and every reading is zero. Settings made
+/// before the start (gate, expensive path, latency) apply when it starts.
 ///
 /// SuiteCore and BridgeCore both define `StreamQuality`, `StreamProfile`
 /// and `StreamPath`, so SuiteCore types are qualified here and SuiteCore is
-/// imported nowhere else.
-///
-/// What the Rust session does not do (yet): follow the source arbiter, the
-/// phone mic, and the voice traffic class on its socket. Its gate locks onto
-/// the first stream (source tag) it hears, and SuiteCore has no call to
-/// reopen it, so every other tag is dropped for the engine's lifetime (the
-/// app's launch). The Swift engine's gate locks the same way, but
-/// `SourcesModel` re-sets it from the arbiter. The control connections stay
-/// in `SourcesModel` (`SourceTarget.none`).
+/// imported nowhere else in the app.
 final class RustPlaybackEngine: PlaybackEngine, @unchecked Sendable {
-    private let receiver: SuiteCore.Receiver
-    /// The renderer and its `suite_ffi_render` handle. Every render block
-    /// holds it too, so the renderer outlives any `AVAudioSourceNode` that
-    /// can still call the block, whoever releases this engine first.
-    let render: RenderHandle
+    /// The renderer the render blocks pull, once the session has started.
+    /// Every render block holds it too, so the renderer outlives any
+    /// `AVAudioSourceNode` that can still call a block, whoever releases
+    /// this engine first.
+    let render = RenderSlot()
+    private let receiverID: String
+    private let advertisedName: String
+    private let events = RustEventRelay()
 
-    /// Binds the UDP socket (49000, else any port; see `udpPort`) and starts
-    /// the session's keepalive and event threads.
-    init(receiverID: String, advertisedName: String, latency: JitterLatencyMode) throws {
-        var config = defaultReceiverConfig(receiverId: receiverID, advertisedName: advertisedName)
-        config.latency = Self.latencyMode(latency)
-        config.watchdog = false
-        config.source = .none
-        receiver = try SuiteCore.Receiver.start(config: config, listener: RustEventLogger())
-        render = RenderHandle(receiver.renderer())
+    /// Guards `receiver` and the settings applied at the start; never held
+    /// across a call into the session (`withSession` copies the reference).
+    private let sessionLock = NSLock()
+    private var receiver: SuiteCore.Receiver?
+    private var gateMode: SourceGateMode = .adoptAny(excluding: [])
+    private var expensivePath = false
+    private var latency: JitterLatencyMode
+
+    init(receiverID: String, advertisedName: String, latency: JitterLatencyMode) {
+        self.receiverID = receiverID
+        self.advertisedName = advertisedName
+        self.latency = latency
     }
 
     deinit {
-        receiver.stop()
+        sessionLock.withLock { receiver }?.stop()
     }
 
-    /// The bound UDP port, advertised as `_macaudiobridge._udp`.
-    var udpPort: UInt16 { receiver.udpPort() }
+    /// Binds the UDP socket (49000, else any free port; see `udpPort`) and
+    /// starts the session's keepalive and event threads. A no-op once
+    /// started.
+    func start() throws {
+        try sessionLock.withLock {
+            guard receiver == nil else { return }
+            var config = defaultReceiverConfig(receiverId: receiverID, advertisedName: advertisedName)
+            config.latency = Self.latencyMode(latency)
+            config.expensivePath = expensivePath
+            config.watchdog = false
+            config.source = .none
+            let session = try SuiteCore.Receiver.start(config: config, listener: events)
+            session.setGateMode(mode: Self.gateMode(gateMode))
+            receiver = session
+            render.install(session.renderer())
+        }
+    }
+
+    /// The live session, without holding the lock during the call.
+    private func withSession<T>(_ body: (SuiteCore.Receiver) -> T) -> T? {
+        sessionLock.withLock { receiver }.map(body)
+    }
+
+    /// The bound UDP port, advertised as `_macaudiobridge._udp` (nil before
+    /// the start).
+    var udpPort: UInt16? { withSession { $0.udpPort() } }
 
     /// SuiteCore's version string, for the log.
     static var version: String { engineVersion() }
+
+    // MARK: - Sources, network and mic
+
+    /// Called on the session's event thread when the open gate adopted a
+    /// stream (its source tag); the receiver hops to the main actor.
+    var onSourceAdopted: (@Sendable (UInt32) -> Void)? {
+        get { events.onSourceAdopted }
+        set { events.onSourceAdopted = newValue }
+    }
+
+    /// Called on the session's event thread after it replaced a dead UDP
+    /// socket, with the port it bound (the same one when it was free).
+    var onSocketRebound: (@Sendable (UInt16) -> Void)? {
+        get { events.onSocketRebound }
+        set { events.onSocketRebound = newValue }
+    }
+
+    /// Which source tags play (from the arbiter, main actor).
+    func setGateMode(_ mode: SourceGateMode) {
+        let session = sessionLock.withLock {
+            gateMode = mode
+            return receiver
+        }
+        session?.setGateMode(mode: Self.gateMode(mode))
+    }
+
+    /// Tells the sender (in every keepalive) that this phone is on an
+    /// expensive path (cellular / hotspot), which selects the WAN profile.
+    func setExpensivePath(_ expensive: Bool) {
+        let session = sessionLock.withLock {
+            expensivePath = expensive
+            return receiver
+        }
+        session?.setExpensivePath(expensive: expensive)
+    }
+
+    /// Latency mode of the jitter buffer (applied at once, and to later
+    /// LAN / WAN retunes).
+    func setLatencyMode(_ mode: JitterLatencyMode) {
+        let session = sessionLock.withLock {
+            latency = mode
+            return receiver
+        }
+        session?.setLatencyMode(mode: Self.latencyMode(mode))
+    }
+
+    /// Seconds since the last accepted audio datagram (nil = none yet).
+    func secondsSinceLastAudio() -> TimeInterval? {
+        withSession { $0.secondsSinceLastAudio() } ?? nil
+    }
+
+    /// The stream profile the Mac sends (the mic encoder follows it). Called
+    /// from the mic's send queue.
+    var profile: BridgeCore.StreamProfile {
+        withSession { $0.streamProfile() == .wan ? BridgeCore.StreamProfile.wan : .lan } ?? .lan
+    }
+
+    /// Sends the phone's mic datagrams back on the flow of the Mac with
+    /// source tag `tag` (the reply direction of its stream, like the
+    /// keepalives: no new port, works through NAT and the tailnet). Dropped
+    /// when that Mac is not streaming to us right now. Called from the mic's
+    /// send queue.
+    @discardableResult
+    func sendMic(_ datagrams: [Data], toSource tag: UInt32) -> Bool {
+        withSession { $0.sendMic(datagrams: datagrams, sourceTag: tag) } ?? false
+    }
+
+    // MARK: - Stats
 
     /// Full `receiver.stats()` calls made so far (each takes the UDP and
     /// jitter-buffer mutexes the render thread's `pop` uses).
@@ -67,15 +166,17 @@ final class RustPlaybackEngine: PlaybackEngine, @unchecked Sendable {
     private var pinned: SuiteCore.ReceiverStats?
     private var latest: (stats: SuiteCore.ReceiverStats, at: ContinuousClock.Instant)?
 
-    /// The pinned snapshot inside `withStatsSnapshot`, else a fresh full call.
-    func stats() -> SuiteCore.ReceiverStats {
+    /// The pinned snapshot inside `withStatsSnapshot`, else a fresh full
+    /// call (nil before the start).
+    func stats() -> SuiteCore.ReceiverStats? {
         if let pinned = statsLock.withLock({ pinned }) { return pinned }
         return fetchStats()
     }
 
-    private func fetchStats() -> SuiteCore.ReceiverStats {
+    private func fetchStats() -> SuiteCore.ReceiverStats? {
+        guard let session = sessionLock.withLock({ receiver }) else { return nil }
         statsLock.withLock { fullCalls += 1 }
-        return receiver.stats()
+        return session.stats()
     }
 
     /// Serves every `stats()` / `jitterStats` / `concealmentStats` /
@@ -91,7 +192,8 @@ final class RustPlaybackEngine: PlaybackEngine, @unchecked Sendable {
             snapshot = reusable.stats
         } else {
             let taken = ContinuousClock.now
-            snapshot = fetchStats()
+            guard let fresh = fetchStats() else { return try body() }
+            snapshot = fresh
             statsLock.withLock { latest = (snapshot, taken) }
         }
         statsLock.withLock { pinned = snapshot }
@@ -99,18 +201,17 @@ final class RustPlaybackEngine: PlaybackEngine, @unchecked Sendable {
         return try body()
     }
 
-    /// One JSON stats line (desktop receiver keys, `"engine": "rust"`).
-    /// Starts new windows for the per-line maxima: call it at 1 Hz only.
-    func statsJSONLine() -> String { receiver.statsJsonLine() }
-
-    func setLatencyMode(_ mode: JitterLatencyMode) {
-        receiver.setLatencyMode(mode: Self.latencyMode(mode))
-    }
+    /// One JSON stats line (desktop receiver keys, `"engine": "rust"`; nil
+    /// before the start). Starts new windows for the per-line maxima: call
+    /// it at 1 Hz only.
+    func statsJSONLine() -> String? { withSession { $0.statsJsonLine() } }
 
     // MARK: - PlaybackEngine
 
-    /// Holds `render` (and so the renderer) for the block's lifetime. On the
-    /// render thread it only reads the handle: no UniFFI call runs there.
+    /// Holds `render` (and so the renderer, once installed) for the block's
+    /// lifetime. On the render thread it only loads the handle: no UniFFI
+    /// call runs there. Before the start the handle is 0, which renders
+    /// silence.
     func makeRenderBlock() -> AVAudioSourceNodeRenderBlock {
         let render = render
         return { _, _, frameCount, audioBufferList in
@@ -133,25 +234,25 @@ final class RustPlaybackEngine: PlaybackEngine, @unchecked Sendable {
     }
 
     func restart() {
-        render.renderer.restart()
+        render.renderer?.restart()
     }
 
     func beginFadeOut() {
-        render.renderer.beginFadeOut()
+        render.renderer?.beginFadeOut()
     }
 
-    var renderCallCount: Int { Int(clamping: render.renderer.renderCalls()) }
+    var renderCallCount: Int { render.renderer.map { Int(clamping: $0.renderCalls()) } ?? 0 }
 
-    var partiallyPlayedFrames: Double { render.renderer.partiallyPlayedFrames() }
+    var partiallyPlayedFrames: Double { render.renderer?.partiallyPlayedFrames() ?? 0 }
 
-    var jitterStats: JitterBufferStats { Self.jitterStats(stats()) }
+    var jitterStats: JitterBufferStats { stats().map(Self.jitterStats) ?? JitterBufferStats() }
 
-    var concealmentStats: ConcealmentStats { Self.concealmentStats(stats()) }
+    var concealmentStats: ConcealmentStats { stats().map(Self.concealmentStats) ?? ConcealmentStats() }
 
-    var playoutStream: PlayoutStream? { Self.playoutStream(stats()) }
+    var playoutStream: PlayoutStream? { stats().flatMap(Self.playoutStream) }
 
     func setOutputLatency(ioBuffer: TimeInterval, output: TimeInterval) {
-        render.renderer.setOutputLatency(ioBufferMs: ioBuffer * 1000, outputLatencyMs: output * 1000)
+        render.renderer?.setOutputLatency(ioBufferMs: ioBuffer * 1000, outputLatencyMs: output * 1000)
     }
 
     // MARK: - Mapping to the BridgeCore types the UI and the watchdog read
@@ -215,6 +316,13 @@ final class RustPlaybackEngine: PlaybackEngine, @unchecked Sendable {
         }
     }
 
+    static func gateMode(_ mode: SourceGateMode) -> SuiteCore.GateMode {
+        switch mode {
+        case .locked(let tag): .locked(tag: tag)
+        case .adoptAny(let excluding): .adoptAny(excluding: excluding.sorted())
+        }
+    }
+
     private static func latencyMode(_ mode: JitterLatencyMode) -> SuiteCore.LatencyMode {
         switch mode {
         case .low: .low
@@ -224,24 +332,56 @@ final class RustPlaybackEngine: PlaybackEngine, @unchecked Sendable {
     }
 }
 
-/// The Rust renderer plus the raw `suite_ffi_render` handle, which is
-/// valid only while `renderer` is alive: whoever holds this keeps it so.
-final class RenderHandle: Sendable {
-    let renderer: SuiteCore.Renderer
-    let value: UInt64
+/// The Rust renderer, installed once when the session starts, plus the raw
+/// `suite_ffi_render` handle (0 until then, which renders silence). The
+/// renderer is never removed, so the handle stays valid for as long as this
+/// object lives: whoever holds it keeps the renderer alive.
+final class RenderSlot: Sendable {
+    private let handle = Atomic<UInt64>(0)
+    private let installed = Mutex<SuiteCore.Renderer?>(nil)
 
-    init(_ renderer: SuiteCore.Renderer) {
-        self.renderer = renderer
-        value = renderer.renderHandle()
+    /// The renderer, nil before the session started.
+    var renderer: SuiteCore.Renderer? { installed.withLock { $0 } }
+
+    /// The handle the render thread passes to `suite_ffi_render`.
+    var value: UInt64 { handle.load(ordering: .acquiring) }
+
+    /// Keeps `renderer` first, then publishes its handle. Once only.
+    func install(_ renderer: SuiteCore.Renderer) {
+        let fresh = installed.withLock { current -> Bool in
+            guard current == nil else { return false }
+            current = renderer
+            return true
+        }
+        if fresh { handle.store(renderer.renderHandle(), ordering: .releasing) }
     }
 }
 
-/// Logs the session's events. Called on the session's event thread.
-private final class RustEventLogger: SuiteCore.ReceiverListener {
+/// The session's listener: logs its events and forwards gate adoptions and
+/// socket rebinds. Called on the session's event thread.
+private final class RustEventRelay: SuiteCore.ReceiverListener, @unchecked Sendable {
     private let logger = Logger(subsystem: "dev.jash90.MacAudioBridge", category: "rust-engine")
+    private let lock = NSLock()
+    private var adoptionHandler: (@Sendable (UInt32) -> Void)?
+    private var reboundHandler: (@Sendable (UInt16) -> Void)?
+
+    var onSourceAdopted: (@Sendable (UInt32) -> Void)? {
+        get { lock.withLock { adoptionHandler } }
+        set { lock.withLock { adoptionHandler = newValue } }
+    }
+
+    var onSocketRebound: (@Sendable (UInt16) -> Void)? {
+        get { lock.withLock { reboundHandler } }
+        set { lock.withLock { reboundHandler = newValue } }
+    }
 
     func onEvent(event: SuiteCore.ReceiverEvent) {
         switch event {
+        case .sourceAdopted(let tag):
+            onSourceAdopted?(tag)
+        case .socketRebound(let port):
+            logger.warning("rust engine: UDP socket died, rebound on port \(port)")
+            onSocketRebound?(port)
         case .senderChanged(let address):
             logger.notice("rust engine: sender changed (\(address == nil ? "none" : "adopted", privacy: .public))")
         case .codecChanged(let codec, let frameMs, let payloadBytes):
@@ -259,15 +399,14 @@ private final class RustEventLogger: SuiteCore.ReceiverListener {
 
 /// Registers `_macaudiobridge._udp` on the Rust engine's UDP port with
 /// `DNSServiceRegister` (an `NWListener` can only advertise its own port)
-/// and reports the state to `ReceiverAdvertisement`, like `UDPReceiver`
-/// does for its listener. Same instance name and TXT record as the Swift
-/// path. Callbacks arrive on the main queue.
+/// and reports the state to `ReceiverAdvertisement`: the instance name
+/// `ReceiverIdentity.serviceName()` and the protocol version in the TXT
+/// record. Callbacks arrive on the main queue.
 ///
 /// A failed registration (at the call or later in the callback, e.g. the
 /// daemon restarted, or Local Network access granted only later) is retried
 /// after 1, 2, 4, 8 and 16 s, then every 30 s until it succeeds or `stop`
-/// cancels it, as `UDPReceiver` recreates a failed listener for as long as
-/// it runs. A success resets the backoff. Without the retry the Mac could
+/// cancels it. A success resets the backoff. Without the retry the Mac could
 /// not find the phone until the app was reopened.
 @MainActor
 final class RustServiceAdvertiser {
@@ -497,4 +636,3 @@ private func rustServiceRegisterReply(
         owner?.registered(token: token, name: registeredName, added: added)
     }
 }
-#endif

@@ -251,6 +251,28 @@ impl From<StallReason> for StallKind {
     }
 }
 
+/// Which audio streams (source tags) the session lets through: the app's
+/// source arbiter sets it (Swift `SourceArbiter.gateMode`), as it did for the
+/// Swift `UDPReceiver`. A session starts with `AdoptAny` and no exclusions.
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+pub enum GateMode {
+    /// Only this Mac's stream (the active source).
+    Locked { tag: u32 },
+    /// No Mac is active: adopt the first stream whose tag is not excluded
+    /// (Macs the user released or disconnected), reported as
+    /// [`crate::ReceiverEvent::SourceAdopted`].
+    AdoptAny { excluding: Vec<u32> },
+}
+
+impl From<GateMode> for bridge_proto::arbiter::SourceGateMode {
+    fn from(mode: GateMode) -> Self {
+        match mode {
+            GateMode::Locked { tag } => Self::Locked(tag),
+            GateMode::AdoptAny { excluding } => Self::AdoptAny { excluding: excluding.into_iter().collect() },
+        }
+    }
+}
+
 /// Where the control connection goes.
 ///
 /// Discovery stays on the platform: iOS browses with `NWBrowser` (raw

@@ -233,8 +233,8 @@ public struct JitterBufferStats: Sendable, Equatable {
     public var delayP99Seconds: Double = 0
     public var delayMaxSeconds: Double = 0
 
-    /// All zero. The app builds one from another engine's counters (the
-    /// debug Rust engine, `RustPlaybackEngine`).
+    /// All zero. The receiver app builds one from its Rust engine's counters
+    /// (`RustPlaybackEngine`).
     public init() {}
 }
 

@@ -94,8 +94,10 @@ command -v xcodegen >/dev/null || { echo "xcodegen is needed (brew install xcode
 rm -rf "$XC_DERIVED/Build/Products"
 for scheme in Driver MediaRemoteAdapter; do
     # The source paths are mapped like the Rust build's, so no home path
-    # ends up in the binaries (checked below).
-    xcodebuild -project "$APPLE/MacAudioBridge.xcodeproj" -scheme "$scheme" -configuration Release \
+    # ends up in the binaries (checked below). Neither target links
+    # SuiteCore, so the project resolves its stand-in and needs no
+    # XCFramework (apple/SuiteCore/Package.swift).
+    SUITECORE_VARIANT=none xcodebuild -project "$APPLE/MacAudioBridge.xcodeproj" -scheme "$scheme" -configuration Release \
         -derivedDataPath "$XC_DERIVED" CODE_SIGNING_ALLOWED=NO \
         OTHER_CFLAGS="\$(inherited) -ffile-prefix-map=$ROOT=/src" \
         build >"$CARGO_TARGET_DIR/tray-xcode-$scheme.log" 2>&1 \

@@ -68,6 +68,14 @@ pub fn start_test_tone(port: u16, frames: u32, opus_frames: u32) {
     });
 }
 
+/// Makes every receive on the session's UDP socket fail, as on a socket
+/// iOS reclaimed; the session then rebinds it and reports
+/// [`crate::ReceiverEvent::SocketRebound`].
+#[uniffi::export]
+pub fn inject_receive_failure(receiver: Arc<crate::Receiver>) {
+    receiver.inject_receive_failure();
+}
+
 /// A fake Mac control server on loopback: accepts connections, answers
 /// each hello with a status named `name`, and records the message types it
 /// receives ("hello", "setVolume", ...).

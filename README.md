@@ -28,7 +28,7 @@ handoff (both clean-room), for macOS, Windows, Linux, iOS and Android.
   `apple/mac-audio-bridge/ThirdParty` (libASPL: MIT, mediaremote-adapter:
   BSD-3-Clause, libopus: BSD).
 - [`apple/SuiteCore`](apple/SuiteCore): the Swift package around the
-  `suite-ffi` XCFramework, for the iOS receiver's Rust playback engine.
+  `suite-ffi` XCFramework: the iOS receiver's playback engine.
 
 ## Checks
 
