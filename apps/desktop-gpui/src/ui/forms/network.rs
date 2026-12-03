@@ -18,8 +18,7 @@ use gpui_kit::TestSupportExt as _;
 
 use crate::core::command::Command;
 use crate::core::network::{network_vm, peer_title, NetworkVm, PeerVm};
-use crate::core::status::Status;
-use crate::ui::forms::{choices, command_button, heading, note, step_row};
+use crate::ui::forms::{command_button, heading, note, segmented, step_row};
 use crate::ui::model::AppModel;
 use crate::ui::theme::{hsla, tokens};
 use crate::ui::widgets::{run_command, status_glyph};
@@ -139,13 +138,7 @@ impl Render for NetworkForm {
             (None, _) => "None: the stream goes to the receivers on the network.".to_owned(),
         };
         let peers = vm.peers.iter().enumerate().map(|(i, peer)| {
-            let status = if peer.chosen {
-                Status::Ok
-            } else if peer.online {
-                Status::Info
-            } else {
-                Status::Off
-            };
+            let status = peer.status();
             div()
                 .id(ElementId::Name(format!("peer-{i}").into()))
                 .role(Role::ListItem)
@@ -269,7 +262,7 @@ impl Render for NetworkForm {
             )
             .when(!vm.internet_qualities.is_empty(), |d| {
                 d.child(heading("internet-quality", "Internet quality", &t))
-                    .child(choices(
+                    .child(segmented(
                         &model,
                         "internet-quality",
                         "Internet quality",

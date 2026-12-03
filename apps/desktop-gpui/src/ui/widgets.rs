@@ -162,6 +162,8 @@ pub fn banner(id: impl Into<ElementId>, status: Status, title: impl Into<SharedS
         .child(status_glyph(status, tokens, 14.))
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(2.))

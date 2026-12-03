@@ -27,6 +27,18 @@ pub struct PeerVm {
     pub command: Command,
 }
 
+impl PeerVm {
+    /// The glyph of this peer's row: "online" for the chosen peer and for
+    /// any peer that answers, "off" for one that does not.
+    pub fn status(&self) -> Status {
+        if self.chosen || self.online {
+            Status::Ok
+        } else {
+            Status::Off
+        }
+    }
+}
+
 /// The Network area.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NetworkVm {
@@ -245,13 +257,7 @@ pub fn fallback_section(snapshot: &Snapshot) -> FallbackSection {
         ));
     }
     for (i, peer) in vm.peers.iter().enumerate() {
-        let status = if peer.chosen {
-            Status::Ok
-        } else if peer.online {
-            Status::Info
-        } else {
-            Status::Off
-        };
+        let status = peer.status();
         let r = row(
             format!("peer-{i}"),
             Area::Network,
@@ -322,6 +328,17 @@ pub mod tests {
     use crate::core::view_model::tests::rich_snapshot;
     use suite_desktop_core::model::Choice;
     use suite_desktop_core::peers::PeerView;
+
+    #[test]
+    fn an_online_peer_is_ok_and_an_offline_one_is_off() {
+        let vm = network_vm(&network_snapshot());
+        let online = vm.peers.iter().find(|p| p.online).unwrap();
+        let offline = vm.peers.iter().find(|p| !p.online).unwrap();
+        assert_eq!((online.status(), offline.status()), (Status::Ok, Status::Off));
+        let section = fallback_section(&network_snapshot());
+        let glyphs: Vec<_> = section.rows.iter().filter(|r| r.id.starts_with("peer-")).map(|r| r.status).collect();
+        assert!(!glyphs.contains(&Status::Info), "no peer row shows the info glyph: {glyphs:?}");
+    }
 
     /// Tailscale on, two peers (fake tailnet: invented names, CGNAT test
     /// addresses), Internet qualities offered.

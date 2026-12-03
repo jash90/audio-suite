@@ -121,6 +121,8 @@ impl Shell {
             self.size_only = true;
             self.content = view;
             self.content_focus = focus;
+            // The old look's handle is gone with it: keys must reach the new one.
+            window.focus(&self.content_focus, cx);
             self.apply_theme(window, cx);
             // The new look's size (GPUI can resize an open window, not move it;
             // the place comes back when the window next opens).
@@ -154,6 +156,23 @@ impl Shell {
         });
         self.palette = Some((palette, subscription));
         cx.notify();
+    }
+
+    /// The key bindings sit on this shell's element, and GPUI looks for a
+    /// key's bindings from the focused element up. Focus that is outside
+    /// the shell (nothing focused, or the focused element gone after a
+    /// re-render) would leave ⌘K and every other shortcut dead, in every
+    /// look, so it is put back: on the palette while it is open, else on
+    /// the look. A sheet owns focus while it is open and is left alone.
+    fn keep_keys_working(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus.contains_focused(window, cx) || window.has_active_dialog(cx) {
+            return;
+        }
+        let target = match &self.palette {
+            Some((palette, _)) => palette.read(cx).focus_handle(cx),
+            None => self.content_focus.clone(),
+        };
+        cx.defer_in(window, move |_, window, cx| window.focus(&target, cx));
     }
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -195,7 +214,8 @@ fn confirm(model: Entity<AppModel>, command: Command, window: &mut Window, cx: &
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_keys_working(window, cx);
         let t = theme::tokens(cx);
         div()
             .id("shell")

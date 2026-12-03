@@ -13,6 +13,7 @@ use crate::core::command::{Area, Command};
 use crate::core::fallback::fallback_sections;
 use crate::core::keymap::{display, shortcut_for};
 use crate::core::status::Status;
+use crate::ui::forms::segmented;
 use crate::ui::theme::{hsla, Tokens};
 use crate::ui::widgets::{banner, fallback_row, kbd, run_command, status_glyph};
 
@@ -100,7 +101,7 @@ impl CommandCentre {
                 .items_center()
                 .px(px(14.))
                 .pt(px(10.))
-                .child(div().flex_1().child(muted(format!("{} lines · {} need a look", f.feed.events().len(), f.feed.needs_look()), t)))
+                .child(div().flex_1().min_w_0().child(muted(f.feed.summary(), t)))
                 .child(self.command_button("mark-all-done", "Mark all done", Command::MarkAllDone).ghost())
                 .into_any_element(),
         );
@@ -273,6 +274,7 @@ impl CommandCentre {
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(2.))
@@ -288,12 +290,9 @@ impl CommandCentre {
                         )
                         .child(muted(send.detail.clone(), t)),
                 )
-                .child(
-                    self.command_button("send-toggle", send.toggle_label.clone(), send.toggle_command.clone())
-                        .primary()
-                        .loading(f.busy)
-                        .disabled(!send.toggle_enabled),
-                ),
+                // The toggle is not repeated here: the title bar always has
+                // it (with its key), and a long label ("Switch back to ...")
+                // does not fit beside the headline.
         );
         if let Some(auto) = &send.automatic {
             let mut card = div()
@@ -312,6 +311,7 @@ impl CommandCentre {
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(2.))
@@ -366,7 +366,7 @@ impl CommandCentre {
                     run_command(&this.model, command.clone(), cx);
                 }))
                 .child(div().w(px(14.)).text_color(hsla(t.accent_text)).child(if option.selected { "●" } else { "○" }))
-                .child(div().flex_1().child(option.label.clone()))
+                .child(div().flex_1().min_w_0().child(option.label.clone()))
                 .children(option.note.map(|n| muted(n, t)))
         });
         col.child(div().id("devices").role(Role::RadioGroup).aria_label("Send from").flex().flex_col().children(devices))
@@ -406,11 +406,6 @@ impl CommandCentre {
     fn send_inspector(&self, f: &Frame, _cx: &mut Context<Self>) -> AnyElement {
         let t = &f.t;
         let send = &f.send;
-        let segmented = |id: &str, options: &[crate::core::view_model::OptionVm]| {
-            div().id(ElementId::Name(id.to_owned().into())).role(Role::RadioGroup).flex().flex_wrap().gap(px(4.)).children(options.iter().enumerate().map(|(i, o)| {
-                self.command_button(&format!("{id}-{i}"), o.label.clone(), o.command.clone()).ghost().toggled(o.selected)
-            }))
-        };
         let mute_keys = shortcut_for(&Command::ToggleMute).map(display).unwrap_or_default();
         let model = self.model.clone();
         let media = send.media_control;
@@ -418,9 +413,9 @@ impl CommandCentre {
             .flex()
             .flex_col()
             .child(heading("Stream to", t))
-            .child(segmented("receiver", &send.receivers))
+            .child(segmented(&self.model, "receiver", "Stream to", &send.receivers))
             .child(heading("Quality", t))
-            .child(segmented("quality", &send.qualities))
+            .child(segmented(&self.model, "quality", "Quality", &send.qualities))
             .child(heading("Volume", t))
             .child(
                 div()

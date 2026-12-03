@@ -55,7 +55,15 @@ pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> AnyElement {
             .items_center()
             .gap(px(8.))
             .child(status_glyph(vm.status, t, 13.))
-            .child(div().flex_1().flex().flex_col().child(vm.headline.clone()).when(!vm.detail.is_empty(), |d| d.child(muted(vm.detail.clone(), t))))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(vm.headline.clone())
+                    .when(!vm.detail.is_empty(), |d| d.child(div().id("handoff-detail").test_support().child(muted(vm.detail.clone(), t)))),
+            )
             .into_any_element(),
     ];
     if !vm.ready {

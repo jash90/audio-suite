@@ -27,6 +27,10 @@ pub(crate) fn open(cx: &mut TestAppContext, look: LookId) -> Opened {
 }
 
 pub(crate) fn open_with(cx: &mut TestAppContext, look: LookId, automatic: bool) -> Opened {
+    open_sized(cx, look, automatic, (1200., 800.))
+}
+
+pub(crate) fn open_sized(cx: &mut TestAppContext, look: LookId, automatic: bool, (width, height): (f32, f32)) -> Opened {
     cx.update(crate::ui::app::init);
     let backend = Arc::new(crate::core::demo::backend(Some("1.0"), automatic));
     let model = cx.new(|_| AppModel::new(backend, WindowSettingsStore::memory()));
@@ -34,7 +38,7 @@ pub(crate) fn open_with(cx: &mut TestAppContext, look: LookId, automatic: bool) 
     let shell_model = model.clone();
     let (window, shell) = cx
         .update(|cx| {
-            let bounds = Bounds { origin: Point::default(), size: size(px(1200.), px(800.)) };
+            let bounds = Bounds { origin: Point::default(), size: size(px(width), px(height)) };
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
             gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Shell::new(shell_model, window, cx)))
         })
@@ -272,4 +276,137 @@ fn a_look_switch_keeps_the_new_looks_saved_place(cx: &mut TestAppContext) {
     let kept = o.model.read_with(cx, |m, _| m.window_place(LookId::PlainList)).unwrap();
     assert_eq!((kept.x, kept.y), (900., 80.), "the switch and the resize do not move its place");
     assert_eq!((kept.width, kept.height), (600., 700.), "but its size follows");
+}
+
+#[gpui::test]
+fn a_shortcut_works_in_every_look_whatever_had_focus(cx: &mut TestAppContext) {
+    for look in LookId::ALL {
+        let o = open(cx, look);
+        // Focus gone (the focused element left the tree, or was never in it).
+        cx.update_window(o.window, |_, window, cx| window.blur(cx)).unwrap();
+        cx.update_window(o.window, |_, window, cx| window.render_frame(cx)).unwrap();
+        cx.run_until_parked();
+        cx.update_window(o.window, |_, window, cx| window.press("cmd-k", cx)).unwrap();
+        assert!(o.shell.read_with(cx, |s, _| s.palette().is_some()), "⌘K opens the palette in {look:?} after focus was lost");
+        // And with the palette open, typing still reaches its field.
+        cx.update_window(o.window, |_, window, cx| window.blur(cx)).unwrap();
+        cx.update_window(o.window, |_, window, cx| window.render_frame(cx)).unwrap();
+        cx.run_until_parked();
+        cx.update_window(o.window, |_, window, cx| {
+            window.input("start send", cx);
+            assert_eq!(window.find("palette-entry-0").label(), Some("Start sending"));
+        })
+        .unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_palette_row_runs_when_pressed_in_the_narrow_window(cx: &mut TestAppContext) {
+    for look in LookId::ALL {
+        let narrow = crate::core::window_place::WindowSize::NARROW.min;
+        let o = open_sized(cx, look, false, narrow);
+        cx.update_window(o.window, |_, window, cx| window.press("cmd-k", cx)).unwrap();
+        cx.update_window(o.window, |_, window, cx| {
+            window.input("start send", cx);
+            window.render_frame(cx);
+            let row = window.find("palette-entry-0");
+            assert_eq!(row.label(), Some("Start sending"));
+            let (left, right) = (f32::from(row.bounds().left()), f32::from(row.bounds().right()));
+            assert!(left >= 0. && right <= narrow.0, "the row ({left}..{right}) fits the {} px window in {look:?}", narrow.0);
+            window.click("palette-entry-0", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(o.model.read_with(cx, |m, _| m.snapshot().ui.sender.running), "pressing the row ran it in {look:?}");
+        assert!(o.shell.read_with(cx, |s, _| s.palette().is_none()));
+    }
+}
+
+#[gpui::test]
+fn a_pick_list_shows_and_names_the_selected_option(cx: &mut TestAppContext) {
+    for look in LookId::ALL {
+        let o = open(cx, look);
+        run(cx, &o.model, Command::Navigate(Area::Settings));
+        let latencies = o.model.read_with(cx, |m, _| crate::core::settings_area::settings_vm(m.snapshot()).latencies);
+        assert!(latencies.len() > 1);
+        cx.update_window(o.window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("latency").role(), Some(gpui::Role::RadioGroup));
+            for (i, option) in latencies.iter().enumerate() {
+                let radio = window.find(format!("latency-{i}"));
+                assert_eq!(radio.role(), Some(gpui::Role::RadioButton), "{} is a radio button in {look:?}", option.label);
+                assert_eq!(radio.checked(), Some(option.selected), "{} reports its state in {look:?}", option.label);
+                let name = format!("Latency: {}{}", option.label, if option.selected { ", selected" } else { "" });
+                assert_eq!(radio.label(), Some(name.as_str()));
+            }
+        })
+        .unwrap();
+        assert_eq!(latencies.iter().filter(|o| o.selected).count(), 1);
+    }
+}
+
+#[gpui::test]
+fn the_stream_toggle_is_in_the_title_bar_only(cx: &mut TestAppContext) {
+    let o = open(cx, LookId::CommandCentre);
+    run(cx, &o.model, Command::Navigate(Area::Send));
+    assert!(!exists(cx, o.window, "send-toggle"), "the status card does not repeat the toggle");
+    let toggle = o.model.read_with(cx, |m, _| send_vm(m.snapshot()).toggle_label);
+    assert_eq!(label(cx, o.window, "title-toggle").as_deref(), Some(toggle.as_str()));
+    // Still reachable in the plain list and the palette.
+    run(cx, &o.model, Command::SwitchLook(LookId::PlainList));
+    assert!(exists(cx, o.window, "send-action-0"));
+    let (entries, command) = o.model.read_with(cx, |m, _| (m.palette_entries(), send_vm(m.snapshot()).toggle_command));
+    assert!(entries.iter().any(|e| e.command == command), "{command:?} is a palette entry");
+}
+
+#[gpui::test]
+fn a_shortcut_works_right_after_a_look_switch(cx: &mut TestAppContext) {
+    // Through the palette's row, and through the command alone.
+    for through_palette in [true, false] {
+        let o = open(cx, LookId::CommandCentre);
+        if through_palette {
+            cx.update_window(o.window, |_, window, cx| window.press("cmd-k", cx)).unwrap();
+            cx.update_window(o.window, |_, window, cx| window.input("switch look: plain", cx)).unwrap();
+            cx.update_window(o.window, |_, window, cx| window.press("enter", cx)).unwrap();
+        } else {
+            run(cx, &o.model, Command::SwitchLook(LookId::PlainList));
+        }
+        cx.run_until_parked();
+        assert_eq!(o.shell.read_with(cx, |s, _| s.look_id()), LookId::PlainList);
+        cx.update_window(o.window, |_, window, cx| window.press("cmd-k", cx)).unwrap();
+        assert!(o.shell.read_with(cx, |s, _| s.palette().is_some()), "⌘K opens the palette in the new look (through the palette: {through_palette})");
+    }
+}
+
+#[gpui::test]
+fn long_secondary_text_wraps_inside_its_form(cx: &mut TestAppContext) {
+    for (look, size) in [(LookId::CommandCentre, (1200., 800.)), (LookId::PlainList, crate::core::window_place::WindowSize::NARROW.min)] {
+        let o = open_sized(cx, look, false, size);
+        run(cx, &o.model, Command::Navigate(Area::Devices));
+        cx.update_window(o.window, |_, window, cx| {
+            window.render_frame(cx);
+            let detail = window.find("handoff-detail").bounds();
+            let (container, name) = match look {
+                LookId::CommandCentre => (window.find("main-list").bounds(), "the main panel"),
+                LookId::PlainList => (window.find("form-devices").bounds(), "the form"),
+            };
+            assert!(detail.right() <= container.right(), "the text ends at {:?}, {name} at {:?} in {look:?}", detail.right(), container.right());
+        })
+        .unwrap();
+    }
+}
+
+#[gpui::test]
+fn the_apps_sentence_shows_once_in_each_look(cx: &mut TestAppContext) {
+    use crate::core::apps_area::{INTRO, NOTE};
+    for (look, expected) in [(LookId::CommandCentre, NOTE), (LookId::PlainList, INTRO)] {
+        let o = open(cx, look);
+        run(cx, &o.model, Command::Navigate(Area::Apps));
+        assert_eq!(label(cx, o.window, "apps-intro").as_deref(), Some(expected), "{look:?}");
+        // The command centre says the first sentence in the header, the
+        // plain list (no header) in the form: once either way.
+        let in_header = look == LookId::CommandCentre;
+        let said = usize::from(in_header) + usize::from(expected.starts_with(Area::Apps.subtitle()));
+        assert_eq!(said, 1, "{look:?}");
+    }
 }
