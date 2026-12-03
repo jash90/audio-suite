@@ -368,9 +368,81 @@ the field and is not also taken as the list's ↩.
   Audio Recording warnings, App Nap while streaming (unmeasured), the
   Internet quality picker, MagicDNS names, the tailnet address book. See
   `m5-sender-parity.md` rows 9–11 and 16–18.
-- [ ] **Packaging**: an `.app` bundle with `LSUIElement`, signing, and the
-  release script (`scripts/release-macos-tray.sh` builds the Tauri app
-  today). After that, retire the Tauri shell.
+- [x] **Packaging**: `scripts/release-macos-tray.sh --gpui` builds the
+  release binary (paths remapped, stripped) and assembles
+  `Audio Suite.app`. Signing and nested code are shared with the Tauri
+  build: the HAL driver, MediaRemoteAdapter, hardened runtime, timestamp,
+  `apps/desktop/Entitlements.plist`, and notarization plus stapling when
+  `NOTARY_PROFILE` works (`--no-notarize` skips it). It makes a DMG by
+  default; `--zip` and `--app-only` are the other formats. The signed
+  `.app` is also left in `OUT_DIR` (default `target/release-gpui`).
+  - **Same bundle id** as the Tauri app, `dev.audiosuite.desktop`, and the
+    same name. Only one of the two runs at a time anyway: they share the
+    Bonjour name, ports and settings file. macOS keys microphone, system
+    audio, Local Network and Bluetooth permissions to the bundle id plus
+    the signing team, and both apps have the same designated requirement.
+    So permissions granted to the Tauri app carry over, and retiring
+    Tauri asks nothing again. Info.plist merges `apps/desktop/Info.plist`,
+    so the usage strings, `LSUIElement` and Bonjour services have one
+    source.
+  - **The executable is `suite-desktop-gpui`, not `audio-suite`.** The
+    Tauri login item is a LaunchAgent written by the autostart plugin
+    (`~/Library/LaunchAgents/<app name>.plist`). It starts
+    `…/MacOS/audio-suite` with no arguments. With the same executable
+    name, that leftover agent would start the GPUI app at login with its
+    window open, beside the GPUI app's own login item. When Tauri is
+    retired, also delete that leftover agent.
+  - **Starting hidden at login: prepared, not delivered.** On this branch
+    the native window still refuses "Launch at login" (`NoLoginItem`), so
+    nothing registers the bundled agent yet.
+    - Why not `mainApp`: `SMAppService.mainApp` cannot pass `--background`,
+      so a login launch would open the window. Detecting a login launch at
+      run time (`keyAELaunchedAsLogInItem`) is not checked here; it cannot
+      be tested without logging in.
+    - The bundle therefore carries
+      `Contents/Library/LaunchAgents/dev.audiosuite.desktop.login.plist`
+      (source: `apps/desktop-gpui/bundle/`). It is an agent that runs the
+      bundled binary with `--background`; the binary already handles that
+      flag.
+    - Follow-up after the login-item PR merges, part 1: in
+      `apps/desktop-core/src/login_item.rs`, `MainAppService` should call
+      `SMAppService::agentServiceWithPlistName(ns_string!("dev.audiosuite.desktop.login.plist"))`
+      instead of `SMAppService::mainAppService()`.
+    - The second copy is handled: registering an agent most likely loads
+      it at once (not verified), and `RunAtLoad` then starts a
+      `--background` copy beside the running app. The single-instance
+      guard below makes that copy exit.
+    - Development builds keep their own LaunchAgent with `--background`.
+      System Settings then lists the bundled item under "Allow in the
+      Background", as it does the Tauri LaunchAgent today.
+  - **One app per user** (`apps/desktop-gpui/src/instance.rs`). The first
+    live launch takes an exclusive lock on `desktop-gpui.lock` and listens
+    on `desktop-gpui.sock`, both beside the settings file. A later launch
+    finds the lock taken and exits before it starts the engine:
+    - a window launch (`open -n`, a development build started beside the
+      bundle) first sends `show` on the socket, so the running app shows
+      its window;
+    - a `--background` launch (the login agent) exits without a message.
+
+    The lock is released when the process ends, so a crash leaves nothing
+    stale; the next first instance replaces the old socket file. If the
+    lock cannot be taken at all, the app starts anyway with a warning.
+    `--demo` skips the guard, because it writes no files. The decision is
+    behind the `Instances` trait and tested with a fake; the lock and
+    socket are tested in a temp dir. The Tauri app is not covered: it
+    takes no such lock.
+  - **Reopen**: opening the running app from Finder, Spotlight or the Dock
+    shows the window (`Application::on_reopen`, macOS
+    `applicationShouldHandleReopen`). Not yet checked on a running bundle.
+  - Checked by the script: `codesign --verify --deep --strict`, `spctl`
+    and the stapled ticket when notarized, the Info.plist keys, and the
+    login agent's `BundleProgram`. It also checks that no home path
+    appears in any binary. Not yet checked: a launch of the bundle itself
+    (hardened runtime, permission prompts, the login item). That is the
+    live test.
+  - Next: retire the Tauri shell after the live tests. Move
+    `apps/desktop/{Info.plist,Entitlements.plist,icons}` first, because
+    the GPUI build and `tray.rs` read them.
 - [ ] **A live VoiceOver pass** and a check with Reduce Motion on.
 - [ ] **Window placement**: remember the window size and position.
 

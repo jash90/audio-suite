@@ -6,8 +6,12 @@
 //!    tray, the app model and the window shell).
 //! 3. [`looks`]: each look owns its root view and layout and talks only to
 //!    the two layers above.
+//!
+//! [`instance`] keeps one app running per user (process plumbing for the
+//! binary, outside the three layers).
 
 pub mod core;
+pub mod instance;
 pub mod looks;
 pub mod ui;
 
