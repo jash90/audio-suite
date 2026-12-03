@@ -1,0 +1,558 @@
+//! The "Devices" tab (M8.2, `docs/m8-spec.md`): handing Bluetooth
+//! headphones and Apple keyboards, trackpads and mice over between the
+//! user's Macs with `peer-link`.
+//!
+//! [`PeerPanel`] owns a [`Node`] (started only after the user turns the
+//! feature on, since it reads the keychain and Bluetooth), advertises it
+//! as `_audiosuite-peer._tcp` and feeds the addresses it browses to the
+//! node. Everything the window shows is [`PeersView`], built by the pure
+//! [`build_view`]. The panel has its own lock, separate from
+//! [`crate::AppCore`]: pairing and moving block for seconds and must not
+//! stall the audio side.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use discovery::{AdvertisementHandle, BrowseEvent, Discovery};
+use peer_link::connection::LocalPeer;
+use peer_link::discovery::{advertisement, parse_announcement, PeerAnnouncement, PEER_SERVICE_TYPE};
+use peer_link::handoff::{Outcome, Role, Timeouts};
+use peer_link::net::node::{HandoffRecord, HandoffState, NodeSnapshot};
+use peer_link::net::runner::describe;
+use peer_link::net::{EntropyFactory, Node, NodeConfig, Plan};
+use peer_link::supervisor::{LinkStatus, ReconnectPolicy};
+use peer_link::{DeviceAddress, DeviceControl, DeviceKind, KeyStore, PeerId};
+use serde::{Deserialize, Serialize};
+
+/// What a node needs from the system; built only when the user enables
+/// the feature.
+pub struct PeerSetup {
+    pub store: Arc<dyn KeyStore>,
+    pub devices: Arc<dyn DeviceControl>,
+    /// This computer's peer id (from the key store).
+    pub id: PeerId,
+    /// The name other computers see.
+    pub name: String,
+    pub entropy: EntropyFactory,
+}
+
+pub type SetupFn = dyn Fn() -> Result<PeerSetup, String> + Send + Sync;
+pub type DiscoveryFn = dyn Fn() -> Result<Box<dyn Discovery>, String> + Send + Sync;
+
+/// Knobs tests turn; the app uses the defaults.
+#[derive(Clone)]
+pub struct PanelOptions {
+    pub bind: SocketAddr,
+    pub timeouts: Timeouts,
+    pub policy: ReconnectPolicy,
+    pub tick_ms: u64,
+    pub refresh_ms: u64,
+}
+
+impl Default for PanelOptions {
+    fn default() -> Self {
+        Self {
+            bind: SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
+            timeouts: Timeouts::default(),
+            policy: ReconnectPolicy::default(),
+            tick_ms: 100,
+            refresh_ms: 10_000,
+        }
+    }
+}
+
+/// The persisted part: only whether the feature is on.
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+struct PanelConfig {
+    enabled: bool,
+}
+
+/// A computer to pick (one showing a pairing code).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerChoice {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerView {
+    pub id: String,
+    pub name: String,
+    /// `online`, `connecting` or `offline`.
+    pub state: &'static str,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionView {
+    pub label: String,
+    pub computer: String,
+    /// `give` or `take`.
+    pub plan: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceView {
+    pub address: String,
+    pub name: String,
+    /// `audio`, `hid` or `other`.
+    pub kind: &'static str,
+    pub here: bool,
+    pub location: String,
+    pub busy: bool,
+    pub actions: Vec<ActionView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityView {
+    pub text: String,
+    /// `running`, `ok` or `failed`.
+    pub state: &'static str,
+}
+
+/// The "Devices" tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeersView {
+    pub enabled: bool,
+    /// The node runs.
+    pub ready: bool,
+    pub status: String,
+    pub this_computer: Option<String>,
+    pub pairing_code: Option<String>,
+    pub pairing_seconds: u64,
+    pub joinable: Vec<ComputerChoice>,
+    pub computers: Vec<ComputerView>,
+    pub devices: Vec<DeviceView>,
+    pub devices_error: Option<String>,
+    pub activity: Vec<ActivityView>,
+    pub notice: Option<String>,
+    pub error: Option<String>,
+}
+
+/// What `HID fallback` tells the user when an Apple peripheral does not
+/// come over (`docs/m8-spec.md`, section 2.3).
+pub const HID_HINT: &str = "It may keep a pairing for one Mac only. Switch it off and on and pair it in System Settings > Bluetooth, or connect it with its cable, then try again.";
+
+fn kind_name(kind: DeviceKind) -> &'static str {
+    match kind {
+        DeviceKind::Audio => "audio",
+        DeviceKind::Hid => "hid",
+        DeviceKind::Other => "other",
+    }
+}
+
+fn activity(h: &HandoffRecord, kind: Option<DeviceKind>) -> ActivityView {
+    let arrow = match h.role {
+        Role::Releaser => format!("{} to {}", h.device_name, h.peer_name),
+        Role::Taker => format!("{} from {}", h.device_name, h.peer_name),
+    };
+    let (text, state) = match &h.state {
+        HandoffState::Waiting => (format!("{arrow}: connecting to {}", h.peer_name), "running"),
+        HandoffState::Running => (format!("{arrow}: moving"), "running"),
+        HandoffState::Failed(why) => (format!("{arrow}: {why}"), "failed"),
+        HandoffState::Done(outcome) => {
+            let ok = *outcome == Outcome::Moved;
+            let mut text = format!("{arrow}: {}", describe(*outcome, h.role));
+            let take_failed = matches!(outcome, Outcome::TakeFailed(_) | Outcome::RolledBack);
+            if !ok && take_failed && h.role == Role::Taker && kind == Some(DeviceKind::Hid) {
+                text = format!("{text}. {HID_HINT}");
+            }
+            (text, if ok { "ok" } else { "failed" })
+        }
+    };
+    ActivityView { text, state }
+}
+
+/// The tab from a node snapshot (pure).
+pub fn build_view(enabled: bool, snapshot: Option<&NodeSnapshot>, joinable: Vec<ComputerChoice>, error: Option<String>) -> PeersView {
+    let Some(s) = snapshot else {
+        let status = if !enabled {
+            "Off".into()
+        } else if error.is_some() {
+            "Not available".into()
+        } else {
+            "Starting ...".into()
+        };
+        return PeersView { enabled, status, error, ..PeersView::default() };
+    };
+    let online: Vec<_> = s.peers.iter().filter(|p| p.link == LinkStatus::Online).collect();
+    let computers = s
+        .peers
+        .iter()
+        .map(|p| {
+            let (state, detail) = match p.link {
+                LinkStatus::Online => ("online", "Connected".to_owned()),
+                LinkStatus::Connecting => ("connecting", "Connecting ...".to_owned()),
+                LinkStatus::Waiting { .. } => ("connecting", p.last_error.clone().map_or("Waiting to connect".into(), |e| format!("Retrying ({e})"))),
+                LinkStatus::Offline => ("offline", "Not found on the network".to_owned()),
+            };
+            ComputerView { id: p.id.to_hex(), name: p.name.clone(), state, detail }
+        })
+        .collect();
+    let running: Vec<DeviceAddress> = s.handoffs.iter().filter(|h| !h.state.is_over()).map(|h| h.address).collect();
+    let devices = s
+        .devices
+        .iter()
+        .map(|d| {
+            let busy = running.contains(&d.address);
+            let holders: Vec<&str> =
+                online.iter().filter(|p| p.devices.get(&d.address).is_some_and(|r| r.connected)).map(|p| p.name.as_str()).collect();
+            let location = if busy {
+                "Moving ...".to_owned()
+            } else if d.connected {
+                "Connected here".to_owned()
+            } else if !holders.is_empty() {
+                format!("On {}", holders.join(", "))
+            } else {
+                "Not connected".to_owned()
+            };
+            let mut actions = Vec::new();
+            if !busy {
+                for p in &online {
+                    let there = p.devices.get(&d.address);
+                    if d.connected {
+                        // Only to a computer that is paired with it, or
+                        // has not said yet.
+                        if there.map_or(true, |r| r.paired) {
+                            actions.push(ActionView { label: format!("Move to {}", p.name), computer: p.id.to_hex(), plan: "give" });
+                        }
+                    } else if there.map_or(true, |r| r.connected) {
+                        actions.push(ActionView { label: format!("Bring here from {}", p.name), computer: p.id.to_hex(), plan: "take" });
+                    }
+                }
+            }
+            DeviceView { address: d.address.to_string(), name: d.name.clone(), kind: kind_name(d.kind), here: d.connected, location, busy, actions }
+        })
+        .collect();
+    let kinds: BTreeMap<DeviceAddress, DeviceKind> = s.devices.iter().map(|d| (d.address, d.kind)).collect();
+    let activity = s.handoffs.iter().take(5).map(|h| activity(h, kinds.get(&h.address).copied())).collect();
+    PeersView {
+        enabled,
+        ready: true,
+        status: format!("Ready as \"{}\"", s.name),
+        this_computer: Some(s.name.clone()),
+        pairing_code: s.pairing.as_ref().map(|p| p.code.clone()),
+        pairing_seconds: s.pairing.as_ref().map_or(0, |p| p.expires_in_ms.div_ceil(1000)),
+        joinable,
+        computers,
+        devices,
+        devices_error: s.devices_error.clone(),
+        activity,
+        notice: s.notice.clone(),
+        error,
+    }
+}
+
+/// Advertising and browsing `_audiosuite-peer._tcp`.
+struct Directory {
+    discovery: Box<dyn Discovery>,
+    ad: Option<Box<dyn AdvertisementHandle>>,
+    advertised_pairing: Option<bool>,
+    events: Option<Receiver<BrowseEvent>>,
+    found: BTreeMap<String, PeerAnnouncement>,
+}
+
+impl Directory {
+    fn new(discovery: Box<dyn Discovery>) -> Self {
+        let events = discovery.browse(PEER_SERVICE_TYPE).ok();
+        Self { discovery, ad: None, advertised_pairing: None, events, found: BTreeMap::new() }
+    }
+
+    /// Advertises with `pair=1` while a window is open; re-registers only
+    /// on a change.
+    fn advertise(&mut self, name: &str, id: PeerId, port: u16, pairing: bool) -> Result<(), String> {
+        if self.advertised_pairing == Some(pairing) {
+            return Ok(());
+        }
+        self.ad = None;
+        self.ad = Some(self.discovery.advertise(advertisement(name, id, port, pairing)).map_err(|e| e.to_string())?);
+        self.advertised_pairing = Some(pairing);
+        Ok(())
+    }
+
+    fn pump(&mut self) {
+        let Some(events) = &self.events else { return };
+        loop {
+            match events.try_recv() {
+                Ok(BrowseEvent::Resolved(instance)) => {
+                    if let Some(a) = parse_announcement(&instance) {
+                        self.found.insert(a.instance_name.clone(), a);
+                    }
+                }
+                Ok(BrowseEvent::Removed { instance_name, .. }) => {
+                    self.found.remove(&instance_name);
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.events = None;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn socket_addrs(a: &PeerAnnouncement) -> Vec<SocketAddr> {
+    a.addresses.iter().map(|ip| SocketAddr::new(*ip, a.port)).collect()
+}
+
+struct Panel {
+    enabled: bool,
+    node: Option<Node>,
+    directory: Option<Directory>,
+    error: Option<String>,
+}
+
+/// The tab's state; clones share it.
+#[derive(Clone)]
+pub struct PeerPanel {
+    panel: Arc<Mutex<Panel>>,
+    /// Serializes enable/disable (they run off the panel lock).
+    switch: Arc<Mutex<()>>,
+    setup: Arc<SetupFn>,
+    discovery: Arc<DiscoveryFn>,
+    config_path: Option<PathBuf>,
+    options: PanelOptions,
+}
+
+impl PeerPanel {
+    /// `config_path`: where the on/off switch is saved (`None`: not saved).
+    pub fn new(config_path: Option<PathBuf>, setup: Arc<SetupFn>, discovery: Arc<DiscoveryFn>, options: PanelOptions) -> Self {
+        let enabled = config_path
+            .as_ref()
+            .and_then(|p| fs::read_to_string(p).ok())
+            .and_then(|text| serde_json::from_str::<PanelConfig>(&text).ok())
+            .is_some_and(|c| c.enabled);
+        let panel = Panel { enabled, node: None, directory: None, error: None };
+        Self { panel: Arc::new(Mutex::new(panel)), switch: Arc::new(Mutex::new(())), setup, discovery, config_path, options }
+    }
+
+    /// `peer-link.json` next to the desktop settings file.
+    pub fn config_path_near(settings_path: &std::path::Path) -> PathBuf {
+        settings_path.with_file_name("peer-link.json")
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Panel> {
+        self.panel.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn node(&self) -> Result<Node, String> {
+        self.lock().node.clone().ok_or_else(|| "Handoff between Macs is off".to_owned())
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.lock().enabled
+    }
+
+    /// Starts the node when the saved switch is on (at app start, off the
+    /// main thread: it reads the keychain).
+    pub fn start_if_enabled(&self) {
+        if self.is_enabled() {
+            let _ = self.set_enabled(true);
+        }
+    }
+
+    fn save(&self, enabled: bool) -> Result<(), String> {
+        let Some(path) = &self.config_path else { return Ok(()) };
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let text = serde_json::to_string_pretty(&PanelConfig { enabled }).map_err(|e| e.to_string())?;
+        fs::write(path, text).map_err(|e| format!("saving the handoff setting: {e}"))
+    }
+
+    /// Turns the feature on or off (and remembers it).
+    pub fn set_enabled(&self, enabled: bool) -> Result<PeersView, String> {
+        let _switch = self.switch.lock().unwrap_or_else(|e| e.into_inner());
+        self.lock().enabled = enabled;
+        let saved = self.save(enabled);
+        if enabled {
+            if self.lock().node.is_none() {
+                let started = self.start_node();
+                let mut panel = self.lock();
+                match started {
+                    Ok((node, directory)) => {
+                        panel.node = Some(node);
+                        panel.directory = directory;
+                        panel.error = None;
+                    }
+                    Err(e) => panel.error = Some(e),
+                }
+            }
+        } else {
+            let (node, directory) = {
+                let mut panel = self.lock();
+                panel.error = None;
+                (panel.node.take(), panel.directory.take())
+            };
+            if let Some(node) = node {
+                node.shutdown();
+            }
+            drop(directory);
+        }
+        saved?;
+        Ok(self.view())
+    }
+
+    fn start_node(&self) -> Result<(Node, Option<Directory>), String> {
+        let setup = (self.setup)()?;
+        let listener = TcpListener::bind(self.options.bind)
+            .or_else(|_| TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), self.options.bind.port())))
+            .map_err(|e| format!("listen: {e}"))?;
+        let mut cfg = NodeConfig::new(setup.store, setup.devices, LocalPeer::new(setup.id, setup.name), setup.entropy);
+        cfg.timeouts = self.options.timeouts;
+        cfg.policy = self.options.policy;
+        cfg.tick_ms = self.options.tick_ms;
+        cfg.refresh_ms = self.options.refresh_ms;
+        let node = Node::start(cfg, listener)?;
+        // Without discovery the node still works with addresses it learns
+        // from pairing and from peers that dial in.
+        let directory = (self.discovery)().ok().map(Directory::new);
+        Ok((node, directory))
+    }
+
+    /// Browses, feeds addresses to the node and keeps the advertisement in
+    /// step with the pairing window. Returns the computers showing a code.
+    fn sync(&self) -> Vec<ComputerChoice> {
+        let mut panel = self.lock();
+        let Some(node) = panel.node.clone() else { return Vec::new() };
+        let snapshot = node.snapshot();
+        let Some(directory) = panel.directory.as_mut() else { return Vec::new() };
+        directory.pump();
+        if let Err(e) = directory.advertise(&snapshot.name, snapshot.id, snapshot.port, snapshot.pairing.is_some()) {
+            panel.error = Some(e);
+            return Vec::new();
+        }
+        let mut joinable = Vec::new();
+        let mut addresses: BTreeMap<PeerId, Vec<SocketAddr>> = BTreeMap::new();
+        for a in directory.found.values().filter(|a| a.id != snapshot.id) {
+            if a.pairing {
+                joinable.push(ComputerChoice { id: a.id.to_hex(), name: a.instance_name.clone() });
+            } else {
+                addresses.entry(a.id).or_default().extend(socket_addrs(a));
+            }
+        }
+        // Only what is seen: a peer Bonjour does not show keeps the
+        // addresses it was paired or last seen at.
+        for p in &snapshot.peers {
+            if let Some(found) = addresses.remove(&p.id) {
+                node.set_addresses(p.id, found);
+            }
+        }
+        joinable
+    }
+
+    pub fn view(&self) -> PeersView {
+        let joinable = self.sync();
+        let panel = self.lock();
+        let snapshot = panel.node.as_ref().map(Node::snapshot);
+        build_view(panel.enabled, snapshot.as_ref(), joinable, panel.error.clone())
+    }
+
+    /// Shows a one-time code here.
+    pub fn start_pairing(&self) -> Result<PeersView, String> {
+        self.node()?.open_pairing();
+        Ok(self.view())
+    }
+
+    pub fn cancel_pairing(&self) -> Result<PeersView, String> {
+        self.node()?.close_pairing();
+        Ok(self.view())
+    }
+
+    /// Pairs with the computer showing `code` (`computer`: its id when
+    /// several show one).
+    pub fn join(&self, code: &str, computer: Option<&str>) -> Result<PeersView, String> {
+        let node = self.node()?;
+        self.sync();
+        let open: Vec<PeerAnnouncement> = {
+            let panel = self.lock();
+            let found: Vec<PeerAnnouncement> = panel.directory.as_ref().map(|d| d.found.values().cloned().collect()).unwrap_or_default();
+            found.into_iter().filter(|a| a.pairing && a.id != node.id()).filter(|a| computer.map_or(true, |c| a.id.to_hex() == c)).collect()
+        };
+        let target = match open.as_slice() {
+            [one] => one.clone(),
+            [] => return Err("No Mac is showing a pairing code. Choose \"Pair a Mac\" on the other Mac first.".into()),
+            _ => return Err("Several Macs show a code; pick one.".into()),
+        };
+        node.pair_with(&socket_addrs(&target), code)?;
+        Ok(self.view())
+    }
+
+    /// Starts a move: `plan` is `give` (to `computer`) or `take` (from it).
+    pub fn move_device(&self, address: &str, computer: &str, plan: &str) -> Result<PeersView, String> {
+        let node = self.node()?;
+        let address: DeviceAddress = address.parse().map_err(|_| format!("bad device address \"{address}\""))?;
+        let peer = PeerId::from_hex(computer).map_err(|e| e.to_string())?;
+        let plan = match plan {
+            "give" => Plan::Give,
+            "take" => Plan::Take,
+            other => return Err(format!("unknown move \"{other}\"")),
+        };
+        node.start_handoff(peer, address, plan)?;
+        Ok(self.view())
+    }
+
+    pub fn forget(&self, computer: &str) -> Result<PeersView, String> {
+        let peer = PeerId::from_hex(computer).map_err(|e| e.to_string())?;
+        self.node()?.forget(peer)?;
+        Ok(self.view())
+    }
+
+    /// Reads the Bluetooth device list now (blocks on the radio).
+    pub fn refresh(&self) -> Result<PeersView, String> {
+        self.node()?.refresh_devices();
+        Ok(self.view())
+    }
+
+    /// Stops the node (app exit); the saved switch is kept.
+    pub fn shutdown(&self) {
+        let mut panel = self.lock();
+        if let Some(node) = panel.node.take() {
+            node.shutdown();
+        }
+        panel.directory = None;
+    }
+}
+
+/// The real backends: the login keychain and IOBluetooth. With `dry_run`
+/// device writes are only logged (`AUDIO_SUITE_PEER_DRY_RUN=1`): no
+/// device is disconnected or connected.
+#[cfg(target_os = "macos")]
+pub fn system_setup(dry_run: bool) -> Result<PeerSetup, String> {
+    use peer_link::device::DryRunDevices;
+    use peer_link::macos::{IoBluetoothControl, KeychainStore};
+    use peer_link::net::BoxedEntropy;
+    use peer_link::store::local_id_or_create;
+    use peer_link::OsEntropy;
+
+    let store: Arc<dyn KeyStore> = Arc::new(KeychainStore::system());
+    let id = local_id_or_create(store.as_ref(), &mut OsEntropy).map_err(|e| format!("keychain: {e}"))?;
+    let devices: Arc<dyn DeviceControl> =
+        if dry_run { Arc::new(DryRunDevices::new(IoBluetoothControl::system())) } else { Arc::new(IoBluetoothControl::system()) };
+    let entropy: EntropyFactory = Arc::new(|| Box::new(OsEntropy) as BoxedEntropy);
+    Ok(PeerSetup { store, devices, id, name: crate::identity::device_name(), entropy })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn system_setup(_dry_run: bool) -> Result<PeerSetup, String> {
+    Err("Handoff between computers is macOS-only for now".into())
+}
+
+/// Bonjour through the `discovery` crate.
+pub fn system_discovery() -> Result<Box<dyn Discovery>, String> {
+    discovery::MdnsDiscovery::new().map(|d| Box::new(d) as Box<dyn Discovery>).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests;
