@@ -1,0 +1,28 @@
+[package]
+name = "app-audio"
+version = "0.1.0"
+description = "Per-application volume and EQ: mixer state, per-app settings and the realtime renderer (pure), plus the macOS Core Audio process-tap backend."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dsp = { path = "../dsp" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The Core Audio backend (process taps, aggregate devices, IOProcs). Only
+# these bindings; the versions are the ones cpal already pulls in.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSObject", "NSString", "NSUUID", "NSValue"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFDictionary", "CFString"] }
+objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware", "objc2", "objc2-foundation", "objc2-core-audio-types"] }
+objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+
+[[test]]
+# A counting global allocator; it needs its own binary and a single thread.
+name = "no_alloc"
+harness = false

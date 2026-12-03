@@ -13,7 +13,7 @@
 		<string>_macaudiobridge._udp</string>
 	</array>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Audio Suite captures what plays on the chosen output to stream it.</string>
+	<string>Audio Suite captures what plays on the chosen output to stream it, and the audio of apps whose volume or EQ you change in the Apps tab.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Audio Suite streams the chosen input device.</string>
 </dict>

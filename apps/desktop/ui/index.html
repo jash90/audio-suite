@@ -12,6 +12,7 @@
     <nav role="tablist">
       <button role="tab" id="tab-send" aria-selected="true" data-panel="send">Send</button>
       <button role="tab" id="tab-receive" aria-selected="false" data-panel="receive">Receive</button>
+      <button role="tab" id="tab-apps" aria-selected="false" data-panel="apps" hidden>Apps</button>
     </nav>
   </header>
 
@@ -98,6 +99,13 @@
       <input type="range" id="recv-volume" min="0" max="100" step="1">
       <p class="warning" id="recv-note" hidden></p>
     </section>
+
+    <section id="panel-apps" role="tabpanel" aria-labelledby="tab-apps" hidden>
+      <p class="hint">Volume and EQ for each app. An app left at 100 % and Flat is not touched.</p>
+      <p class="warning" id="apps-notice" hidden></p>
+      <button class="small" id="apps-retry" hidden>Retry</button>
+      <ul class="apps" id="apps-list"><li class="empty">No app has played audio yet.</li></ul>
+    </section>
   </main>
 
   <footer>
@@ -106,5 +114,6 @@
   </footer>
   <p class="error" id="error" role="alert" hidden></p>
   <script src="app.js"></script>
+  <script src="apps.js"></script>
 </body>
 </html>
