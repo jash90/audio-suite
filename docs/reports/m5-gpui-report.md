@@ -421,6 +421,27 @@ the field and is not also taken as the list's ↩.
   Audio Recording warnings, App Nap while streaming (unmeasured), the
   Internet quality picker, MagicDNS names, the tailnet address book. See
   `m5-sender-parity.md` rows 9–11 and 16–18.
+- [x] **Activity finish (J1)**: the feed diffs against an empty baseline
+  when there is no earlier snapshot, so a stream or a listener that already
+  runs at the first poll (automatic streaming at launch, or a command that
+  answers first) gets its "Sending started" / "Connecting to …" line. The
+  empty-state hint and the Summary follow the real state (`empty_hint`:
+  while sending it says lines appear as things change, never "Start
+  sending"). Tests: `activity.rs` (first poll, automatic start later and
+  stop, hint) and `ui/model.rs` (a model built on a running sender).
+- [x] **Stats log, tap rate and receiver count (J1)**: `Settings::stats_log`
+  (off by default) reaches `SenderRequest::stats_log`; `live.rs` then sets
+  `stats_path` / `events_path` to `sender-stats.jsonl` / `sender-events.jsonl`
+  in `<config dir>/audio-suite/logs`, as `suite send --log-dir`. It is read
+  at the next start: the switch does not restart a running sender (no gap
+  in the audio for a diagnostics option). Switch in the Send inspector
+  ("Stats log"), command palette ("Stats log: turn on …") and the
+  plain list. The live stats gain "Receivers" ("Looking for receivers" /
+  "N receivers found") and "Tap" (capture frames per second, from the
+  sender's frame counter like packets/s). Not ported: a tray menu item.
+  The Tauri tray never had a stats toggle (the Swift Sender did), and
+  the tray menu here is a stateless native menu, so a toggle there would
+  hide whether it is on; the switch lives in the window and the palette.
 - [x] **Packaging**: `scripts/release-macos-tray.sh --gpui` builds the
   release binary (paths remapped, stripped) and assembles
   `Audio Suite.app`. Signing and nested code are shared with the Tauri

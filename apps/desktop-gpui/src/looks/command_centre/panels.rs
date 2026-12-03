@@ -108,7 +108,7 @@ impl CommandCentre {
         if visible.is_empty() {
             let keys = shortcut_for(&Command::ToggleSending).map(display).unwrap_or_default();
             let text = if f.feed.events().is_empty() {
-                format!("Nothing happened yet. Start sending with {keys}.")
+                crate::core::activity::empty_hint(f.send.sending, &keys)
             } else {
                 "No line matches the filter.".to_owned()
             };
@@ -409,6 +409,8 @@ impl CommandCentre {
         let mute_keys = shortcut_for(&Command::ToggleMute).map(display).unwrap_or_default();
         let model = self.model.clone();
         let media = send.media_control;
+        let stats_log = send.stats_log;
+        let model_stats = self.model.clone();
         div()
             .flex()
             .flex_col()
@@ -454,6 +456,15 @@ impl CommandCentre {
                     .on_click(move |checked, _, cx| run_command(&model, Command::SetMediaControl(*checked), cx)),
             )
             .children(send.media_note.clone().map(|n| muted(n, t)))
+            .child(heading("Stats log", t))
+            .child(
+                Switch::new("stats-log-switch")
+                    .checked(stats_log)
+                    .label("Write the stream's stats log")
+                    .accessibility_label("Write the stream's stats log (from the next start)")
+                    .on_click(move |checked, _, cx| run_command(&model_stats, Command::SetStatsLog(*checked), cx)),
+            )
+            .child(muted(crate::core::view_model::STATS_LOG_HINT, t))
             .child(heading("Link", t))
             .children(send.stats.iter().map(|s| div().flex().py(px(2.)).child(div().w(px(90.)).child(muted(s.label, t))).child(s.value.clone())))
             .when(send.stats.is_empty(), |d| d.child(muted("Shows while sending.", t)))

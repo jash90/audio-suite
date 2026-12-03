@@ -57,7 +57,7 @@ use discovery::{
 
 use crate::bt_idle::{BtIdleReport, BtIdleRunner};
 use crate::engine::{BridgeOutput, Engine, OutputAction, ReceiverRequest, ReceiverSnapshot, SenderRequest, SenderSnapshot};
-use crate::identity::{device_name, load_or_create_source_id, Identity};
+use crate::identity::{config_dir, device_name, load_or_create_source_id, Identity};
 use crate::model::{CaptureDevice, DeviceKind, MacEntry};
 
 #[path = "live_output.rs"]
@@ -495,6 +495,12 @@ impl Worker {
         config.volume = request.volume;
         config.stored_receiver = request.receiver.clone();
         config.stored_host = request.host;
+        if request.stats_log {
+            if let Some(dir) = config_dir().map(|dir| dir.join("logs")) {
+                config.stats_path = Some(dir.join("sender-stats.jsonl"));
+                config.events_path = Some(dir.join("sender-events.jsonl"));
+            }
+        }
         config.internet_quality = request.internet_quality;
         config.tailnet_book = request.tailnet_book.clone();
         // Internet mode, as `suite send`: own tailnet addresses and direct /

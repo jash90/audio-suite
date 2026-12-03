@@ -54,6 +54,9 @@ pub trait LoginItem: Send {
     }
 }
 
+/// A frame count that has not moved for this long reads as no capture.
+const TAP_STALE_SECONDS: f64 = 2.5;
+
 pub struct AppCore<E, S, L> {
     engine: E,
     store: S,
@@ -65,6 +68,8 @@ pub struct AppCore<E, S, L> {
     /// Last datagram count and time, for packets per second.
     last_datagrams: Option<(u64, f64)>,
     packets_per_second: f64,
+    last_frames: Option<(u64, f64)>,
+    frames_per_second: f64,
     /// [`Engine::media_note`], asked again when the window opens
     /// ([`AppCore::refresh_devices`]), not on every poll.
     media_note: Option<Option<String>>,
@@ -139,6 +144,8 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             devices: None,
             last_datagrams: None,
             packets_per_second: 0.0,
+            last_frames: None,
+            frames_per_second: 0.0,
             media_note: None,
             selection_seen: None,
             internet_quality_seen: None,
@@ -406,6 +413,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
                 self.local_network_denied = false;
                 self.follow_running = true;
                 self.last_datagrams = None;
+                self.last_frames = None;
                 // The engine starts with the settings' choice: generation 0.
                 self.selection_seen = Some(0);
             }
@@ -553,6 +561,8 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         let Some(snapshot) = snapshot else {
             self.last_datagrams = None;
             self.packets_per_second = 0.0;
+            self.last_frames = None;
+            self.frames_per_second = 0.0;
             return SenderView {
                 device: self.effective_device().unwrap_or_else(|| "Default input".into()),
                 quality: self.settings.quality.clone(),
@@ -570,6 +580,20 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
                 self.packets_per_second = rate(self.last_datagrams, current);
             }
             self.last_datagrams = Some(current);
+        }
+        // The capture tap's rate, the same way (frames the tap delivered).
+        let frames = (status.frames, snapshot.at);
+        if !matches!(self.last_frames, Some((count, _)) if count == frames.0) {
+            if self.last_frames.is_some() {
+                self.frames_per_second = rate(self.last_frames, frames);
+            }
+            self.last_frames = Some(frames);
+        }
+        // A counter that stopped (the capture closed, or failed) is not a
+        // rate: the status refreshes every second, so a count that has not
+        // moved for a few seconds means nothing is captured.
+        if self.last_frames.is_some_and(|(_, at)| snapshot.at - at > TAP_STALE_SECONDS) {
+            self.frames_per_second = 0.0;
         }
         let warning = if snapshot.capture_failed && self.follow_running {
             // Each stream has its own counters: the next one clears it.
@@ -598,6 +622,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             selected_receiver,
             audio_playing: status.audio_playing,
             packets_per_second: if status.streaming_to.is_some() { self.packets_per_second } else { 0.0 },
+            tap_frames_per_second: self.frames_per_second,
             kilobytes_per_second: status.megabytes_per_hour / 3.6,
             session_megabytes: status.session_bytes as f64 / 1e6,
             megabytes_per_hour: status.megabytes_per_hour,
@@ -751,6 +776,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             receiver: self.settings.receiver.clone(),
             host: self.settings.manual_target(),
             media_control: self.settings.media_control,
+            stats_log: self.settings.stats_log,
             follow_output: false,
             remembered_output: None,
             internet_quality: self.settings.internet_quality(),
@@ -791,6 +817,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         }
         self.save();
         self.last_datagrams = None;
+        self.last_frames = None;
         let request = self.sender_request();
         if let Err(error) = self.engine.start_sender(request) {
             self.local_network_denied = local_network_denied(&error);
@@ -949,6 +976,15 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             }
             return restarted;
         }
+        self.save();
+        Ok(self.state())
+    }
+
+    /// "Write a stats log": the sender reads it at its start, so a running
+    /// sender keeps its files until the next start (no restart, no gap in
+    /// the audio for a diagnostics switch).
+    pub fn set_stats_log(&mut self, enabled: bool) -> CommandResult {
+        self.settings.stats_log = enabled;
         self.save();
         Ok(self.state())
     }

@@ -352,6 +352,7 @@ fn start_sending_uses_and_persists_the_settings() {
                 receiver: Some("Phone ABCD".into()),
                 host: None,
                 media_control: true,
+                stats_log: false,
                 follow_output: false,
                 remembered_output: None,
                 internet_quality: Default::default(),
@@ -1282,6 +1283,58 @@ fn media_control_is_on_by_default_and_reaches_the_start() {
     assert_eq!(reopened.note, None);
     core.start_sending(None).unwrap();
     assert!(core.engine().calls[0].contains("media_control: true"));
+}
+
+#[test]
+fn the_stats_log_is_a_saved_setting_that_reaches_the_next_start() {
+    let (mut core, store, _) = core();
+    assert!(!core.settings().stats_log, "off by default");
+    core.start_sending(None).unwrap();
+    assert!(core.engine().calls[0].contains("stats_log: false"));
+    // Turning it on does not restart the running sender (no gap in the audio).
+    core.set_stats_log(true).unwrap();
+    assert!(saved(&store).stats_log);
+    assert_eq!(core.engine().calls.len(), 1, "no restart: {:?}", core.engine().calls);
+    core.stop_sender();
+    core.start_sending(None).unwrap();
+    assert!(core.engine().calls.last().unwrap().contains("stats_log: true"));
+    core.set_stats_log(false).unwrap();
+    assert!(!saved(&store).stats_log);
+}
+
+#[test]
+fn the_tap_rate_follows_the_frame_count() {
+    let (mut core, _, _) = core();
+    core.start_sending(None).unwrap();
+    let mut snapshot = core.engine.sender.clone().unwrap();
+    snapshot.status = SenderStatus {
+        name: "Desk".into(),
+        streaming_to: Some("Phone ABCD".into()),
+        frames: 48_000,
+        ..Default::default()
+    };
+    snapshot.at = 10.0;
+    core.engine.sender = Some(snapshot.clone());
+    core.state();
+    snapshot.status.frames = 96_000;
+    snapshot.at = 11.0;
+    core.engine.sender = Some(snapshot.clone());
+    assert_eq!(core.state().sender.tap_frames_per_second, 48_000.0);
+    // The same count again (status not refreshed yet): the rate holds.
+    snapshot.at = 11.5;
+    core.engine.sender = Some(snapshot.clone());
+    assert_eq!(core.state().sender.tap_frames_per_second, 48_000.0);
+    // The count stops (the capture closed or failed): no rate any more.
+    snapshot.at = 14.5;
+    core.engine.sender = Some(snapshot.clone());
+    assert_eq!(core.state().sender.tap_frames_per_second, 0.0, "a stopped counter is not a rate");
+    // (The rate is over the time since the count last moved: 4.5 s here.)
+    snapshot.status.frames = 96_000 + 216_000;
+    snapshot.at = 15.5;
+    core.engine.sender = Some(snapshot.clone());
+    assert_eq!(core.state().sender.tap_frames_per_second, 48_000.0, "it moves again");
+    core.stop_sender();
+    assert_eq!(core.state().sender.tap_frames_per_second, 0.0, "not sending: no rate");
 }
 
 #[test]

@@ -92,6 +92,20 @@ impl Snapshot {
     }
 }
 
+/// Where the stats log goes and when a change takes effect (shown by every
+/// look next to the switch).
+pub const STATS_LOG_HINT: &str = "Writes sender-stats.jsonl and sender-events.jsonl in ~/Library/Application Support/audio-suite/logs. \
+It is read when the sender starts: in manual mode at the next Start sending, in automatic mode when the app starts.";
+
+/// "Looking for receivers" / "1 receiver found" / "3 receivers found".
+pub fn receivers_label(count: usize) -> String {
+    match count {
+        0 => "Looking for receivers".to_owned(),
+        1 => "1 receiver found".to_owned(),
+        n => format!("{n} receivers found"),
+    }
+}
+
 /// One choice of a picker (device, receiver, quality).
 #[derive(Clone, Debug, PartialEq)]
 pub struct OptionVm {
@@ -135,6 +149,8 @@ pub struct StatLine {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SendVm {
     pub running: bool,
+    /// Audio goes out now, in manual or automatic mode (the tray's count).
+    pub sending: bool,
     pub status: Status,
     pub headline: String,
     pub detail: String,
@@ -166,6 +182,8 @@ pub struct SendVm {
     /// Mute lasts for the session: only while sending.
     pub can_mute: bool,
     pub media_control: bool,
+    /// The stats log setting (read at the next start).
+    pub stats_log: bool,
     pub media_note: Option<String>,
     /// "Talk through iPhone"; `None` without a mic system (no sender, or
     /// not macOS).
@@ -277,6 +295,8 @@ pub fn send_vm(snapshot: &Snapshot) -> SendVm {
         vec![
             StatLine { label: "Phones", value: if sender.phones.is_empty() { "none".into() } else { sender.phones.join(", ") } },
             StatLine { label: "Link", value: link_label(sender.link.as_deref()).to_owned() },
+            StatLine { label: "Receivers", value: receivers_label(sender.receivers.len()) },
+            StatLine { label: "Tap", value: format!("{:.0} frames/s", sender.tap_frames_per_second) },
             StatLine {
                 label: "Packets",
                 value: format!("{:.0}/s · {:.1} kB/s", sender.packets_per_second, sender.kilobytes_per_second),
@@ -307,6 +327,7 @@ pub fn send_vm(snapshot: &Snapshot) -> SendVm {
     });
     SendVm {
         running: sender.running,
+        sending: snapshot.sending(),
         status,
         headline,
         detail,
@@ -326,6 +347,7 @@ pub fn send_vm(snapshot: &Snapshot) -> SendVm {
         muted: sender.muted,
         can_mute: sender.running,
         media_control: ui.media.enabled,
+        stats_log: ui.settings.stats_log,
         media_note: ui.media.note.clone(),
         mic: ui.mic.available.then(|| {
             let status = match ui.mic.tone.as_str() {
@@ -541,6 +563,28 @@ pub mod tests {
     }
 
     #[test]
+    fn live_stats_show_the_receiver_count_and_the_tap_rate() {
+        let mut s = rich_snapshot();
+        s.ui.sender.receivers = Vec::new();
+        s.ui.sender.tap_frames_per_second = 47_998.6;
+        let stats = send_vm(&s).stats;
+        let value = |label: &str| stats.iter().find(|l| l.label == label).map(|l| l.value.clone());
+        assert_eq!(value("Receivers").as_deref(), Some("Looking for receivers"));
+        assert_eq!(value("Tap").as_deref(), Some("47999 frames/s"));
+        s.ui.sender.receivers = vec!["A".into()];
+        assert_eq!(send_vm(&s).stats.iter().find(|l| l.label == "Receivers").unwrap().value, "1 receiver found");
+        s.ui.sender.receivers = vec!["A".into(), "B".into()];
+        assert_eq!(receivers_label(2), "2 receivers found");
+        assert!(send_vm(&s).sending && !send_vm(&idle_for_test()).sending);
+    }
+
+    fn idle_for_test() -> Snapshot {
+        let mut s = rich_snapshot();
+        s.ui.sender.running = false;
+        s
+    }
+
+    #[test]
     fn the_phone_mic_line_follows_its_tone() {
         let mut s = rich_snapshot();
         assert_eq!(send_vm(&s).mic, None, "no mic system: no line");
@@ -587,8 +631,9 @@ pub mod tests {
         assert!(vm.automatic.is_none());
         assert_eq!(vm.volume_percent, 80);
         assert!(vm.can_mute);
-        assert_eq!(vm.stats.len(), 4);
-        assert_eq!(vm.stats[2].value, "50/s · 24.0 kB/s");
+        let labels: Vec<_> = vm.stats.iter().map(|l| l.label).collect();
+        assert_eq!(labels, ["Phones", "Link", "Receivers", "Tap", "Packets", "Data"]);
+        assert_eq!(vm.stats[4].value, "50/s · 24.0 kB/s");
     }
 
     #[test]

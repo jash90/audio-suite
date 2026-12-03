@@ -467,6 +467,22 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_stream_running_when_the_model_is_built_shows_in_the_feed(cx: &mut TestAppContext) {
+        // The engine already sends (automatic streaming at launch) when the
+        // first snapshot arrives: no earlier snapshot to diff against.
+        let model = demo_model(cx);
+        let mut running = crate::core::view_model::tests::automatic_snapshot(true, false);
+        running.driver.state = suite_desktop_core::driver::DriverState::Current;
+        model.update(cx, |m, cx| m.apply(running, cx));
+        model.read_with(cx, |m, _| {
+            assert!(m.snapshot().sending());
+            assert_eq!(m.feed().events().iter().filter(|e| e.key == Some("sender")).count(), 1);
+            assert_eq!(m.feed().open_count(crate::core::status::Status::Progress), 1);
+            assert_ne!(m.feed().summary(), "0 lines · 0 need a look");
+        });
+    }
+
+    #[gpui::test]
     fn the_app_stays_out_of_app_nap_only_while_streaming(cx: &mut TestAppContext) {
         struct Counting(std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>);
         impl suite_desktop_core::app_nap::ActivityHold for Counting {

@@ -67,6 +67,15 @@ impl Draft {
     }
 }
 
+/// The line under an empty list: never invites to start what already runs.
+pub fn empty_hint(sending: bool, keys: &str) -> String {
+    if sending {
+        "Sending is running. Lines appear here as things change.".to_owned()
+    } else {
+        format!("Nothing happened yet. Start sending with {keys}.")
+    }
+}
+
 /// "1 line", "2 lines".
 pub fn lines_label(count: usize) -> String {
     format!("{count} {}", if count == 1 { "line" } else { "lines" })
@@ -355,8 +364,17 @@ fn diff(previous: Option<&Snapshot>, next: &Snapshot) -> Vec<Draft> {
         }
     }
 
-    // Transitions: need a previous snapshot.
-    let Some(previous) = previous else { return out };
+    // Transitions. Without a previous snapshot (the first poll, or a command
+    // that answers before it) the baseline is "nothing runs": a stream that
+    // is already going (automatic streaming at launch) is a start too.
+    let baseline;
+    let previous = match previous {
+        Some(previous) => previous,
+        None => {
+            baseline = Snapshot::empty();
+            &baseline
+        }
+    };
     let before = &previous.ui.sender;
     // In automatic mode the sender runs all the time: "sending" starts and
     // stops with the output (as the tray counts it).
@@ -391,7 +409,11 @@ fn diff(previous: Option<&Snapshot>, next: &Snapshot) -> Vec<Draft> {
     let receiver_before = &previous.ui.receiver;
     if receiver.running != receiver_before.running {
         let mac = receiver.mac.clone().or_else(|| receiver_before.mac.clone()).unwrap_or_else(|| "a Mac".into());
-        out.push(if receiver.running {
+        out.push(if receiver.running && receiver.receiving {
+            // Already playing at the first poll: no "connecting" line to
+            // stay open for good.
+            draft(Status::Ok, Area::Receive, format!("Playing {mac} here"), "Listen").key("receiver")
+        } else if receiver.running {
             draft(Status::Progress, Area::Receive, format!("Connecting to {mac}"), "Listen").key("receiver")
         } else {
             draft(Status::Off, Area::Receive, format!("Stopped playing {mac}"), "Listen").key("receiver")
@@ -441,6 +463,76 @@ mod tests {
         assert_eq!(feed.events()[0].title, "Audio driver not installed");
         assert_eq!(feed.events()[0].status, Status::Problem);
         assert_eq!(feed.events()[0].primary, Some(("Install".into(), Command::InstallDriver)));
+    }
+
+    #[test]
+    fn a_stream_already_running_at_the_first_poll_is_a_start() {
+        // Manual mode, streaming to a phone at the first poll.
+        let mut feed = ActivityFeed::new();
+        let mut s = rich_snapshot();
+        s.driver.state = DriverState::Current;
+        feed.observe(None, &s, 0.0);
+        let sender: Vec<_> = feed.events().iter().filter(|e| e.key == Some("sender")).collect();
+        assert_eq!(sender.len(), 1);
+        assert_eq!(sender[0].title, "Streaming to Test Phone");
+        assert!(feed.open_count(Status::Ok) >= 1, "the summary counts it");
+
+        // Automatic streaming active at launch, waiting for a phone.
+        let mut feed = ActivityFeed::new();
+        let mut s = crate::core::view_model::tests::automatic_snapshot(true, false);
+        s.driver.state = DriverState::Current;
+        feed.observe(None, &s, 0.0);
+        let sender: Vec<_> = feed.events().iter().filter(|e| e.key == Some("sender")).collect();
+        assert_eq!(sender.len(), 1, "one line, not none: {:?}", feed.events());
+        assert_eq!(sender[0].title, "Sending started");
+        assert_eq!(sender[0].status, Status::Progress);
+        assert_eq!(sender[0].secondary.as_ref().map(|(_, c)| c.clone()), Some(Command::SwitchBackOutput));
+        assert_eq!(feed.open_count(Status::Progress), 1);
+    }
+
+    #[test]
+    fn a_listener_already_running_at_the_first_poll_is_a_start() {
+        let mut feed = ActivityFeed::new();
+        let mut s = idle();
+        s.driver.state = DriverState::Current;
+        s.ui.receiver.running = true;
+        s.ui.receiver.mac = Some("Test Mac (2)".into());
+        feed.observe(None, &s, 0.0);
+        assert!(feed.events().iter().any(|e| e.title == "Connecting to Test Mac (2)"));
+
+        // Already playing: one closed-out line, never an open "Connecting".
+        let mut feed = ActivityFeed::new();
+        s.ui.receiver.receiving = true;
+        feed.observe(None, &s, 0.0);
+        let lines: Vec<_> = feed.events().iter().filter(|e| e.key == Some("receiver")).collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!((lines[0].title.as_str(), lines[0].status), ("Playing Test Mac (2) here", Status::Ok));
+        assert_eq!(feed.open_count(Status::Progress), 0);
+    }
+
+    #[test]
+    fn automatic_start_later_and_stop_are_lines_too() {
+        let mut feed = ActivityFeed::new();
+        let mut quiet = crate::core::view_model::tests::automatic_snapshot(false, false);
+        quiet.driver.state = DriverState::Current;
+        quiet.ui.sender.streaming_to = None;
+        feed.observe(None, &quiet, 0.0);
+        assert!(feed.events().iter().all(|e| e.key != Some("sender")), "output is not ours: nothing sends");
+
+        let mut sending = crate::core::view_model::tests::automatic_snapshot(true, false);
+        sending.driver.state = DriverState::Current;
+        feed.observe(Some(&quiet), &sending, 1.0);
+        assert_eq!(feed.events()[0].title, "Sending started");
+
+        feed.observe(Some(&sending), &quiet, 2.0);
+        assert_eq!(feed.events()[0].title, "Sending stopped");
+        assert_eq!(feed.events().iter().filter(|e| e.key == Some("sender")).count(), 1);
+    }
+
+    #[test]
+    fn the_empty_hint_never_invites_to_start_while_sending() {
+        assert_eq!(empty_hint(false, "⌘↩"), "Nothing happened yet. Start sending with ⌘↩.");
+        assert!(!empty_hint(true, "⌘↩").contains("Start sending"));
     }
 
     #[test]

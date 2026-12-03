@@ -25,8 +25,9 @@ smaller than in the Swift Sender (follow-ups, see the end):
   address book**: closed in `suite-desktop-core` and shown by the native
   GPUI window (G2, stage 2); the Tauri window does not render them. See
   rows 9–11 and 16–18.
-- **Window details**: no tap rate or receiver count, and no stats JSONL from
-  the tray (the CLI has `--log-dir`).
+- **Window details**: closed in the GPUI window (tap rate, receiver count,
+  stats JSONL switch; J1). The Tauri window still has none, and no tray
+  menu item exists (see the GPUI report).
 - **Media keys fallback** with the Accessibility permission is dropped; the
   adapter's `send` is used instead.
 - **Phones see a new Mac once**: the tray's source id is new (no migration of
@@ -60,8 +61,8 @@ Status: **present**, **partial**, **missing** (follow-up), **dropped**
 | 16 | Local Network permission denied: detected, with a hint | **closed (G2)** | `permissions.rs`, `app.rs` | A start that fails with `kDNSServiceErr_PolicyDenied` (-65570) shows a warning with a button to the System Settings pane; refused datagrams to a LAN phone add a hint. Not seen live (needs a denied grant). |
 | 17 | System Audio Recording denied: all-zero capture for 3 s, with a warning | **closed (G2)** | `permissions.rs`, `live_output.rs` | Swift's rule: a stream capturing the bridge hears nothing audible for 3 s while an app has the bridge open (`DeviceIsRunningSomewhere`). An app can hold it open silently, so the warning is worded as a possibility and shown as attention, not a problem. Not seen live. |
 | 18 | App Nap off while streaming (`beginActivity`, latency critical) | **closed (G2), unmeasured** | `app_nap.rs`, GPUI `ui/model.rs` | The GPUI app holds `NSProcessInfo` `beginActivity([.userInitiated, .latencyCritical])` while it sends or listens (its poll runs with the window closed). Not measured; the Tauri tray does not hold it. |
-| 19 | Stats JSONL telemetry | partial (CLI only) | `sender_service.rs`, `apps/cli/src/send.rs` | `suite send --log-dir`; the tray sets no stats path. |
-| 20 | Status lines (tap rate, packets/s, kB/s, link state, "Looking for receivers", "N receivers found") | partial | `ui/app.js` | Packets/s, kB/s, link and audio lines are there, plus why automatic mode is not streaming (#28); no tap rate and no receiver count. |
+| 19 | Stats JSONL telemetry | **closed (J1)** in the GPUI window, CLI | `sender_service.rs`, `apps/cli/src/send.rs`, `live.rs`, GPUI Send inspector | `suite send --log-dir`; the window's "Stats log" switch writes `sender-stats.jsonl` and `sender-events.jsonl` in the log folder, read at the next start. No tray item (stateless menu). |
+| 20 | Status lines (tap rate, packets/s, kB/s, link state, "Looking for receivers", "N receivers found") | **closed (J1)** in the GPUI window | `ui/app.js`, GPUI `view_model.rs` | Packets/s, kB/s, link and audio lines, why automatic mode is not streaming (#28), the receiver count ("Looking for receivers" / "N receivers found") and the tap rate (frames/s). The Tauri window has no tap rate or count. |
 | 21 | Persistent source id, `_macaudiosrc._tcp` advertisement | present | `live.rs`, `apps/cli/src/identity.rs` | The id lives in `sender.conf`, not in the Swift app's defaults: phones see the tray as a new Mac once (no migration). |
 | 22 | Quit; (no launch at login in Swift) | present | `apps/desktop/src/main.rs` | The tray adds Launch at login (LaunchAgent, off by default). |
 | 23 | mediaremote-adapter bundled in the app | **closed (#24)** | `scripts/release-macos-tray.sh`, `now_playing_macos.rs` | Was found only in an installed "Mac Audio Bridge.app". Now `Contents/Frameworks/MediaRemoteAdapter.framework` + `Contents/Resources/mediaremote-adapter.pl` in "Audio Suite.app". The old app is still a fallback location. |
@@ -184,7 +185,7 @@ CI never built the Swift Sender, so no step was removed.
 
 1. Permission problems and App Nap: done in the core and the GPUI window
    (G2); check live with a denied grant, and measure a windowless stream.
-2. Window: a stats JSONL option, tap rate and receiver count.
+2. ~~Window: a stats JSONL option, tap rate and receiver count.~~ Done in the GPUI window (J1); check the log files live after a real stream.
 
 ## Live test steps (with the user)
 

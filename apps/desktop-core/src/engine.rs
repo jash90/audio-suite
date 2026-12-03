@@ -31,6 +31,8 @@ pub struct SenderRequest {
     pub host: Option<SocketAddr>,
     /// Now Playing and the phone's media commands (a media system).
     pub media_control: bool,
+    /// Append the stats and event JSONL files in the log folder.
+    pub stats_log: bool,
     /// Automatic mode (macOS with the driver): capture "iPhone (Mac Audio
     /// Bridge)" (`device` is ignored), opened only while streaming, and
     /// stream while it is the Mac's default output; the phone's Connect /

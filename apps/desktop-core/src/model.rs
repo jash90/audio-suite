@@ -63,6 +63,9 @@ pub struct SenderView {
     pub selected_receiver: Option<String>,
     pub audio_playing: bool,
     pub packets_per_second: f64,
+    /// Audio frames per second the capture tap delivers (48 000 when it
+    /// runs on time; 0 while nothing is captured).
+    pub tap_frames_per_second: f64,
     pub kilobytes_per_second: f64,
     pub session_megabytes: f64,
     pub megabytes_per_hour: f64,
