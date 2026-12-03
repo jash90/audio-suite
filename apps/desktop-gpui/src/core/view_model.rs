@@ -305,6 +305,11 @@ pub struct DriverVm {
     pub secondary: Option<(String, Command)>,
 }
 
+/// The driver card of a snapshot.
+pub fn driver_vm_for(snapshot: &Snapshot) -> DriverVm {
+    driver_vm(&snapshot.driver)
+}
+
 pub fn driver_vm(driver: &DriverView) -> DriverVm {
     const ADMIN: &str = "Asks for an administrator password; sound stops for a few seconds while Core Audio restarts.";
     let installed = driver.installed.clone().unwrap_or_else(|| "unknown".into());

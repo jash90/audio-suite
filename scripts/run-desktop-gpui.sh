@@ -7,8 +7,8 @@
 #                 both would claim the same Bonjour name, ports and settings file)
 #   --background  start in the menu bar only; open the window from the tray icon
 #
-# GPUI needs a newer Rust than the workspace MSRV (see apps/desktop-gpui/Cargo.toml);
-# set RUSTUP_TOOLCHAIN to override the toolchain picked here.
+# GPUI needs Rust 1.97 or newer, more than the workspace MSRV (see
+# apps/desktop-gpui/Cargo.toml); RUSTUP_TOOLCHAIN picks another toolchain.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ "$(uname)" != Darwin ]]; then
@@ -27,8 +27,9 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-if [[ -z "${RUSTUP_TOOLCHAIN:-}" ]] && ! rustc --version | awk '{split($2, v, "."); exit !(v[1] > 1 || v[2] >= 97)}'; then
-  echo "rustc $(rustc --version | awk '{print $2}') is older than 1.97; using the stable toolchain" >&2
-  export RUSTUP_TOOLCHAIN=stable
+if ! rustc --version | awk '{split($2, v, "."); exit !(v[1] > 1 || v[2] >= 97)}'; then
+  echo "suite-desktop-gpui needs Rust 1.97 or newer; rustc is $(rustc --version | awk '{print $2}')." >&2
+  echo "Run 'rustup update stable', or set RUSTUP_TOOLCHAIN to a newer installed toolchain." >&2
+  exit 1
 fi
 exec cargo run -p suite-desktop-gpui "${cargo_args[@]}" -- "${mode[@]}" "${app_args[@]}"

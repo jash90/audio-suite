@@ -18,7 +18,7 @@ use crate::core::command::{Area, Command};
 use crate::core::keymap::{display, shortcut_for};
 use crate::core::look_id::LookId;
 use crate::core::status::Status;
-use crate::core::view_model::{driver_vm, send_vm, status_bar_vm, DriverVm, SendVm, StatusBarVm};
+use crate::core::view_model::{driver_vm_for, send_vm, status_bar_vm, DriverVm, SendVm, StatusBarVm};
 use crate::looks::{Look, LookView};
 use crate::ui::model::{AppModel, ModelEvent};
 use crate::ui::theme::{hsla, tokens, Tokens};
@@ -73,7 +73,7 @@ pub struct CommandCentre {
 impl CommandCentre {
     fn new(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
-        let start = model.read(cx).snapshot().ui.sender.volume * 100.0;
+        let start = f32::from(send_vm(model.read(cx).snapshot()).volume_percent);
         let volume = cx.new(|_| SliderState::new().min(0.).max(100.).step(1.).default_value(start));
         let subscriptions = vec![
             cx.observe_in(&model, window, Self::on_model_changed),
@@ -119,7 +119,7 @@ impl CommandCentre {
 
     fn on_model_changed(&mut self, model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.volume_dragging {
-            let value = model.read(cx).snapshot().ui.sender.volume * 100.0;
+            let value = f32::from(send_vm(model.read(cx).snapshot()).volume_percent);
             if (self.volume.read(cx).value().start() - value).abs() > 0.5 {
                 self.volume.update(cx, |state, cx| state.set_value(value, window, cx));
             }
@@ -218,7 +218,7 @@ impl CommandCentre {
         Frame {
             t: tokens(cx),
             send: send_vm(m.snapshot()),
-            driver: driver_vm(&m.snapshot().driver),
+            driver: driver_vm_for(m.snapshot()),
             bar: status_bar_vm(m.snapshot()),
             feed: m.feed().clone(),
             loaded: m.loaded(),

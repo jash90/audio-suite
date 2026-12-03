@@ -56,7 +56,8 @@ mod tests {
         }
     }
 
-    /// Looks reach the core only through layers 1 and 2.
+    /// Looks reach the core only through layers 1 and 2: no imports of the
+    /// core crates, and no reads of the raw snapshot (only view models).
     #[test]
     fn looks_do_not_use_desktop_core() {
         let sources = [
@@ -66,7 +67,13 @@ mod tests {
             ("command_centre/panels.rs", include_str!("command_centre/panels.rs")),
         ];
         let forbidden = ["suite_desktop", "_core::", "bridge_"];
+        // Built at run time so this test's own source does not match.
+        let raw_reads = ["ui", "driver"].map(|field| format!("snapshot().{field}"));
+        let raw_ui = [".", "ui", "."].concat();
         for (name, text) in sources {
+            for word in raw_reads.iter().chain([&raw_ui]) {
+                assert!(!text.contains(word.as_str()), "{name} reads the raw snapshot ({word}); use a view model");
+            }
             for line in text.lines().filter(|l| l.trim_start().starts_with("use ")) {
                 for word in forbidden {
                     assert!(!line.contains(word), "{name} imports {word}: {line}");

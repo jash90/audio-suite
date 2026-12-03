@@ -50,6 +50,17 @@ The default look is the "P3 · Command centre" design.
   problem. The problem variant is the active icon with a cut-out warning
   triangle, drawn at start by a pure, tested function.
 
+### Observed on a running app
+- The release binary was started once with `--demo --background`: the
+  demo backend, no window. It was killed after 4 s.
+- LaunchServices listed it as `type="UIElement"`. That is the Accessory
+  policy: no Dock icon.
+- The tray installed in the run loop with nothing on stderr. The
+  frontmost app did not change, so the launch took no focus.
+- The window, the tray menu clicks and show/hide were not exercised on the
+  running app. The headless tests cover the window; the menu path is read
+  from the code.
+
 ### Menu-bar lifecycle
 - `cx.set_activation_policy(ActivationPolicy::Accessory)` runs first in
   the launch callback, before any window opens. There is no Dock icon and
@@ -90,6 +101,15 @@ The default look is the "P3 · Command centre" design.
 - Cold debug build without debuginfo, all GPUI dependencies: 129 s wall
   time, 305 s CPU time.
 - Debug binary without debuginfo: 118 MB.
+- The gates ran on two toolchains:
+  - `cargo test --workspace`, `cargo clippy --workspace` and
+    `compat-check.sh --no-regen` ran on Rust 1.100, as they must for this
+    crate;
+  - `check-targets.sh` ran on the default 1.96 toolchain, because 1.100
+    has no iOS or Windows targets installed here. Its Android step
+    excludes this crate.
+  - On a machine whose stable is older than 1.97, the workspace gates need
+    `rustup update stable`.
 - Release binary: 32.6 MB (not stripped, no LTO; the Tauri binary was not
   built for comparison). A clean cold release build was not timed: the
   dependencies were already compiled, and the last step took 62 s.
