@@ -111,6 +111,10 @@ mod mac {
     }
 
     impl BtIdleRunner {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
         pub fn supported(&self) -> bool {
             true
         }
@@ -170,6 +174,9 @@ pub struct BtIdleRunner;
 
 #[cfg(not(target_os = "macos"))]
 impl BtIdleRunner {
+    pub fn new() -> Self {
+        Self
+    }
     pub fn supported(&self) -> bool {
         false
     }

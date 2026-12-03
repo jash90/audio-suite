@@ -74,7 +74,7 @@ impl LiveEngine {
             worker.stop_sender();
             worker.stop_receiver();
         })?;
-        Ok(Self { jobs: Some(jobs), thread: Some(thread), bt_idle: BtIdleRunner::default() })
+        Ok(Self { jobs: Some(jobs), thread: Some(thread), bt_idle: BtIdleRunner::new() })
     }
 
     /// Runs `job` on the worker and waits for its result (`None`: the
