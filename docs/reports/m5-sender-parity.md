@@ -21,14 +21,12 @@ The four large gaps (automatic streaming, volume keys, output switching,
 "Talk through iPhone") are closed by #28 and #29. What is still missing or
 smaller than in the Swift Sender (follow-ups, see the end):
 
-- **Permission warnings**: no hint when Local Network access is denied, and
-  no "System Audio Recording denied" warning after 3 s of silent capture.
-- **App Nap**: the tray does not hold an activity while streaming. Not
-  measured yet; the Swift app needed it when windowless.
-- **Window details**: no Internet quality picker (only the phone sets it), no
-  host names (MagicDNS) in the manual address, no WAN profile line or quality
-  note, no tap rate or receiver count, no stats JSONL from the tray (the CLI
-  has `--log-dir`), and the tailnet address book is not kept across launches.
+- **Permission warnings, App Nap, Internet quality, MagicDNS names, the
+  address book**: closed in `suite-desktop-core` and shown by the native
+  GPUI window (G2, stage 2); the Tauri window does not render them. See
+  rows 9–11 and 16–18.
+- **Window details**: no tap rate or receiver count, and no stats JSONL from
+  the tray (the CLI has `--log-dir`).
 - **Media keys fallback** with the Accessibility permission is dropped; the
   adapter's `send` is used instead.
 - **Phones see a new Mac once**: the tray's source id is new (no migration of
@@ -50,18 +48,18 @@ Status: **present**, **partial**, **missing** (follow-up), **dropped**
 | 6 | Mac-side takeover: picking the bridge output sends `claim` to the phone | **closed (#28)** | `sender_control_output.rs`, `sender_takeover.rs` | A Mac-side switch to the bridge arms the 10 s claim; the phone's own Connect does not. |
 | 7 | Phone remote control (volume, mute, quality, Internet quality, media), status heartbeat, "Controlled from <phone>" | present (label partial) | `sender_control.rs`, `sender_service.rs` | The window lists the connected phones instead of "Controlled from". |
 | 8 | Receiver picker: Automatic, Bonjour receivers, Tailscale peers (online / offline), remembered tailnet receivers, "(not found)" | partial | `apps/desktop/ui/app.js`, `live.rs` | Automatic, Bonjour and "(not visible)" are there. Tailscale peers: **in progress** (W3). |
-| 9 | Tailnet address book from phone hellos, kept across launches | partial | `sender_internet.rs` | Built and used for the paths, but in memory only (lost on Stop / quit). |
-| 10 | LAN quality and a separate Internet quality picker | partial | `app.rs`, `model.rs` | LAN qualities in the window; the Internet quality only from the phone. |
-| 11 | Manual address: IP or host name (MagicDNS) | partial | `settings.rs` | IP literal with an optional port; names are refused (the engine does no DNS on the control thread). |
+| 9 | Tailnet address book from phone hellos, kept across launches | **closed (G2)** | `sender_internet.rs`, `app.rs`, `settings.rs` | The book the sender learns is saved (`tailnetBook` in `desktop.json`, tailnet addresses only) on a poll and at Stop, and seeds the next start; a phone's own hello still wins. A seeded book makes a saved receiver reachable over the tailnet before its phone says hello. |
+| 10 | LAN quality and a separate Internet quality picker | **closed (G2)** | `sender_control.rs` (`SetInternetQuality`), `app.rs`, `model.rs` | Saved (`internetQuality`), used at start, sent to a running sender (the phones hear it); a rung a phone picks is saved too; the window shows the profile line with the quality note while streaming. |
+| 11 | Manual address: IP or host name (MagicDNS) | **closed (G2)** | `peers.rs` (`resolve_tailnet_name`) | A typed tailnet name (short or MagicDNS, any case, optional `:port`) is looked up in the `tailscale status` peer list, with no DNS query, and saved as the peer's address; other names are still refused. |
 | 12 | Internet mode: WAN profile, LAN / Tailscale direct / relayed failover, data per session and per hour, quality note | partial | `live.rs`, `model.rs` | Failover, the path line and the data use are there; the profile line and the quality note are not shown. |
 | 13 | Now Playing + artwork to the phones; media commands on the Mac | present | `now_playing_macos.rs`, `app.rs` | |
 | 13a | Media keys fallback with the Accessibility permission and "Open Settings" | dropped (follow-up if needed) | `now_playing_macos.rs` | The Rust side falls back to the adapter's `send` instead of synthesized media keys; no Accessibility prompt. |
 | 14 | "Talk through iPhone" microphone (micStart, Mic Feed device, status line, level meter) | **closed (#29)** | `sender_mic.rs`, `mic_engine.rs`, `mic_macos.rs`, `audio-io/src/macos_mic.rs`, `bridge-opus/src/voice.rs` | `MicLink` port (micState, micStart / micStop with the 2 s grace, phone switch), mic datagrams into a jitter buffer and the hidden Mic Feed device, a Phone mic section with status lines and a -60..0 dB meter. Senders never capture iPhone Mic or Mic Feed. The phone sends the mic from its Rust receiver session since #27 (same wire format, voice service class); a loopback test drives that `UdpReceiver::send_to_source` path against the sender service. |
 | 15 | "Driver not installed" hint | **closed (#24)** | `apps/desktop-core/src/driver.rs`, `ui/app.js` | The Send tab shows the driver state with Install / Update / Remove. |
 | 15a | Driver install / update / uninstall | **closed (#24)** | same | See "Driver" below. Swift never installed it: the Swift DMG had an "Install Driver.command", and checkouts use `scripts/install-driver.sh`. |
-| 16 | Local Network permission denied: detected, with a hint | missing | `sender_control.rs` | The usage string is in `apps/desktop/Info.plist`; a denial is not detected. |
-| 17 | System Audio Recording denied: all-zero capture for 3 s, with a warning | missing | `live.rs` | Only stream errors raise the capture warning. |
-| 18 | App Nap off while streaming (`beginActivity`, latency critical) | missing | `thread_qos.rs` | The engine raises thread QoS only. Swift measured App Nap starving a windowless app (26 of 194 kB/s); the tray is an accessory app with a (hidden) webview. Needs a live measurement first. |
+| 16 | Local Network permission denied: detected, with a hint | **closed (G2)** | `permissions.rs`, `app.rs` | A start that fails with `kDNSServiceErr_PolicyDenied` (-65570) shows a warning with a button to the System Settings pane; refused datagrams to a LAN phone add a hint. Not seen live (needs a denied grant). |
+| 17 | System Audio Recording denied: all-zero capture for 3 s, with a warning | **closed (G2)** | `permissions.rs`, `live_output.rs` | Swift's rule: a stream capturing the bridge hears nothing audible for 3 s while an app has the bridge open (`DeviceIsRunningSomewhere`). An app can hold it open silently, so the warning is worded as a possibility and shown as attention, not a problem. Not seen live. |
+| 18 | App Nap off while streaming (`beginActivity`, latency critical) | **closed (G2), unmeasured** | `app_nap.rs`, GPUI `ui/model.rs` | The GPUI app holds `NSProcessInfo` `beginActivity([.userInitiated, .latencyCritical])` while it sends or listens (its poll runs with the window closed). Not measured; the Tauri tray does not hold it. |
 | 19 | Stats JSONL telemetry | partial (CLI only) | `sender_service.rs`, `apps/cli/src/send.rs` | `suite send --log-dir`; the tray sets no stats path. |
 | 20 | Status lines (tap rate, packets/s, kB/s, link state, "Looking for receivers", "N receivers found") | partial | `ui/app.js` | Packets/s, kB/s, link and audio lines are there, plus why automatic mode is not streaming (#28); no tap rate and no receiver count. |
 | 21 | Persistent source id, `_macaudiosrc._tcp` advertisement | present | `live.rs`, `apps/cli/src/identity.rs` | The id lives in `sender.conf`, not in the Swift app's defaults: phones see the tray as a new Mac once (no migration). |
@@ -182,15 +180,11 @@ CI never built the Swift Sender, so no step was removed.
 - No reference to the removed paths outside the historical notes and the
   port comments listed above.
 
-## Follow-ups (not started)
+## Follow-ups
 
-1. Permission problems: Local Network denial (browse / advertise errors) and
-   System Audio Recording denial (all-zero capture for 3 s) as warnings.
-2. App Nap: measure the tray's stream with the window hidden; if it starves,
-   hold an `NSProcessInfo` activity while sending.
-3. Window: Internet quality picker, the WAN profile line and the quality
-   note, host names in the manual address, a persisted tailnet address book,
-   a stats JSONL option, tap rate and receiver count.
+1. Permission problems and App Nap: done in the core and the GPUI window
+   (G2); check live with a denied grant, and measure a windowless stream.
+2. Window: a stats JSONL option, tap rate and receiver count.
 
 ## Live test steps (with the user)
 

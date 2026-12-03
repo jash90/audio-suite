@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, EventEmitter, Task};
+use suite_desktop_core::app_nap::NapGuard;
 
 use crate::core::activity::ActivityFeed;
 use crate::core::backend::Backend;
@@ -47,6 +48,9 @@ pub struct AppModel {
     pending: usize,
     window_open: bool,
     poll: Option<Task<()>>,
+    /// Keeps the app out of App Nap while it streams (either side); the
+    /// poll runs with the window closed too, so it follows the activity.
+    nap: NapGuard,
 }
 
 impl EventEmitter<ModelEvent> for AppModel {}
@@ -66,7 +70,26 @@ impl AppModel {
             pending: 0,
             window_open: false,
             poll: None,
+            nap: NapGuard::system(),
         }
+    }
+
+    /// Replaces the App Nap guard (tests count its calls).
+    pub fn set_nap_guard(&mut self, guard: NapGuard) {
+        self.nap = guard;
+        self.nap.set(self.activity.0 || self.activity.1);
+    }
+
+    /// `(sending, receiving)` changed: the App Nap guard follows.
+    fn set_activity(&mut self, activity: (bool, bool)) {
+        self.activity = activity;
+        self.nap.set(activity.0 || activity.1);
+    }
+
+    /// The backend, for a form that reads more often than the poll (the
+    /// mic meter), off the main thread.
+    pub fn backend(&self) -> Arc<dyn Backend> {
+        self.backend.clone()
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -83,6 +106,11 @@ impl AppModel {
 
     pub fn look(&self) -> LookId {
         self.look
+    }
+
+    /// The window is open (the app polls the full state only then).
+    pub fn window_open(&self) -> bool {
+        self.window_open
     }
 
     pub fn busy(&self) -> bool {
@@ -170,7 +198,7 @@ impl AppModel {
         let at = self.now();
         let previous = self.loaded.then_some(&self.snapshot);
         self.feed.observe(previous, &next, at);
-        self.activity = next.activity();
+        self.set_activity(next.activity());
         self.snapshot = next;
         self.loaded = true;
         cx.notify();
@@ -222,7 +250,7 @@ impl AppModel {
                 let activity = executor.spawn(async move { backend.activity() }).await;
                 this.update(cx, |model, cx| {
                     if model.activity != activity {
-                        model.activity = activity;
+                        model.set_activity(activity);
                         cx.notify();
                     }
                 })
@@ -288,6 +316,39 @@ mod tests {
             assert_eq!(m.feed().events()[0].title, "Sending started");
             assert!(m.tray().stop_enabled);
         });
+    }
+
+    #[gpui::test]
+    fn the_app_stays_out_of_app_nap_only_while_streaming(cx: &mut TestAppContext) {
+        struct Counting(std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>);
+        impl suite_desktop_core::app_nap::ActivityHold for Counting {
+            fn begin(&mut self) {
+                self.0.borrow_mut().push("begin");
+            }
+            fn end(&mut self) {
+                self.0.borrow_mut().push("end");
+            }
+        }
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let model = demo_model(cx);
+        let guard = NapGuard::new(Box::new(Counting(calls.clone())));
+        model.update(cx, |m, _| m.set_nap_guard(guard));
+        model.update(cx, |m, cx| m.refresh(cx));
+        cx.run_until_parked();
+        assert!(calls.borrow().is_empty(), "idle: nothing held");
+        model.update(cx, |m, cx| m.run(Command::StartSending, cx));
+        cx.run_until_parked();
+        model.update(cx, |m, cx| m.refresh(cx));
+        cx.run_until_parked();
+        assert_eq!(*calls.borrow(), ["begin"], "held once while sending");
+        model.update(cx, |m, cx| m.run(Command::StartListening("Test Mac (1)".into()), cx));
+        cx.run_until_parked();
+        model.update(cx, |m, cx| m.run(Command::StopSending, cx));
+        cx.run_until_parked();
+        assert_eq!(*calls.borrow(), ["begin"], "still held while listening");
+        model.update(cx, |m, cx| m.run(Command::StopAll, cx));
+        cx.run_until_parked();
+        assert_eq!(*calls.borrow(), ["begin", "end"]);
     }
 
     #[gpui::test]

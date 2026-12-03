@@ -128,6 +128,8 @@ struct FakeEngine {
     output_actions: Vec<OutputAction>,
     /// What the phone mic's meter reads.
     mic_level: f32,
+    /// An app plays to the bridge output.
+    bridge_playing: Option<bool>,
 }
 
 impl Engine for FakeEngine {
@@ -225,6 +227,9 @@ impl Engine for FakeEngine {
     }
     fn tailscale(&mut self) -> TailscaleState {
         self.tailscale.clone()
+    }
+    fn bridge_output_playing(&mut self) -> Option<bool> {
+        self.bridge_playing
     }
     fn tailscale_status(&mut self) -> Option<bridge_proto::tailscale::TailscaleStatus> {
         self.tailscale_status.clone()
@@ -349,6 +354,8 @@ fn start_sending_uses_and_persists_the_settings() {
                 media_control: true,
                 follow_output: false,
                 remembered_output: None,
+                internet_quality: Default::default(),
+                tailnet_book: Default::default(),
             }
         )]
     );
@@ -1391,8 +1398,92 @@ fn the_window_lists_tailnet_peers_and_a_pick_is_a_valid_manual_address() {
     let state = core.use_manual_address(&peers[0].address).unwrap();
     assert_eq!(state.internet.manual_address.as_deref(), Some("100.64.0.10:49000"));
     assert_eq!(saved(&store).manual_address.as_deref(), Some("100.64.0.10:49000"));
-    // The manual address validation is unchanged: names are still refused.
-    assert!(core.use_manual_address(&peers[0].dns_name).is_err());
+    // A tailnet name (short or MagicDNS) is looked up in the peer list and
+    // saved as the peer's address; other names are still refused.
+    let state = core.use_manual_address("peer-b.tailnet-example.ts.net").unwrap();
+    assert_eq!(state.internet.manual_address.as_deref(), Some("100.64.0.20:49000"));
+    assert_eq!(core.use_manual_address("PEER-A:50000").unwrap().internet.manual_address.as_deref(), Some("100.64.0.10:50000"));
+    let error = core.use_manual_address("elsewhere.example").unwrap_err();
+    assert!(error.contains("no device on your tailnet"), "{error}");
+    assert!(core.use_manual_address("100.64.0.300").is_err(), "a broken address is still refused");
+    assert_eq!(saved(&store).manual_address.as_deref(), Some("100.64.0.10:50000"), "a refused name changes nothing");
+}
+
+#[test]
+fn the_internet_quality_is_saved_sent_and_used_at_the_next_start() {
+    let (mut core, store, _) = core();
+    assert_eq!(core.state().internet.internet_quality, "standard");
+    assert_eq!(core.state().internet.internet_qualities.len(), 4);
+    assert!(core.set_internet_quality("ultra").is_err());
+    core.set_internet_quality("saver").unwrap();
+    assert_eq!(saved(&store).internet_quality, "saver");
+    core.start_sending(None).unwrap();
+    let start = core.engine().calls.iter().rev().find(|c| c.starts_with("start_sender")).unwrap().clone();
+    assert!(start.contains("internet_quality: Saver"), "{start}");
+    core.set_internet_quality("high").unwrap();
+    assert!(core.engine().calls.last().unwrap().contains("SetInternetQuality(High)"));
+}
+
+#[test]
+fn an_internet_quality_a_phone_picks_is_saved() {
+    let (mut core, store, _) = core();
+    core.start_sending(None).unwrap();
+    core.state();
+    core.engine.sender.as_mut().unwrap().status.internet_quality = InternetQuality::Saver;
+    core.state();
+    assert_eq!(saved(&store).internet_quality, "saver", "the phone's pick is kept");
+    // A pick here is saved at once; the sender may still report the old
+    // rung for a poll, which must not undo it.
+    core.set_internet_quality("high").unwrap();
+    core.state();
+    assert_eq!(saved(&store).internet_quality, "high");
+    core.engine.sender.as_mut().unwrap().status.internet_quality = InternetQuality::Floor;
+    core.stop_sending().unwrap();
+    assert_eq!(saved(&store).internet_quality, "floor", "a pick just before the stop");
+}
+
+#[test]
+fn the_tailnet_address_book_is_kept_across_starts() {
+    let (mut core, store, _) = core();
+    core.start_sending(None).unwrap();
+    let book = std::collections::BTreeMap::from([("Phone ABCD".to_owned(), vec!["100.64.0.20".to_owned()])]);
+    core.engine.sender.as_mut().unwrap().status.tailnet_book = book.clone();
+    core.state();
+    assert_eq!(saved(&store).tailnet_book, book, "a poll saves what the phones said");
+    core.stop_sending().unwrap();
+    core.start_sending(None).unwrap();
+    let start = core.engine().calls.iter().rev().find(|c| c.starts_with("start_sender")).unwrap().clone();
+    assert!(start.contains("100.64.0.20"), "the next start is seeded: {start}");
+}
+
+#[test]
+fn a_start_refused_by_local_network_privacy_says_so() {
+    let (mut core, _, _) = core();
+    core.engine.fail_start = Some("advertise: discovery backend: registration failed: -65570".into());
+    assert!(core.start_sending(None).is_err());
+    let permission = core.state().sender.permission.expect("the window says why");
+    assert_eq!(permission.kind, "localNetwork");
+    core.engine.fail_start = None;
+    core.start_sending(None).unwrap();
+    assert!(core.state().sender.permission.is_none(), "a start that works clears it");
+}
+
+#[test]
+fn silence_from_the_bridge_while_an_app_plays_to_it_asks_for_the_recording_permission() {
+    let (mut core, _, _) = core();
+    core.start_sending(Some("iPhone (Mac Audio Bridge)".into())).unwrap();
+    core.engine.bridge_playing = Some(true);
+    let poll = |core: &mut Core, at: f64, audible: bool| {
+        let sender = core.engine.sender.as_mut().unwrap();
+        sender.device_label = "iPhone (Mac Audio Bridge)".into();
+        sender.status.streaming_to = Some("Phone ABCD".into());
+        sender.status.audio_playing = audible;
+        sender.at = at;
+        core.state().sender.permission
+    };
+    assert!(poll(&mut core, 1.0, false).is_none(), "the grace runs");
+    assert_eq!(poll(&mut core, 4.5, false).map(|p| p.kind).as_deref(), Some("recording"));
+    assert!(poll(&mut core, 5.0, true).is_none(), "audio arrives");
 }
 
 // MARK: - Bluetooth idle

@@ -176,7 +176,8 @@ The default look is the "P3 · Command centre" design.
     - the media-control switch;
     - link stats: phones, link, packets, data;
     - "Talk through iPhone" (#29): the phone mic's status line, with a
-      glyph for its state. The level meter is left for a later PR.
+      glyph for its state, and the level meter while mic audio arrives
+      (stage 2).
 - **Inspector** (344 px, ⌘I): the selected line's detail and actions, or a
   summary (open counts, live stats, now) when nothing is selected.
 - **Status bar** (30 px): Send, Listen, Path, Network (Tailscale) and
@@ -184,14 +185,15 @@ The default look is the "P3 · Command centre" design.
   second and session data; Activity and Inspector toggles.
 - **Other areas** show their purpose, a "coming to this window" banner,
   and their working rows from the list fallback. For example, Settings
-  shows the driver and Network shows the Tailscale state.
+  shows the driver. Listen and Network have their forms (stage 2).
 
 ### Plain list (second look)
 One column made only from the list fallback. Every row shows a status
 glyph, a title, a detail and its action buttons. Pick lists (device,
 receiver, quality) offer "Change… ⌘K", which opens the palette. J/K, ↩,
 ⌥↩, Escape and the ⌘1…⌘7 jumps work here too. It proves the seam: the
-look is about 130 lines and uses nothing but layers 1 and 2.
+look is about 130 lines and uses nothing but layers 1 and 2 (stage 2 added
+only the shared mic meter to it).
 
 ### One command registry
 - `Command` (in `core::command`) is the single list of actions.
@@ -223,8 +225,21 @@ look is about 130 lines and uses nothing but layers 1 and 2.
 | Esc | list | back out |
 | / | list | filter |
 
-Single letters and Space are bound only while the list has focus, so they
-never take keys away from a text field.
+Single letters and Space are bound only while the list has focus. A text
+field inside a list (the Network form's address) binds them to nothing in
+its own context (`ui::keys`), so they are typed; ↩ in that field submits
+the field and is not also taken as the list's ↩.
+
+## Stage 2 (G2): Listen, Network, Talk through iPhone, sender parity
+
+| Part | Where | What |
+|---|---|---|
+| Listen | `core/listen.rs`, `ui/forms/listen.rs` | View model (status, headline, Macs with Play here / Play here instead / Stop, latency, volume), palette group "Listen", list rows, feed lines (the receiver's note, no audio for two polls, the Mac streaming elsewhere). |
+| Network | `core/network.rs`, `ui/forms/network.rs` | Tailscale state, the path, the manual address (typed in the form, or "Stream to an address…" from the palette, a sheet in any look), Use receivers, the tailnet peers (neutral "No Tailscale devices." while the state is unknown), the Internet quality and the profile line. |
+| Mic meter | `core/mic_meter.rs`, `ui/forms/mic_meter.rs` | Its own entity: reads `Backend::mic_level` every 100 ms only while mic audio arrives and the window is open, so only the meter redraws. AccessKit `Meter` with the dB value. |
+| Permissions | `suite-desktop-core` `permissions.rs`, `core/permission.rs`, `ui/forms/permission.rs` | A banner, a palette entry, a list row and a feed line with "Open System Settings" (only `x-apple.systempreferences:` URLs are opened). |
+| App Nap | `suite-desktop-core` `app_nap.rs`, `ui/model.rs` | The app model holds the activity while it sends or listens. |
+| Forms | `src/ui/forms/` | Each area's controls, look-independent, driven by the view models. The command centre places the Listen and Network forms in its main panel and the meter in the inspector; the plain list keeps its rows and adds the meter. |
 
 ## How to add a look
 
@@ -252,13 +267,20 @@ never take keys away from a text field.
      `RunPrimary`, `RunSecondary`, `Cancel`, `ToggleDetails`,
      `FocusSearch`) and ignore the others;
    - put `key_context("AudioSuiteList")` on your focusable list so the
-     single-letter keys reach it.
+     single-letter keys reach it;
+   - for an area with a shared form (`src/ui/forms/`: Listen, Network,
+     the mic meter, the permission banner), create the form entity once
+     and place it; forward J/K and ↩ to its `move_row` / `run_row`. Do not
+     rebuild an area's controls in the look.
 6. **Do not import `suite_desktop_core` or `bridge_*`.** The test
    `looks::tests::looks_do_not_use_desktop_core` checks this; add your
    files to its list.
-7. **Add your look to the tests.** `window_tests.rs` loops over
-   `LookId::ALL`, so the palette and "every command runs" tests cover the
-   new look automatically. Add a render test for its own elements.
+7. **Add your look to the tests.** `window_tests.rs`, `forms_tests.rs`
+   and `coverage_tests.rs` loop over `LookId::ALL`, so the palette, "every
+   command runs" and coverage tests cover the new look automatically:
+   `coverage_tests` fails unless the look shows every available area's
+   view model and reaches every command. Add a render test for its own
+   elements.
 
 **What you get for free:**
 - the window, the theme (light and dark following the system), and the
@@ -273,7 +295,7 @@ never take keys away from a text field.
   is a complete working UI on its own.
 
 ## Tests
-73 tests in the crate:
+101 tests in the crate (73 from stage 1):
 - **Core (pure):**
   - the command registry: every command is reachable in every look, the
     palette alone runs everything a look could show, the
@@ -306,17 +328,30 @@ never take keys away from a text field.
     ⌘↩ switching the output to the iPhone;
   - the driver sheet;
   - the accessible names of the tabs, the volume slider and the switch.
+- **Stage 2 (forms, `forms_tests.rs`, `coverage_tests.rs`):**
+  - Listen: J and ↩ play a Mac, the latency button, "Play here instead",
+    the same state in the plain list;
+  - Network: J and ↩ stream to a peer, a typed tailnet name in the field
+    (E is typed, ↩ submits the field only), an unknown name refused into
+    the Network feed, Use receivers, the Internet quality;
+  - the "Stream to an address" sheet in both looks;
+  - the mic meter reads about ten times a second only while mic audio
+    arrives, in both looks, with its `Meter` role and dB value;
+  - a permission banner and its fix in both looks, cleared when it ends;
+  - App Nap held once while either side streams;
+  - coverage: every look shows every available area's view model and
+    reaches every command kind, over states the demo cannot make.
 - **Tray:** the bundled icons decode, and the problem badge changes only
   its corner.
 
 ## Remaining areas (checklist for the next PRs)
-- [ ] **Listen** (Receive): the Mac list, Play here / Stop / switch,
-  latency, volume, receiver status lines in the feed. `AppCore` already has
-  the commands.
-- [ ] **Network**:
-  - the Internet section: manual address, `use_receivers`;
+- [x] **Listen** (Receive): the Mac list, Play here / Stop / switch,
+  latency, volume, receiver status lines in the feed (stage 2).
+- [x] **Network** (stage 2):
+  - the Internet section: manual address, `use_receivers`, Internet
+    quality;
   - Tailscale peers: the picker from `peers.rs`, as in the Tauri tray
-    (#23).
+    (#23), and typed MagicDNS names.
 - [ ] **Apps**: per-app volume and EQ (`app-audio`); the Tauri app's
   `apps.rs` holds the logic to move into the core.
 - [ ] **Devices**: Bluetooth handoff between Macs (`peer-link`).
@@ -327,8 +362,12 @@ never take keys away from a text field.
   - launch at login, which needs a `LoginItem` (SMAppService or a
     LaunchAgent) because the GPUI binary has no Tauri autostart plugin;
   - latency defaults.
-- [ ] **Talk through iPhone**: the mic level meter (`AppCore::mic_level`,
-  polled several times a second while the mic is live).
+- [x] **Talk through iPhone**: the mic level meter (`AppCore::mic_level`,
+  read ten times a second only while mic audio arrives; stage 2).
+- [x] **Sender parity follow-ups** (stage 2): Local Network and System
+  Audio Recording warnings, App Nap while streaming (unmeasured), the
+  Internet quality picker, MagicDNS names, the tailnet address book. See
+  `m5-sender-parity.md` rows 9–11 and 16–18.
 - [ ] **Packaging**: an `.app` bundle with `LSUIElement`, signing, and the
   release script (`scripts/release-macos-tray.sh` builds the Tauri app
   today). After that, retire the Tauri shell.

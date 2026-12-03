@@ -44,6 +44,11 @@ pub trait Backend: Send + Sync + 'static {
     fn run(&self, command: &Command) -> Result<Snapshot, String>;
     /// Stops both sides (quit, the tray's Stop).
     fn shutdown(&self);
+    /// The phone mic's level in dBFS (−60 ..= 0) for the meter; cheap, read
+    /// several times a second only while the meter shows.
+    fn mic_level(&self) -> f32 {
+        -60.0
+    }
 }
 
 pub struct CoreBackend<E, S, L> {
@@ -176,10 +181,25 @@ where
                     core.stop_all();
                     Ok(core.state())
                 }
+                Command::StartListening(mac) => core.start_receiving(Some(mac.clone())),
+                Command::StopListening => core.stop_receiving(),
+                Command::SetListenLatency(raw) => core.set_latency(raw),
+                Command::SetListenVolume(value) => core.set_receiver_volume(*value),
+                Command::UseManualAddress(text) => core.use_manual_address(text),
+                Command::UseReceivers => core.use_receivers(),
+                Command::SetInternetQuality(raw) => core.set_internet_quality(raw),
                 _ => unreachable!("every backend command is handled above"),
             }
         }?;
         Ok(self.with_state(ui))
+    }
+
+    fn mic_level(&self) -> f32 {
+        let mut core = lock(&self.core);
+        if self.closed.load(Ordering::SeqCst) {
+            return -60.0;
+        }
+        core.mic_level().db as f32
     }
 
     fn shutdown(&self) {

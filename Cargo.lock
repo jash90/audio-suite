@@ -8721,6 +8721,8 @@ dependencies = [
  "bridge-proto",
  "bt-idle",
  "discovery",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "peer-link",
  "plist",
  "serde",

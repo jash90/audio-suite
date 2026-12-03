@@ -1,6 +1,7 @@
 //! The window shell: the root of the window. It hosts the current look,
 //! puts the palette over it, binds the keys to the app model, follows the
-//! system appearance, asks before driver actions, shows failures, and
+//! system appearance, asks before driver actions, asks for a typed
+//! address, opens System Settings for a permission, shows failures, and
 //! swaps the look when the model says so. Looks never do any of this.
 
 use gpui::{div, prelude::*, AnyView, Context, Entity, FocusHandle, Focusable, Subscription, Window};
@@ -72,6 +73,12 @@ impl Shell {
             ModelEvent::Intent(Command::OpenPalette) => self.open_palette(window, cx),
             ModelEvent::Intent(Command::HideWindow) => window.remove_window(),
             ModelEvent::Intent(Command::SwitchLook(id)) => self.switch_look(*id, window, cx),
+            ModelEvent::Intent(Command::EnterManualAddress) => {
+                crate::ui::forms::network::open_address_prompt(model.clone(), window, cx)
+            }
+            ModelEvent::Intent(Command::OpenSystemSettings(url)) if crate::core::permission::is_settings_url(url) => {
+                cx.open_url(url)
+            }
             ModelEvent::Confirm(command) => confirm(model.clone(), command.clone(), window, cx),
             ModelEvent::Failed { command, error } => {
                 window.push_notification(Notification::error(error.clone()).title(format!("{} did not work", command.title())), cx);

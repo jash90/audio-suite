@@ -2,13 +2,15 @@
 //! (`<config dir>/audio-suite/desktop.json`, next to the CLI's identity
 //! files, so the app and `suite` share one source id and receiver id).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use bridge_engine::output_restore::OutputDeviceInfo;
-use bridge_proto::quality::StreamQuality;
+use bridge_proto::quality::{InternetQuality, StreamQuality};
+use bridge_proto::trust::NetworkAddress;
 use bridge_proto::selection::ReceiverService;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -56,6 +58,13 @@ pub struct Settings {
     /// `rememberedOutputUID` / `rememberedOutputName`).
     pub remembered_output_uid: Option<String>,
     pub remembered_output_name: Option<String>,
+    /// [`InternetQuality`] raw value: the Opus rung on the Internet
+    /// profile (the phone can change it while streaming).
+    pub internet_quality: String,
+    /// The tailnet address book (receiver service → its phone's tailnet
+    /// addresses), learnt from phones' hellos; seeds the next start
+    /// (Swift `tailnetBook` in UserDefaults).
+    pub tailnet_book: BTreeMap<String, Vec<String>>,
 }
 
 /// Idle timeout choices, in minutes ([`Settings::sanitized`] clamps to them).
@@ -82,6 +91,8 @@ impl Default for Settings {
             follow_output: true,
             remembered_output_uid: None,
             remembered_output_name: None,
+            internet_quality: InternetQuality::default().raw_value().to_owned(),
+            tailnet_book: BTreeMap::new(),
         }
     }
 }
@@ -124,6 +135,13 @@ impl Settings {
         if self.quality().is_none() {
             self.quality = defaults.quality.clone();
         }
+        if InternetQuality::from_raw_value(&self.internet_quality).is_none() {
+            self.internet_quality = defaults.internet_quality.clone();
+        }
+        self.tailnet_book.retain(|service, addresses| {
+            addresses.retain(|a| NetworkAddress::is_tailnet(a));
+            !service.trim().is_empty() && !addresses.is_empty()
+        });
         if parse_latency(&self.latency).is_none() {
             self.latency = defaults.latency.clone();
         }
@@ -195,6 +213,10 @@ impl Settings {
             }
         }
         serde_json::from_value(Value::Object(merged)).unwrap_or_default()
+    }
+
+    pub fn internet_quality(&self) -> InternetQuality {
+        InternetQuality::from_raw_value(&self.internet_quality).unwrap_or_default()
     }
 
     pub fn quality(&self) -> Option<StreamQuality> {
@@ -277,6 +299,8 @@ mod tests {
             follow_output: false,
             remembered_output_uid: Some("AA-BB-CC:output".into()),
             remembered_output_name: Some("AirPods".into()),
+            internet_quality: "saver".into(),
+            tailnet_book: BTreeMap::from([("Phone ABCD".to_owned(), vec!["100.64.0.20".to_owned()])]),
         };
         store.save(&settings).unwrap();
         assert_eq!(store.load(), settings);
@@ -313,6 +337,20 @@ mod tests {
         assert_eq!(loaded.receiver, None);
         assert!(!loaded.launch_at_login, "off unless the user turned it on");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn internet_quality_and_the_address_book_are_sanitized() {
+        let loaded = Settings::from_json(
+            r#"{"internetQuality":"ultra","tailnetBook":{"Phone A":["100.64.0.20","192.0.2.7"],"Phone B":["192.0.2.8"]," ":["100.64.0.9"]}}"#,
+        )
+        .sanitized();
+        assert_eq!(loaded.internet_quality, "standard");
+        assert_eq!(loaded.internet_quality(), InternetQuality::Standard);
+        assert_eq!(loaded.tailnet_book, BTreeMap::from([("Phone A".to_owned(), vec!["100.64.0.20".to_owned()])]));
+        let old = Settings::from_json(r#"{"quality":"pcm"}"#);
+        assert!(old.tailnet_book.is_empty());
+        assert_eq!(old.internet_quality(), InternetQuality::default());
     }
 
     #[test]

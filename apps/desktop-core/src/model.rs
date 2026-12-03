@@ -4,7 +4,8 @@
 
 use bridge_core::JitterLatencyMode;
 use bridge_engine::sender_internet::TailscaleState;
-use bridge_proto::quality::{StreamPath, StreamQuality};
+use bridge_core::StreamProfile;
+use bridge_proto::quality::{InternetQuality, StreamPath, StreamProfileExt, StreamQuality};
 use serde::Serialize;
 
 use crate::peers::PeerView;
@@ -75,6 +76,9 @@ pub struct SenderView {
     /// Automatic mode is on but cannot run (no driver, or its start
     /// failed): why, and that manual mode is used meanwhile.
     pub follow_note: Option<String>,
+    /// A privacy permission that keeps the stream from working (Local
+    /// Network, System Audio Recording); see [`crate::permissions`].
+    pub permission: Option<crate::permissions::PermissionView>,
 }
 
 /// Automatic mode on the Send tab (Swift menu: the output buttons, "iPhone
@@ -137,6 +141,14 @@ pub struct InternetView {
     /// Tailnet peers to pick the manual address from (empty without a
     /// running Tailscale).
     pub peers: Vec<PeerView>,
+    /// The Internet quality ([`bridge_proto::quality::InternetQuality`] raw
+    /// value): the running sender's (a phone may change it), else the saved
+    /// one.
+    pub internet_quality: String,
+    pub internet_qualities: Vec<Choice>,
+    /// The profile and what it encodes while streaming ("Internet profile ·
+    /// Opus 96 kbit/s", with the quality note when the LAN pick is not used).
+    pub profile_note: Option<String>,
 }
 
 /// "Disconnect idle Bluetooth headphones" in the window.
@@ -204,6 +216,26 @@ pub fn quality_choices() -> Vec<Choice> {
         .iter()
         .map(|q| Choice { value: q.raw_value().to_owned(), label: q.display_name() })
         .collect()
+}
+
+pub fn internet_quality_choices() -> Vec<Choice> {
+    InternetQuality::ALL
+        .iter()
+        .map(|q| Choice {
+            value: q.raw_value().to_owned(),
+            label: format!("{} (≈ {} MB/h)", q.display_name(), q.expected_megabytes_per_hour()),
+        })
+        .collect()
+}
+
+/// What the stream encodes now: the profile, the effective quality and, on
+/// the Internet profile, why the LAN pick is not used.
+pub fn profile_note(profile: StreamProfile, lan: StreamQuality, internet: InternetQuality) -> String {
+    let effective = profile.effective_quality(lan, internet).display_name();
+    match profile.quality_note(lan, internet) {
+        Some(note) => format!("{} · {effective} · {note}", profile.display_name()),
+        None => format!("{} · {effective}", profile.display_name()),
+    }
 }
 
 pub const LATENCIES: [JitterLatencyMode; 3] =

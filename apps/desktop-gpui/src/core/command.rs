@@ -55,7 +55,7 @@ impl Area {
     /// Built in this version of the native window. The others are listed so
     /// the layout is complete, and say where to find them meanwhile.
     pub fn available(self) -> bool {
-        matches!(self, Area::Activity | Area::Send)
+        matches!(self, Area::Activity | Area::Send | Area::Receive | Area::Network)
     }
 }
 
@@ -87,6 +87,24 @@ pub enum Command {
     RemoveDriver,
     // Both sides
     StopAll,
+    // Listen (play another Mac here)
+    /// Plays this Mac (a running receiver switches to it).
+    StartListening(String),
+    StopListening,
+    /// A latency raw value (`low`, `balanced`, `safe`).
+    SetListenLatency(String),
+    /// 0.0 ..= 1.0.
+    SetListenVolume(f32),
+    // Network
+    /// A typed manual address: an IP or a tailnet name, optional `:port`.
+    UseManualAddress(String),
+    UseReceivers,
+    /// An `InternetQuality` raw value.
+    SetInternetQuality(String),
+    /// Asks for an address to type (the shell's prompt).
+    EnterManualAddress,
+    /// Opens a System Settings pane (a permission's fix).
+    OpenSystemSettings(String),
     // Shell
     OpenPalette,
     ShowWindow,
@@ -138,6 +156,15 @@ pub enum CommandKind {
     InstallDriver,
     RemoveDriver,
     StopAll,
+    StartListening,
+    StopListening,
+    SetListenLatency,
+    SetListenVolume,
+    UseManualAddress,
+    UseReceivers,
+    SetInternetQuality,
+    EnterManualAddress,
+    OpenSystemSettings,
     OpenPalette,
     ShowWindow,
     HideWindow,
@@ -157,7 +184,7 @@ pub enum CommandKind {
 }
 
 impl CommandKind {
-    pub const ALL: [CommandKind; 33] = [
+    pub const ALL: [CommandKind; 42] = [
         CommandKind::ToggleSending,
         CommandKind::StartSending,
         CommandKind::StopSending,
@@ -175,6 +202,15 @@ impl CommandKind {
         CommandKind::InstallDriver,
         CommandKind::RemoveDriver,
         CommandKind::StopAll,
+        CommandKind::StartListening,
+        CommandKind::StopListening,
+        CommandKind::SetListenLatency,
+        CommandKind::SetListenVolume,
+        CommandKind::UseManualAddress,
+        CommandKind::UseReceivers,
+        CommandKind::SetInternetQuality,
+        CommandKind::EnterManualAddress,
+        CommandKind::OpenSystemSettings,
         CommandKind::OpenPalette,
         CommandKind::ShowWindow,
         CommandKind::HideWindow,
@@ -231,6 +267,15 @@ impl Command {
             Command::InstallDriver => CommandKind::InstallDriver,
             Command::RemoveDriver => CommandKind::RemoveDriver,
             Command::StopAll => CommandKind::StopAll,
+            Command::StartListening(_) => CommandKind::StartListening,
+            Command::StopListening => CommandKind::StopListening,
+            Command::SetListenLatency(_) => CommandKind::SetListenLatency,
+            Command::SetListenVolume(_) => CommandKind::SetListenVolume,
+            Command::UseManualAddress(_) => CommandKind::UseManualAddress,
+            Command::UseReceivers => CommandKind::UseReceivers,
+            Command::SetInternetQuality(_) => CommandKind::SetInternetQuality,
+            Command::EnterManualAddress => CommandKind::EnterManualAddress,
+            Command::OpenSystemSettings(_) => CommandKind::OpenSystemSettings,
             Command::OpenPalette => CommandKind::OpenPalette,
             Command::ShowWindow => CommandKind::ShowWindow,
             Command::HideWindow => CommandKind::HideWindow,
@@ -268,8 +313,17 @@ impl Command {
             | CommandKind::ResumeStreaming
             | CommandKind::InstallDriver
             | CommandKind::RemoveDriver
-            | CommandKind::StopAll => Target::Backend,
-            CommandKind::OpenPalette
+            | CommandKind::StopAll
+            | CommandKind::StartListening
+            | CommandKind::StopListening
+            | CommandKind::SetListenLatency
+            | CommandKind::SetListenVolume
+            | CommandKind::UseManualAddress
+            | CommandKind::UseReceivers
+            | CommandKind::SetInternetQuality => Target::Backend,
+            CommandKind::EnterManualAddress
+            | CommandKind::OpenSystemSettings
+            | CommandKind::OpenPalette
             | CommandKind::ShowWindow
             | CommandKind::HideWindow
             | CommandKind::SwitchLook
@@ -318,6 +372,15 @@ impl Command {
             Command::InstallDriver => "Install the audio driver".into(),
             Command::RemoveDriver => "Remove the audio driver".into(),
             Command::StopAll => "Stop sending and receiving".into(),
+            Command::StartListening(mac) => format!("Play {mac} here"),
+            Command::StopListening => "Stop listening".into(),
+            Command::SetListenLatency(raw) => format!("Listen latency: {raw}"),
+            Command::SetListenVolume(v) => format!("Listen volume: {} %", (v * 100.0).round()),
+            Command::UseManualAddress(address) => format!("Stream to {address}"),
+            Command::UseReceivers => "Use the receivers on the network".into(),
+            Command::SetInternetQuality(raw) => format!("Internet quality: {raw}"),
+            Command::EnterManualAddress => "Stream to an address".into(),
+            Command::OpenSystemSettings(_) => "Open System Settings".into(),
             Command::OpenPalette => "All commands".into(),
             Command::ShowWindow => "Open Audio Suite".into(),
             Command::HideWindow => "Close the window".into(),
@@ -351,19 +414,19 @@ pub struct PaletteEntry {
     pub checked: bool,
 }
 
-pub const GROUP_ORDER: [&str; 7] = ["Stream", "Driver", "Go to", "View", "Look", "App", "Activity"];
+pub const GROUP_ORDER: [&str; 9] = ["Stream", "Listen", "Network", "Driver", "Go to", "View", "Look", "App", "Activity"];
 
-fn entry(command: Command, group: &'static str, label: impl Into<String>) -> PaletteEntry {
+pub(crate) fn entry(command: Command, group: &'static str, label: impl Into<String>) -> PaletteEntry {
     PaletteEntry { command, group, label: label.into(), keywords: &[], checked: false }
 }
 
 impl PaletteEntry {
-    fn keywords(mut self, words: &'static [&'static str]) -> Self {
+    pub(crate) fn keywords(mut self, words: &'static [&'static str]) -> Self {
         self.keywords = words;
         self
     }
 
-    fn checked(mut self, checked: bool) -> Self {
+    pub(crate) fn checked(mut self, checked: bool) -> Self {
         self.checked = checked;
         self
     }
@@ -471,6 +534,14 @@ pub fn palette_entries(snapshot: &Snapshot, current_look: LookId) -> Vec<Palette
     if snapshot.sending() || ui.receiver.running {
         out.push(entry(Command::StopAll, "Stream", "Stop sending and receiving").keywords(&["stop", "off"]));
     }
+    if let Some(permission) = crate::core::permission::permission_vm(snapshot) {
+        out.push(
+            entry(permission.command, "Stream", format!("Fix: {}", permission.title))
+                .keywords(&["permission", "privacy", "settings", "allow"]),
+        );
+    }
+    crate::core::listen::palette_entries(snapshot, &mut out);
+    crate::core::network::palette_entries(snapshot, &mut out);
 
     // Driver
     let driver = &snapshot.driver;
@@ -563,9 +634,14 @@ mod tests {
         stopped.ui.sender.running = false;
         let waiting = crate::core::view_model::tests::automatic_snapshot(false, false);
         let released = crate::core::view_model::tests::automatic_snapshot(true, true);
+        // Listen playing a Mac, Network with peers and a chosen address, and
+        // a permission in the way.
+        let playing = crate::core::listen::tests::playing_snapshot();
+        let manual = crate::core::network::tests::manual_snapshot();
+        let permission = crate::core::permission::tests::permission_snapshot();
         for look in LookId::ALL {
             let mut entries = palette_entries(&running, look);
-            for state in [&stopped, &waiting, &released] {
+            for state in [&stopped, &waiting, &released, &playing, &manual, &permission] {
                 entries.extend(palette_entries(state, look));
             }
             for kind in CommandKind::ALL {

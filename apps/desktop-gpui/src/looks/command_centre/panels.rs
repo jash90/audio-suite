@@ -47,6 +47,7 @@ impl CommandCentre {
         match self.area {
             Area::Activity => self.activity_list(f, list_focused, cx),
             Area::Send => self.send_panel(f, list_focused, cx),
+            Area::Receive | Area::Network => self.form_panel(self.area),
             other => self.later_panel(other, f, cx),
         }
     }
@@ -319,6 +320,9 @@ impl CommandCentre {
             }
             col = col.child(card);
         }
+        if let Some(permission) = &f.permission {
+            col = col.child(crate::ui::forms::permission::permission_banner(permission, &self.model, t));
+        }
         if let Some(note) = &send.follow_note {
             col = col.child(banner("follow-note", Status::Attention, "Automatic streaming is not running", note.clone(), t));
         }
@@ -471,6 +475,7 @@ impl CommandCentre {
                         .gap(px(2.))
                         .child(div().flex().items_center().gap(px(8.)).child(status_glyph(mic.status, t, 11.)).child(mic.text.clone()))
                         .children(mic.note.clone().map(|n| muted(n, t)))
+                        .child(self.mic_meter.clone())
                         .into_any_element()
                 }
                 None => muted("Shows while sending: the phone's mic reaches calls on this Mac as \"iPhone Mic\".", t),

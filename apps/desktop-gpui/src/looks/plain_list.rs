@@ -13,6 +13,7 @@ use crate::core::fallback::{fallback_sections, FallbackSection};
 use crate::core::keymap::{display, shortcut_for};
 use crate::core::look_id::LookId;
 use crate::looks::{Look, LookView};
+use crate::ui::forms::mic_meter::MicMeter;
 use crate::ui::model::{AppModel, ModelEvent};
 use crate::ui::theme::{hsla, tokens};
 use crate::ui::widgets::{fallback_list, kbd, run_command};
@@ -36,13 +37,16 @@ pub struct PlainList {
     focus: FocusHandle,
     /// The selected row (by id), moved with J/K.
     selected: Option<String>,
+    /// Shown under the list while mic audio arrives.
+    mic_meter: Entity<MicMeter>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl PlainList {
     fn new(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![cx.observe(&model, |_, _, cx| cx.notify()), cx.subscribe_in(&model, window, Self::on_intent)];
-        Self { model, focus: cx.focus_handle(), selected: None, _subscriptions: subscriptions }
+        let mic_meter = cx.new(|cx| MicMeter::new(model.clone(), cx));
+        Self { model, focus: cx.focus_handle(), selected: None, mic_meter, _subscriptions: subscriptions }
     }
 
     fn sections(&self, cx: &App) -> Vec<FallbackSection> {
@@ -120,7 +124,8 @@ impl Render for PlainList {
                     .test_support()
                     .flex_1()
                     .overflow_y_scroll()
-                    .child(fallback_list(&sections, &self.model, &t, self.selected.as_deref())),
+                    .child(fallback_list(&sections, &self.model, &t, self.selected.as_deref()))
+                    .child(div().px(px(12.)).py(px(8.)).child(self.mic_meter.clone())),
             )
     }
 }

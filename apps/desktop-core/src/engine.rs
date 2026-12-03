@@ -2,6 +2,7 @@
 //! [`crate::live::LiveEngine`] implements it over `bridge-engine`; tests use
 //! a fake, so they never open a device or a socket.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
 use bridge_core::JitterLatencyMode;
@@ -10,7 +11,7 @@ use bridge_engine::sender_control::LocalCommand;
 use bridge_engine::sender_internet::TailscaleState;
 use bridge_engine::sender_mic::MicReport;
 use bridge_engine::sender_service::{SenderSelection, SenderStatus};
-use bridge_proto::quality::StreamQuality;
+use bridge_proto::quality::{InternetQuality, StreamQuality};
 use bridge_proto::tailscale::TailscaleStatus;
 
 use crate::bt_idle::BtIdleReport;
@@ -37,6 +38,10 @@ pub struct SenderRequest {
     pub follow_output: bool,
     /// What "Switch back" restores, as saved.
     pub remembered_output: Option<OutputDeviceInfo>,
+    /// The Internet profile's Opus rung to start with.
+    pub internet_quality: InternetQuality,
+    /// The saved tailnet address book (receiver service → addresses).
+    pub tailnet_book: BTreeMap<String, Vec<String>>,
 }
 
 /// The Mac Audio Bridge output on this computer.
@@ -178,6 +183,12 @@ pub trait Engine: Send {
     fn bridge_output(&mut self) -> BridgeOutput;
     /// The automatic mode's output buttons (no-op without a sender).
     fn sender_output_action(&mut self, action: OutputAction);
+    /// Whether an app plays to "iPhone (Mac Audio Bridge)" now
+    /// (`DeviceIsRunningSomewhere`; `None`: no such device or not macOS).
+    /// Asked only while a stream hears nothing (see [`crate::permissions`]).
+    fn bridge_output_playing(&mut self) -> Option<bool> {
+        None
+    }
     /// Whether the sender streams now (cheap: the tray icon asks every
     /// 750 ms; in automatic mode the sender runs all the time).
     fn sender_streaming(&mut self) -> bool;

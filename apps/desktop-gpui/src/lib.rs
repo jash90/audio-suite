@@ -12,4 +12,8 @@ pub mod looks;
 pub mod ui;
 
 #[cfg(test)]
+mod coverage_tests;
+#[cfg(test)]
+mod forms_tests;
+#[cfg(test)]
 mod window_tests;

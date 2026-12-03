@@ -25,6 +25,12 @@ use suite_desktop_core::AppCore;
 /// Placeholder names only (public repository).
 pub const DEMO_PHONE: &str = "Test Phone";
 pub const DEMO_BRIDGE: &str = "iPhone (Mac Audio Bridge)";
+/// Macs streaming on the demo network.
+pub const DEMO_MACS: [&str; 2] = ["Test Mac (1)", "Test Mac (2)"];
+/// A fake tailnet (invented names, CGNAT test addresses).
+const DEMO_TAILNET: &str = r#"{"BackendState":"Running","Self":{"TailscaleIPs":["100.64.0.1"]},"Peer":{
+    "k1":{"ID":"n1","HostName":"test-phone","DNSName":"test-phone.tailnet-example.ts.net.","OS":"iOS","TailscaleIPs":["100.64.0.10"],"Online":true},
+    "k2":{"ID":"n2","HostName":"test-tablet","DNSName":"test-tablet.tailnet-example.ts.net.","OS":"iOS","TailscaleIPs":["100.64.0.20"],"Online":false}}}"#;
 
 struct DemoSender {
     request: SenderRequest,
@@ -39,6 +45,7 @@ struct DemoSender {
     released: bool,
     /// When the stream (re)started: the phone answers after a moment.
     streaming_since: Instant,
+    internet_quality: bridge_proto::quality::InternetQuality,
 }
 
 impl DemoSender {
@@ -84,7 +91,7 @@ impl Engine for DemoEngine {
     }
 
     fn macs(&mut self) -> Vec<MacEntry> {
-        Vec::new()
+        DEMO_MACS.iter().map(|name| MacEntry { name: (*name).into(), this_computer: false }).collect()
     }
 
     fn start_sender(&mut self, request: SenderRequest) -> Result<(), String> {
@@ -93,6 +100,7 @@ impl Engine for DemoEngine {
         self.sender = Some(DemoSender {
             volume: request.volume,
             quality: request.quality,
+            internet_quality: request.internet_quality,
             request,
             started: Instant::now(),
             muted: false,
@@ -119,10 +127,24 @@ impl Engine for DemoEngine {
                 sender.selection.receiver = r;
                 sender.selection.generation += 1;
             }
+            LocalCommand::SetInternetQuality(q) => sender.internet_quality = q,
         }
     }
 
-    fn sender_choose_host(&mut self, _address: Option<std::net::SocketAddr>) {}
+    fn sender_choose_host(&mut self, address: Option<std::net::SocketAddr>) {
+        let Some(sender) = &mut self.sender else { return };
+        sender.selection.host = address.map(|a| a.to_string());
+        sender.selection.generation += 1;
+    }
+
+    fn sender_mic_level(&mut self) -> f32 {
+        // A slow wobble, so a shown meter moves.
+        self.sender.as_ref().map_or(0.0, |s| 0.05 + 0.04 * (s.started.elapsed().as_secs_f32() * 3.0).sin())
+    }
+
+    fn tailscale_status(&mut self) -> Option<bridge_proto::tailscale::TailscaleStatus> {
+        bridge_proto::tailscale::TailscaleStatus::parse(DEMO_TAILNET.as_bytes())
+    }
 
     fn sender_snapshot(&mut self) -> Option<SenderSnapshot> {
         let sender = self.sender.as_ref()?;
@@ -136,6 +158,7 @@ impl Engine for DemoEngine {
             streaming_to: connected.then(|| DEMO_PHONE.to_owned()),
             link: connected.then_some(if answering { LivenessState::Alive } else { LivenessState::NoResponse }),
             quality: sender.quality,
+            internet_quality: sender.internet_quality,
             volume: sender.volume,
             muted: sender.muted,
             phones: if connected { vec![DEMO_PHONE.into()] } else { Vec::new() },
@@ -174,7 +197,17 @@ impl Engine for DemoEngine {
     }
 
     fn start_receiver(&mut self, request: ReceiverRequest) -> Result<(), String> {
-        self.receiver = Some(ReceiverSnapshot { mac: request.mac, ..Default::default() });
+        // The demo Mac answers at once and streams here.
+        self.receiver = Some(ReceiverSnapshot {
+            mac: request.mac,
+            connected: true,
+            streaming_here: true,
+            mac_playing: true,
+            receiving: true,
+            output_device: Some("Built-in Speakers".into()),
+            latency_ms: Some(80.0),
+            note: None,
+        });
         Ok(())
     }
 

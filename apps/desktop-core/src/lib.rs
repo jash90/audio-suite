@@ -9,6 +9,7 @@
 //! or a webview.
 
 pub mod app;
+pub mod app_nap;
 pub mod bt_idle;
 pub mod driver;
 pub mod engine;
@@ -16,6 +17,7 @@ pub mod handoff;
 pub mod live;
 pub mod model;
 pub mod peers;
+pub mod permissions;
 pub mod settings;
 pub mod tray;
 
