@@ -158,7 +158,7 @@ status, so it is inferred:
 
 ## Gates (on the pushed commit)
 
-- `cargo test --workspace --no-fail-fast`: 749 passed, 0 failed. `app-audio` adds 44 unit tests,
+- `cargo test --workspace --no-fail-fast` (after merging main at 02610b8): 753 passed, 0 failed. `app-audio` adds 44 unit tests,
   plus the harness-less `no_alloc` binary, which passes.
 - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings.
 - `scripts/check-targets.sh`: exit 0. `app-audio` is now in the pure-crate line, so it is checked
