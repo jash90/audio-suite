@@ -468,7 +468,7 @@ pub fn palette_entries(snapshot: &Snapshot, current_look: LookId) -> Vec<Palette
         .keywords(&["media", "now playing", "play", "pause"]),
     );
     out.push(entry(Command::RefreshDevices, "Stream", "Look for devices again").keywords(&["refresh", "rescan"]));
-    if sender.running || ui.receiver.running {
+    if snapshot.sending() || ui.receiver.running {
         out.push(entry(Command::StopAll, "Stream", "Stop sending and receiving").keywords(&["stop", "off"]));
     }
 

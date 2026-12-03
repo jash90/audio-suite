@@ -272,7 +272,7 @@ never take keys away from a text field.
   is a complete working UI on its own.
 
 ## Tests
-70 tests in the crate:
+72 tests in the crate:
 - **Core (pure):**
   - the command registry: every command is reachable in every look, the
     palette alone runs everything a look could show, the

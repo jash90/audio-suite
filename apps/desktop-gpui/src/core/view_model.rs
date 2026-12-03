@@ -42,6 +42,32 @@ impl Snapshot {
         }
     }
 
+    /// Sending as `AppCore::activity` counts it: in automatic mode the
+    /// sender runs all the time and sends only while the Mac's output is
+    /// the bridge (and no phone paused it); otherwise it sends while it runs.
+    pub fn sending(&self) -> bool {
+        let sender = &self.ui.sender;
+        match &sender.follow {
+            Some(follow) => sender.streaming_to.is_some() || (follow.output_is_ours && !follow.released),
+            None => sender.running,
+        }
+    }
+
+    /// `(sending, receiving)`, as the tray shows it.
+    pub fn activity(&self) -> (bool, bool) {
+        (self.sending(), self.ui.receiver.running)
+    }
+
+    /// What stops the stream: Stop in manual mode, "Switch back" in
+    /// automatic mode (a manual Stop is refused there).
+    pub fn stop_command(&self) -> Command {
+        if self.ui.sender.follow.is_some() {
+            Command::SwitchBackOutput
+        } else {
+            Command::StopSending
+        }
+    }
+
     /// The phone stopped answering, or the sender reported a problem.
     pub fn send_problem(&self) -> Option<String> {
         let sender = &self.ui.sender;

@@ -306,14 +306,19 @@ fn diff(previous: Option<&Snapshot>, next: &Snapshot) -> Vec<Draft> {
     // Transitions: need a previous snapshot.
     let Some(previous) = previous else { return out };
     let before = &previous.ui.sender;
-    if sender.running && !before.running {
+    // In automatic mode the sender runs all the time: "sending" starts and
+    // stops with the output (as the tray counts it).
+    let stop = next.stop_command();
+    let stop_label = if stop == Command::StopSending { "Stop sending" } else { "Switch back" };
+    if next.sending() && !previous.sending() {
         out.push(
             draft(Status::Progress, Area::Send, "Sending started", format!("{} · waiting for a phone", sender.device))
                 .key("sender")
                 .primary("Show stream", Command::Navigate(Area::Send))
-                .secondary("Stop sending", Command::StopSending),
+                .secondary(stop_label, stop.clone()),
         );
-    } else if !sender.running && before.running {
+    } else if !next.sending() && previous.sending() && !released(next) {
+        // (A phone's pause has a line of its own, below.)
         out.push(draft(Status::Off, Area::Send, "Sending stopped", before.device.clone()).key("sender"));
     }
     if sender.running && sender.streaming_to != before.streaming_to {
@@ -322,7 +327,7 @@ fn diff(previous: Option<&Snapshot>, next: &Snapshot) -> Vec<Draft> {
                 draft(Status::Ok, Area::Send, format!("Streaming to {to}"), sender.device.clone())
                     .key("sender")
                     .primary("Show stream", Command::Navigate(Area::Send))
-                    .secondary("Stop sending", Command::StopSending),
+                    .secondary(stop_label, stop.clone()),
             ),
             None => out.push(
                 draft(Status::Progress, Area::Send, "Waiting for a phone", "The phone disconnected or was switched off.")
@@ -440,6 +445,25 @@ mod tests {
         assert_eq!(feed.needs_look(), 1, "no duplicate while it lasts");
         feed.observe(Some(&paused), &streaming, 3.0);
         assert_eq!(feed.needs_look(), 0, "cleared when streaming resumes");
+    }
+
+    #[test]
+    fn automatic_mode_sends_with_the_output_not_the_sender() {
+        use crate::core::view_model::tests::automatic_snapshot;
+        let mut feed = ActivityFeed::new();
+        let mut idle = automatic_snapshot(false, false);
+        idle.ui.sender.running = false;
+        idle.ui.sender.follow = None;
+        idle.ui.settings.follow_output = false;
+        let waiting = automatic_snapshot(false, false);
+        feed.observe(Some(&idle), &waiting, 1.0);
+        assert!(feed.events().iter().all(|e| e.title != "Sending started"), "turning automatic mode on sends nothing");
+        let ours = automatic_snapshot(true, false);
+        feed.observe(Some(&waiting), &ours, 2.0);
+        let started = feed.events().iter().find(|e| e.title == "Sending started").unwrap();
+        assert_eq!(started.secondary, Some(("Switch back".into(), Command::SwitchBackOutput)));
+        feed.observe(Some(&ours), &waiting, 3.0);
+        assert_eq!(feed.events()[0].title, "Sending stopped");
     }
 
     #[test]

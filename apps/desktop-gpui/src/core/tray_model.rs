@@ -39,7 +39,7 @@ pub fn tray_from_activity(activity: (bool, bool)) -> TrayVm {
 
 /// From a full snapshot (window open): also knows about problems.
 pub fn tray_from_snapshot(snapshot: &Snapshot) -> TrayVm {
-    let mut vm = tray_from_activity((snapshot.ui.sender.running, snapshot.ui.receiver.running));
+    let mut vm = tray_from_activity(snapshot.activity());
     if let Some(problem) = snapshot.send_problem() {
         vm.icon = TrayIconKind::Problem;
         vm.tooltip = "Audio Suite: the phone stopped answering".to_owned();
@@ -98,6 +98,17 @@ mod tests {
         let vm = tray_from_snapshot(&s);
         assert_eq!(vm.icon, TrayIconKind::Problem);
         assert!(vm.status_line.starts_with("Problem: "));
+    }
+
+    #[test]
+    fn a_waiting_automatic_sender_is_idle() {
+        use crate::core::view_model::tests::automatic_snapshot;
+        let waiting = tray_from_snapshot(&automatic_snapshot(false, false));
+        assert_eq!(waiting.icon, TrayIconKind::Idle);
+        assert!(!waiting.stop_enabled);
+        assert_eq!(waiting.status_line, "Not sending or receiving");
+        assert_eq!(tray_from_snapshot(&automatic_snapshot(true, false)).icon, TrayIconKind::Active);
+        assert_eq!(tray_from_snapshot(&automatic_snapshot(true, true)).icon, TrayIconKind::Idle, "paused by a phone");
     }
 
     #[test]

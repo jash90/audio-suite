@@ -170,7 +170,7 @@ impl AppModel {
         let at = self.now();
         let previous = self.loaded.then_some(&self.snapshot);
         self.feed.observe(previous, &next, at);
-        self.activity = (next.ui.sender.running, next.ui.receiver.running);
+        self.activity = next.activity();
         self.snapshot = next;
         self.loaded = true;
         cx.notify();
