@@ -119,6 +119,11 @@ impl PairingWindow {
         state.code.take().ok_or(Reason::NotPairing)
     }
 
+    /// Both are clones of one window.
+    pub fn same_window(&self, other: &PairingWindow) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Burns the code without an attempt (the user closed the window).
     pub fn close(&self) {
         self.state().code = None;

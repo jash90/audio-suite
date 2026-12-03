@@ -471,6 +471,12 @@ The tray app's window has a third tab, "Devices" (`apps/desktop/ui/peers.js`,
   `_audiosuite-peer._tcp`). The switch is saved in `peer-link.json` next to
   the app's settings. A failure (keychain denied) shows "Not available"
   with the reason; the rest of the app is unaffected.
+- **In the background.** While the switch is on, a thread of the tray app
+  browses and advertises about once a second (`pair=1` follows the pairing
+  window) and feeds every address it sees from a paired Mac to the node,
+  also from a Mac that is showing a code. Paired Macs therefore reconnect
+  after either app restarts (including launch at login) without the
+  window being open.
 - **Pair a Mac**: shows the six-digit code and its remaining time on this
   Mac; the other Mac types it under "Or type the code shown on the other
   Mac" (a picker appears when several Macs show a code).

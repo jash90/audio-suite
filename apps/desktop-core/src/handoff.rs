@@ -5,8 +5,10 @@
 //! [`PeerPanel`] owns a [`Node`] (started only after the user turns the
 //! feature on, since it reads the keychain and Bluetooth), advertises it
 //! as `_audiosuite-peer._tcp` and feeds the addresses it browses to the
-//! node. Everything the window shows is [`PeersView`], built by the pure
-//! [`build_view`]. The panel has its own lock, separate from
+//! node. A background thread does that while the node runs, whether the
+//! window is open or not, so paired Macs find each other again after a
+//! restart. Everything the window shows is [`PeersView`], built by the
+//! pure [`build_view`]. The panel has its own lock, separate from
 //! [`crate::AppCore`]: pairing and moving block for seconds and must not
 //! stall the audio side.
 
@@ -14,8 +16,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Duration;
 
 use discovery::{AdvertisementHandle, BrowseEvent, Discovery};
 use peer_link::connection::LocalPeer;
@@ -51,6 +54,8 @@ pub struct PanelOptions {
     pub policy: ReconnectPolicy,
     pub tick_ms: u64,
     pub refresh_ms: u64,
+    /// How often the background thread browses and re-advertises.
+    pub sync_ms: u64,
 }
 
 impl Default for PanelOptions {
@@ -61,6 +66,7 @@ impl Default for PanelOptions {
             policy: ReconnectPolicy::default(),
             tick_ms: 100,
             refresh_ms: 10_000,
+            sync_ms: 1_000,
         }
     }
 }
@@ -306,11 +312,76 @@ fn socket_addrs(a: &PeerAnnouncement) -> Vec<SocketAddr> {
     a.addresses.iter().map(|ip| SocketAddr::new(*ip, a.port)).collect()
 }
 
+/// What the browsed announcements mean here (pure): the computers showing
+/// a code, and where every other computer can be dialed now. A paired Mac
+/// that shows a code to pair a third one still gives its address.
+fn read_announcements<'a>(found: impl IntoIterator<Item = &'a PeerAnnouncement>, me: PeerId) -> (Vec<ComputerChoice>, BTreeMap<PeerId, Vec<SocketAddr>>) {
+    let mut joinable = Vec::new();
+    let mut addresses: BTreeMap<PeerId, Vec<SocketAddr>> = BTreeMap::new();
+    for a in found.into_iter().filter(|a| a.id != me) {
+        if a.pairing {
+            joinable.push(ComputerChoice { id: a.id.to_hex(), name: a.instance_name.clone() });
+        }
+        addresses.entry(a.id).or_default().extend(socket_addrs(a));
+    }
+    (joinable, addresses)
+}
+
 struct Panel {
     enabled: bool,
     node: Option<Node>,
     directory: Option<Directory>,
+    /// The computers showing a code, as of the last sync.
+    joinable: Vec<ComputerChoice>,
+    /// Dropping it stops the background sync thread.
+    sync_stop: Option<Sender<()>>,
     error: Option<String>,
+    /// The last advertising failure (cleared when it works again).
+    discovery_error: Option<String>,
+}
+
+impl Panel {
+    fn error(&self) -> Option<String> {
+        self.error.clone().or_else(|| self.discovery_error.clone())
+    }
+}
+
+/// Browses, feeds addresses to the node and keeps the advertisement in
+/// step with the pairing window.
+fn sync_panel(panel: &Mutex<Panel>) {
+    let mut panel = panel.lock().unwrap_or_else(|e| e.into_inner());
+    let panel = &mut *panel;
+    let Some(node) = panel.node.clone() else { return };
+    let snapshot = node.snapshot();
+    let Some(directory) = panel.directory.as_mut() else { return };
+    directory.pump();
+    panel.discovery_error = directory.advertise(&snapshot.name, snapshot.id, snapshot.port, snapshot.pairing.is_some()).err();
+    let (joinable, mut addresses) = read_announcements(directory.found.values(), snapshot.id);
+    panel.joinable = joinable;
+    // Only what is seen: a peer Bonjour does not show keeps the
+    // addresses it was paired or last seen at.
+    for p in &snapshot.peers {
+        if let Some(found) = addresses.remove(&p.id) {
+            node.set_addresses(p.id, found);
+        }
+    }
+}
+
+/// Syncs right away and then every `every` until `stop` is dropped or
+/// the node or the panel is gone.
+fn sync_loop(panel: Weak<Mutex<Panel>>, node: Node, stop: Receiver<()>, every: Duration) {
+    loop {
+        if node.is_stopped() {
+            return;
+        }
+        let Some(panel) = panel.upgrade() else { return };
+        sync_panel(&panel);
+        drop(panel);
+        match stop.recv_timeout(every) {
+            Err(RecvTimeoutError::Timeout) => {}
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
 }
 
 /// The tab's state; clones share it.
@@ -333,7 +404,7 @@ impl PeerPanel {
             .and_then(|p| fs::read_to_string(p).ok())
             .and_then(|text| serde_json::from_str::<PanelConfig>(&text).ok())
             .is_some_and(|c| c.enabled);
-        let panel = Panel { enabled, node: None, directory: None, error: None };
+        let panel = Panel { enabled, node: None, directory: None, joinable: Vec::new(), sync_stop: None, error: None, discovery_error: None };
         Self { panel: Arc::new(Mutex::new(panel)), switch: Arc::new(Mutex::new(())), setup, discovery, config_path, options }
     }
 
@@ -382,26 +453,54 @@ impl PeerPanel {
                 let mut panel = self.lock();
                 match started {
                     Ok((node, directory)) => {
-                        panel.node = Some(node);
+                        let has_directory = directory.is_some();
+                        panel.node = Some(node.clone());
                         panel.directory = directory;
                         panel.error = None;
+                        if has_directory {
+                            match self.spawn_sync(node.clone()) {
+                                Ok(stop) => panel.sync_stop = Some(stop),
+                                Err(e) => panel.error = Some(e),
+                            }
+                        }
                     }
                     Err(e) => panel.error = Some(e),
                 }
             }
         } else {
-            let (node, directory) = {
-                let mut panel = self.lock();
-                panel.error = None;
-                (panel.node.take(), panel.directory.take())
-            };
-            if let Some(node) = node {
-                node.shutdown();
-            }
-            drop(directory);
+            self.stop_node();
+            self.lock().error = None;
         }
         saved?;
         Ok(self.view())
+    }
+
+    /// The background thread that browses and advertises while `node`
+    /// runs (the window may stay closed).
+    fn spawn_sync(&self, node: Node) -> Result<Sender<()>, String> {
+        let (stop, stopped) = channel();
+        let panel = Arc::downgrade(&self.panel);
+        let every = Duration::from_millis(self.options.sync_ms.max(1));
+        std::thread::Builder::new()
+            .name("peer-link directory".into())
+            .spawn(move || sync_loop(panel, node, stopped, every))
+            .map_err(|e| format!("starting discovery: {e}"))?;
+        Ok(stop)
+    }
+
+    /// Stops the node, the sync thread and the advertisement.
+    fn stop_node(&self) {
+        let (node, directory, stop) = {
+            let mut panel = self.lock();
+            panel.joinable.clear();
+            panel.discovery_error = None;
+            (panel.node.take(), panel.directory.take(), panel.sync_stop.take())
+        };
+        drop(stop);
+        if let Some(node) = node {
+            node.shutdown();
+        }
+        drop(directory);
     }
 
     fn start_node(&self) -> Result<(Node, Option<Directory>), String> {
@@ -421,52 +520,30 @@ impl PeerPanel {
         Ok((node, directory))
     }
 
-    /// Browses, feeds addresses to the node and keeps the advertisement in
-    /// step with the pairing window. Returns the computers showing a code.
-    fn sync(&self) -> Vec<ComputerChoice> {
-        let mut panel = self.lock();
-        let Some(node) = panel.node.clone() else { return Vec::new() };
-        let snapshot = node.snapshot();
-        let Some(directory) = panel.directory.as_mut() else { return Vec::new() };
-        directory.pump();
-        if let Err(e) = directory.advertise(&snapshot.name, snapshot.id, snapshot.port, snapshot.pairing.is_some()) {
-            panel.error = Some(e);
-            return Vec::new();
-        }
-        let mut joinable = Vec::new();
-        let mut addresses: BTreeMap<PeerId, Vec<SocketAddr>> = BTreeMap::new();
-        for a in directory.found.values().filter(|a| a.id != snapshot.id) {
-            if a.pairing {
-                joinable.push(ComputerChoice { id: a.id.to_hex(), name: a.instance_name.clone() });
-            } else {
-                addresses.entry(a.id).or_default().extend(socket_addrs(a));
-            }
-        }
-        // Only what is seen: a peer Bonjour does not show keeps the
-        // addresses it was paired or last seen at.
-        for p in &snapshot.peers {
-            if let Some(found) = addresses.remove(&p.id) {
-                node.set_addresses(p.id, found);
-            }
-        }
-        joinable
+    /// A sync now, besides the background one (the pairing window just
+    /// changed, or a join needs the latest announcements).
+    fn sync(&self) {
+        sync_panel(&self.panel);
     }
 
+    /// The tab as it is now; reading it changes nothing (the background
+    /// thread keeps discovery going).
     pub fn view(&self) -> PeersView {
-        let joinable = self.sync();
         let panel = self.lock();
         let snapshot = panel.node.as_ref().map(Node::snapshot);
-        build_view(panel.enabled, snapshot.as_ref(), joinable, panel.error.clone())
+        build_view(panel.enabled, snapshot.as_ref(), panel.joinable.clone(), panel.error())
     }
 
-    /// Shows a one-time code here.
+    /// Shows a one-time code here (and advertises `pair=1` at once).
     pub fn start_pairing(&self) -> Result<PeersView, String> {
         self.node()?.open_pairing();
+        self.sync();
         Ok(self.view())
     }
 
     pub fn cancel_pairing(&self) -> Result<PeersView, String> {
         self.node()?.close_pairing();
+        self.sync();
         Ok(self.view())
     }
 
@@ -517,11 +594,7 @@ impl PeerPanel {
 
     /// Stops the node (app exit); the saved switch is kept.
     pub fn shutdown(&self) {
-        let mut panel = self.lock();
-        if let Some(node) = panel.node.take() {
-            node.shutdown();
-        }
-        panel.directory = None;
+        self.stop_node();
     }
 }
 

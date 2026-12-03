@@ -11,6 +11,8 @@ use crate::device::FakeDevices;
 use crate::entropy::TestEntropy;
 use crate::net::transport::memory_pair;
 use crate::net::BoxedEntropy;
+use crate::connection::LocalPeer;
+use crate::pairing::OneTimeCode;
 use crate::store::PairingKey;
 use crate::{DeviceError, MemoryKeyStore};
 
@@ -138,6 +140,45 @@ fn wrong_code_pairs_nothing_and_burns_the_code() {
     assert!(a.store.peers().unwrap().is_empty() && b.store.peers().unwrap().is_empty());
     eventually("B tells the user", || b.node.snapshot().notice.is_some_and(|n| n.starts_with("Pairing failed")));
     assert!(b.node.snapshot().pairing.is_none());
+    a.node.shutdown();
+    b.node.shutdown();
+}
+
+#[test]
+fn a_failed_pairing_is_reported_even_after_the_supervisor_drops_the_spent_window() {
+    let b = side(HIGH, "Desk", vec![]);
+    let code = b.node.open_pairing();
+    let wrong = if code == "111 111" { "222222" } else { "111111" };
+    // The responder takes the code on the initiator's `Hello` and then
+    // waits for its SPAKE2 message. Hold that message back until the
+    // supervisor has dropped the spent window from the node's state.
+    let (to_b, from_a) = memory_pair();
+    let mode = Mode::PairInitiator { code: OneTimeCode::parse(wrong).unwrap() };
+    let mut joiner = Link::start(Box::new(to_b), LocalPeer::new(LOW, "Laptop"), mode, Box::new(TestEntropy::new(42))).unwrap();
+    b.node.accept(Box::new(from_a));
+    eventually("B takes the code", || b.node.snapshot().pairing.is_none());
+    eventually("the supervisor drops the spent window", || b.node.inner.lock().pairing.is_none());
+    assert!(joiner.establish(WAIT).is_err());
+    eventually("B tells the user", || b.node.snapshot().notice.is_some_and(|n| n.starts_with("Pairing failed")));
+    assert!(b.store.peers().unwrap().is_empty());
+    b.node.shutdown();
+}
+
+#[test]
+fn a_session_attempt_does_not_report_a_failed_pairing() {
+    let (a, b) = pre_paired();
+    b.node.open_pairing();
+    // A session handshake that fails (the initiator expects someone else)
+    // leaves the pairing window and the notice alone.
+    let (to_b, from_a) = memory_pair();
+    let stranger = PeerRecord { id: PeerId([0x30; 16]), name: "Stranger".into(), key: PairingKey([9; 32]) };
+    let mut link = Link::start(Box::new(to_b), LocalPeer::new(LOW, "Laptop"), Mode::SessionInitiator { expected: stranger }, Box::new(TestEntropy::new(43))).unwrap();
+    b.node.accept(Box::new(from_a));
+    assert!(link.establish(WAIT).is_err());
+    std::thread::sleep(Duration::from_millis(100));
+    let snap = b.node.snapshot();
+    assert!(snap.pairing.is_some(), "the code is still unused");
+    assert_eq!(snap.notice, None);
     a.node.shutdown();
     b.node.shutdown();
 }
@@ -387,4 +428,34 @@ fn forgetting_a_peer_ends_a_move_waiting_for_it() {
     a.node.forget(HIGH).unwrap();
     assert_eq!(a.node.wait_handoff(id, WAIT).unwrap().state, HandoffState::Failed("the computer was forgotten".into()));
     a.node.shutdown();
+}
+
+#[test]
+fn a_move_left_on_a_replaced_session_runs_on_its_replacement() {
+    let (a, b) = pre_paired();
+    let (ta, tb) = memory_pair();
+    b.node.accept(Box::new(tb));
+    a.node.connect_over(HIGH, Box::new(ta)).unwrap();
+    eventually("online", || online(&a, HIGH) && online(&b, LOW));
+    // A session that was replaced mid-handoff ends with a start it never
+    // read; the replacement was adopted (and `pending` flushed) before.
+    let id = HandoffId([0x77; 16]);
+    a.node.inner.lock().push_record(HandoffRecord {
+        id,
+        peer: HIGH,
+        peer_name: "Desk".into(),
+        address: PHONES,
+        device_name: "Test Headphones".into(),
+        role: Role::Taker,
+        local: true,
+        state: HandoffState::Running,
+    });
+    let (tx, rx) = channel();
+    tx.send(Command::Start { id, address: PHONES, kind: DeviceKind::Audio, plan: Plan::Take }).unwrap();
+    let replaced = a.node.inner.lock().peers[&HIGH].current.as_ref().unwrap().serial + 1_000;
+    a.node.inner.session_closed(HIGH, replaced, &rx);
+    assert_eq!(a.node.wait_handoff(id, WAIT).unwrap().state, HandoffState::Done(Outcome::Moved));
+    assert!(a.devices.is_connected(PHONES) && !b.devices.is_connected(PHONES));
+    a.node.shutdown();
+    b.node.shutdown();
 }

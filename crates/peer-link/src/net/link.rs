@@ -107,6 +107,11 @@ impl Link {
         self.mark_closed("closed here".into());
     }
 
+    /// See [`Connection::took_pairing_code`].
+    pub fn took_pairing_code(&self) -> bool {
+        self.conn.took_pairing_code()
+    }
+
     pub fn is_closed(&self) -> bool {
         self.closed.is_some()
     }

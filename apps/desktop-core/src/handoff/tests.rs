@@ -152,6 +152,9 @@ fn view_serializes_in_camel_case() {
 #[derive(Clone, Default)]
 struct FakeBonjour {
     inner: Arc<Mutex<BonjourState>>,
+    /// A new browser hears of the services already there only after this
+    /// (real Bonjour resolves them a while after browsing starts).
+    resolve_after: Duration,
 }
 
 #[derive(Default)]
@@ -201,10 +204,20 @@ impl Discovery for FakeBonjour {
     fn browse(&self, _service_type: &str) -> Result<std::sync::mpsc::Receiver<BrowseEvent>, DiscoveryError> {
         let (tx, rx) = channel();
         let mut state = self.inner.lock().unwrap();
-        for s in state.services.values() {
-            let _ = tx.send(BrowseEvent::Resolved(s.clone()));
+        let known: Vec<ServiceInstance> = state.services.values().cloned().collect();
+        state.browsers.push(tx.clone());
+        let delay = self.resolve_after;
+        let replay = move || {
+            std::thread::sleep(delay);
+            for s in known {
+                let _ = tx.send(BrowseEvent::Resolved(s));
+            }
+        };
+        if delay.is_zero() {
+            replay();
+        } else {
+            std::thread::spawn(replay);
         }
-        state.browsers.push(tx);
         Ok(rx)
     }
 }
@@ -222,18 +235,24 @@ fn options() -> PanelOptions {
         policy: ReconnectPolicy { first_retry_ms: 50, max_retry_ms: 400, higher_id_grace_ms: 300, ping_interval_ms: 300, dead_after_ms: 3_000 },
         tick_ms: 10,
         refresh_ms: 200,
+        sync_ms: 20,
     }
 }
 
 struct Mac {
     panel: PeerPanel,
     devices: Arc<FakeDevices>,
+    store: Arc<MemoryKeyStore>,
 }
 
 fn mac(id: PeerId, name: &'static str, devices: Vec<DeviceInfo>, bonjour: &FakeBonjour, config: Option<PathBuf>) -> Mac {
-    let fake = Arc::new(FakeDevices::new(devices));
-    let store = Arc::new(MemoryKeyStore::new());
+    mac_with(id, name, Arc::new(FakeDevices::new(devices)), Arc::new(MemoryKeyStore::new()), bonjour, config)
+}
+
+/// The same Mac again after the app restarts: its devices and keys.
+fn mac_with(id: PeerId, name: &'static str, fake: Arc<FakeDevices>, store: Arc<MemoryKeyStore>, bonjour: &FakeBonjour, config: Option<PathBuf>) -> Mac {
     let shared = fake.clone();
+    let kept = store.clone();
     let counter = Arc::new(AtomicU64::new(u64::from(id.0[0]) * 1_000_000));
     let setup: Arc<SetupFn> = Arc::new(move || {
         let counter = Arc::clone(&counter);
@@ -242,7 +261,7 @@ fn mac(id: PeerId, name: &'static str, devices: Vec<DeviceInfo>, bonjour: &FakeB
     });
     let bonjour = bonjour.clone();
     let discovery: Arc<DiscoveryFn> = Arc::new(move || Ok(Box::new(bonjour.clone()) as Box<dyn Discovery>));
-    Mac { panel: PeerPanel::new(config, setup, discovery, options()), devices: fake }
+    Mac { panel: PeerPanel::new(config, setup, discovery, options()), devices: fake, store: kept }
 }
 
 fn eventually(what: &str, mut f: impl FnMut() -> bool) {
@@ -343,4 +362,84 @@ fn bad_input_is_refused() {
     assert!(a.panel.join("123456", None).unwrap_err().contains("No Mac is showing"));
     assert!(a.panel.join("12", None).is_err());
     a.panel.shutdown();
+}
+
+/// The link to `peer` as the node has it, without going through the
+/// window (nothing here runs a sync).
+fn node_online(m: &Mac, peer: PeerId) -> bool {
+    let node = m.panel.lock().node.clone();
+    node.is_some_and(|n| n.snapshot().peers.iter().any(|p| p.id == peer && p.link == LinkStatus::Online))
+}
+
+fn advertised(bonjour: &FakeBonjour, name: &str) -> Option<bool> {
+    let state = bonjour.inner.lock().unwrap();
+    state.services.get(name).map(|s| s.txt.iter().any(|(k, v)| k == "pair" && v == "1"))
+}
+
+#[test]
+fn paired_macs_reconnect_in_the_background_after_an_app_restart() {
+    let bonjour = FakeBonjour::default();
+    let config = temp_config("restart");
+    let a = mac(LOW, "Laptop", vec![], &bonjour, None);
+    let b = mac(HIGH, "Desk", vec![], &bonjour, Some(config.clone()));
+    a.panel.set_enabled(true).unwrap();
+    b.panel.set_enabled(true).unwrap();
+    let code = b.panel.start_pairing().unwrap().pairing_code.unwrap();
+    eventually("Laptop sees Desk pairing", || !a.panel.view().joinable.is_empty());
+    a.panel.join(&code, None).unwrap();
+    eventually("paired and online", || node_online(&a, HIGH) && node_online(&b, LOW));
+
+    // Desk's app quits and starts again at login: a new port, the saved
+    // switch on, and nobody opens the window on either Mac.
+    b.panel.shutdown();
+    eventually("Laptop sees Desk go", || !node_online(&a, HIGH));
+    let slow = FakeBonjour { resolve_after: Duration::from_millis(100), ..bonjour.clone() };
+    let b2 = mac_with(HIGH, "Desk", b.devices.clone(), b.store.clone(), &slow, Some(config.clone()));
+    b2.panel.start_if_enabled();
+    eventually("back online with the windows closed", || node_online(&a, HIGH) && node_online(&b2, LOW));
+    a.panel.shutdown();
+    b2.panel.shutdown();
+    let _ = fs::remove_dir_all(config.parent().unwrap());
+}
+
+#[test]
+fn the_advertisement_follows_the_pairing_window_and_goes_with_the_switch() {
+    let bonjour = FakeBonjour::default();
+    let b = mac(HIGH, "Desk", vec![], &bonjour, None);
+    b.panel.set_enabled(true).unwrap();
+    eventually("advertised", || advertised(&bonjour, "Desk") == Some(false));
+    b.panel.start_pairing().unwrap();
+    assert_eq!(advertised(&bonjour, "Desk"), Some(true), "pair=1 goes out with the code");
+    b.panel.cancel_pairing().unwrap();
+    assert_eq!(advertised(&bonjour, "Desk"), Some(false));
+    // The code also stops being offered when a window ends on its own.
+    b.panel.start_pairing().unwrap();
+    b.panel.lock().node.clone().unwrap().close_pairing();
+    eventually("pair=1 withdrawn in the background", || advertised(&bonjour, "Desk") == Some(false));
+
+    b.panel.set_enabled(false).unwrap();
+    assert_eq!(advertised(&bonjour, "Desk"), None);
+    // Several sync periods later the stopped thread has not put it back.
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(advertised(&bonjour, "Desk"), None);
+    assert!(b.panel.view().joinable.is_empty());
+}
+
+fn announcement(name: &str, id: PeerId, port: u16, pairing: bool) -> PeerAnnouncement {
+    PeerAnnouncement { instance_name: name.into(), id, version: 1, pairing, addresses: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)], port }
+}
+
+#[test]
+fn a_paired_mac_showing_a_code_still_gives_its_address() {
+    let me = PeerId([0x01; 16]);
+    let found = [
+        announcement("Desk", HIGH, 7001, true),
+        announcement("Laptop", LOW, 7002, false),
+        announcement("This Mac", me, 7003, true),
+    ];
+    let (joinable, addresses) = read_announcements(&found, me);
+    assert_eq!(joinable, vec![ComputerChoice { id: HIGH.to_hex(), name: "Desk".into() }]);
+    assert_eq!(addresses[&HIGH], vec![SocketAddr::from(([127, 0, 0, 1], 7001))]);
+    assert_eq!(addresses[&LOW], vec![SocketAddr::from(([127, 0, 0, 1], 7002))]);
+    assert!(!addresses.contains_key(&me));
 }

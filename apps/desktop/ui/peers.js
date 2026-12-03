@@ -8,7 +8,15 @@
   const byId = (id) => document.getElementById(id);
   const panel = byId("panel-peers");
   let view = null;
-  let busy = false;
+  // Commands in flight, by what they act on: another action is not held
+  // up by a pairing that takes seconds, and a second click on the same
+  // one is not sent twice (its control is disabled meanwhile).
+  const running = new Set();
+  // A command's reply is the state after it ran, so it always shows and
+  // retires the polls still in flight; a poll shows only if it went out
+  // after everything shown so far.
+  let sent = 0;
+  let shown = 0;
 
   function report(error) {
     const message = String(error);
@@ -16,18 +24,29 @@
     else console.error(message);
   }
 
-  // True when the command worked.
-  async function call(command, args = {}) {
-    if (busy) return false;
-    busy = true;
+  async function fetchView(command, args, poll = false) {
+    const seq = ++sent;
+    const next = await invoke(command, args);
+    if (poll && seq <= shown) return;
+    shown = poll ? seq : sent;
+    render(next);
+  }
+
+  // True when the command worked. `key` names what it acts on; `control`
+  // is disabled while it runs.
+  async function call(command, args = {}, key = command, control = null) {
+    if (running.has(key)) return false;
+    running.add(key);
+    if (control) control.disabled = true;
     try {
-      render(await invoke(command, args));
+      await fetchView(command, args);
       return true;
     } catch (error) {
       report(error);
       return false;
     } finally {
-      busy = false;
+      running.delete(key);
+      if (control) control.disabled = false;
     }
   }
 
@@ -65,7 +84,8 @@
       if (d.actions.length) {
         const actions = el("span", "actions");
         for (const a of d.actions) {
-          actions.append(button(a.label, () => call("peer_move", { address: d.address, computer: a.computer, plan: a.plan })));
+          const move = button(a.label, () => call("peer_move", { address: d.address, computer: a.computer, plan: a.plan }, `move:${d.address}`, move));
+          actions.append(move);
         }
         li.append(actions);
       }
@@ -83,7 +103,7 @@
       li.append(dot, el("span", "name", c.name));
       // Two clicks: a dialog would take the focus and hide the popover.
       const forget = button("Forget", () => {
-        if (forget.dataset.armed) call("peer_forget", { computer: c.id });
+        if (forget.dataset.armed) call("peer_forget", { computer: c.id }, `forget:${c.id}`, forget);
         else {
           forget.dataset.armed = "1";
           forget.textContent = "Forget? Click again";
@@ -121,7 +141,8 @@
 
   function render(next) {
     view = next;
-    byId("peer-enabled").checked = next.enabled;
+    // Not while a switch is in flight: the click is the newer truth.
+    if (!running.has("enable")) byId("peer-enabled").checked = next.enabled;
     const dot = byId("peer-dot");
     dot.className = `dot ${next.ready ? "ok" : next.enabled ? (next.error ? "bad" : "warn") : ""}`;
     byId("peer-headline").textContent = next.status;
@@ -134,25 +155,36 @@
     renderActivity(next);
   }
 
+  // Polls keep going while a command runs (a pairing takes seconds), but
+  // not two at once.
   async function refresh() {
-    if (busy || panel.hidden || !document.hasFocus()) return;
+    if (running.has("peer_state") || panel.hidden || !document.hasFocus()) return;
+    running.add("peer_state");
     try {
-      render(await invoke("peer_state"));
+      await fetchView("peer_state", {}, true);
     } catch (error) {
       report(error);
+    } finally {
+      running.delete("peer_state");
     }
   }
 
   byId("peer-detail").dataset.idle = byId("peer-detail").textContent;
-  byId("peer-enabled").addEventListener("change", (e) => call("peer_set_enabled", { enabled: e.target.checked }));
-  byId("peer-pair").addEventListener("click", () => call("peer_start_pairing"));
-  byId("peer-cancel").addEventListener("click", () => call("peer_cancel_pairing"));
+  const enabled = byId("peer-enabled");
+  enabled.addEventListener("change", () => {
+    call("peer_set_enabled", { enabled: enabled.checked }, "enable", enabled).then((ok) => {
+      // A failed switch goes back to what the app has.
+      if (!ok && view) enabled.checked = view.enabled;
+    });
+  });
+  byId("peer-pair").addEventListener("click", () => call("peer_start_pairing", {}, "pairing", byId("peer-pair")));
+  byId("peer-cancel").addEventListener("click", () => call("peer_cancel_pairing", {}, "pairing", byId("peer-cancel")));
 
   function join() {
     const input = byId("peer-join-code");
     const target = byId("peer-join-target");
     const computer = target.hidden ? null : target.value || null;
-    call("peer_join", { code: input.value, computer }).then((ok) => {
+    call("peer_join", { code: input.value, computer }, "join", byId("peer-join")).then((ok) => {
       if (ok) input.value = "";
     });
   }
@@ -161,7 +193,7 @@
 
   // Read the device list again whenever the tab is opened.
   byId("tab-peers").addEventListener("click", () => {
-    if (view?.ready) call("peer_refresh");
+    if (view?.ready) call("peer_refresh", {}, "peer_refresh", null);
     else refresh();
   });
   setInterval(refresh, 1000);

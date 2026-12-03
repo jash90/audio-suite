@@ -569,9 +569,10 @@ impl Inner {
         }
     }
 
-    /// Session `serial` ended. Starts that reached it too late wait for
-    /// the next session (the sender holds the state lock, so after
-    /// `current` is cleared here no new command can arrive).
+    /// Session `serial` ended. Starts that reached it too late go to the
+    /// session that replaced it, or wait for the next one (the sender
+    /// holds the state lock, so after `current` is cleared here no new
+    /// command can arrive).
     fn session_closed(&self, peer: PeerId, serial: u64, rx: &Receiver<Command>) {
         let now = self.now_ms();
         let mut state = self.lock();
@@ -582,13 +583,21 @@ impl Inner {
                 slot.remote.clear();
             }
             slot.sup.closed(serial, now);
+            let mut waiting = false;
             while let Ok(command) = rx.try_recv() {
                 if let Command::Start { id, address, kind, plan } = command {
-                    slot.pending.push(Pending { id, address, kind, plan, deadline: now + self.cfg.connect_wait_ms });
                     requeued.push(id);
+                    // A replacement is already up (`adopt` flushed
+                    // `pending` before this one ended): hand it over.
+                    let start = Command::Start { id, address, kind, plan };
+                    let forwarded = slot.current.as_ref().is_some_and(|s| s.tx.send(start).is_ok());
+                    if !forwarded {
+                        slot.pending.push(Pending { id, address, kind, plan, deadline: now + self.cfg.connect_wait_ms });
+                        waiting = true;
+                    }
                 }
             }
-            if !requeued.is_empty() {
+            if waiting {
                 slot.sup.request_now(now);
             }
         }
@@ -665,7 +674,7 @@ fn handshake(inner: Arc<Inner>, transport: Box<dyn Transport>) {
         Err(_) => return,
     };
     let window = inner.lock().pairing.as_ref().map(|(w, _)| w.clone());
-    let mode = Mode::Responder { window, known };
+    let mode = Mode::Responder { window: window.clone(), known };
     let Ok(mut link) = Link::start(transport, inner.cfg.local.clone(), mode, (inner.cfg.entropy)()) else { return };
     match link.establish(HANDSHAKE) {
         Ok((peer, paired)) => {
@@ -677,10 +686,16 @@ fn handshake(inner: Arc<Inner>, transport: Box<dyn Transport>) {
             Inner::adopt(&inner, peer, link, initiator);
         }
         Err(e) => {
-            // A failed pairing attempt burns the code; say so.
-            let mut state = inner.lock();
-            if state.pairing.as_ref().is_some_and(|(w, _)| !w.is_open(inner.now_ms())) {
-                state.pairing = None;
+            // A failed pairing attempt burns the code; say so. Decided by
+            // what this connection did, not by the node's state: the
+            // supervisor drops a spent window on its own tick, which may
+            // come first.
+            if link.took_pairing_code() {
+                let mut state = inner.lock();
+                let ours = |w: &PairingWindow| window.as_ref().is_some_and(|mine| mine.same_window(w));
+                if state.pairing.as_ref().is_some_and(|(w, _)| ours(w)) {
+                    state.pairing = None;
+                }
                 state.notice = Some(format!("Pairing failed: {e}"));
             }
         }

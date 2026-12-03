@@ -78,6 +78,8 @@ pub struct Connection {
     version: u8,
     peer_id: Option<PeerId>,
     cipher: Option<SessionCipher>,
+    /// This responder used up the pairing window's code.
+    took_code: bool,
 }
 
 fn plain(message: &PlainMessage) -> Vec<u8> {
@@ -112,6 +114,7 @@ impl Connection {
             version: 0,
             peer_id: None,
             cipher: None,
+            took_code: false,
         };
         let mut out = Output::default();
         if side == Side::Initiator {
@@ -146,6 +149,13 @@ impl Connection {
 
     pub fn is_closed(&self) -> bool {
         matches!(self.state, State::Closed)
+    }
+
+    /// A responder that used up the pairing window's code on this
+    /// connection (whatever the pairing's outcome). Another connection
+    /// that finds the window spent does not count.
+    pub fn took_pairing_code(&self) -> bool {
+        self.took_code
     }
 
     /// The negotiated protocol version (0 before `Hello`).
@@ -261,6 +271,7 @@ impl Connection {
             Purpose::Pair => {
                 // The first pairing attempt uses the code up, whatever happens next.
                 let code = window.as_ref().ok_or(Error::Refused(Reason::NotPairing))?.take_attempt(now_ms).map_err(Error::Refused)?;
+                self.took_code = true;
                 let start = PairStart::new(PairRole::Responder, &code, peer_id, self.local.id, entropy);
                 let hello = self.hello(Purpose::Pair);
                 self.hello_r = hello.encode();
