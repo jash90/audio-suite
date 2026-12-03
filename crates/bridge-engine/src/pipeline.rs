@@ -67,6 +67,8 @@ pub struct PlayoutShared {
     pops: AtomicU64,
     /// Slots [`try_jitter_source`] concealed because the buffer was locked.
     contended_pops: AtomicU64,
+    /// Late frames of those slots it dropped at the next pop.
+    caught_up_pops: AtomicU64,
 }
 
 impl Default for PlayoutShared {
@@ -79,6 +81,7 @@ impl Default for PlayoutShared {
             max_pop_ns: AtomicU64::new(0),
             pops: AtomicU64::new(0),
             contended_pops: AtomicU64::new(0),
+            caught_up_pops: AtomicU64::new(0),
         }
     }
 }
@@ -122,6 +125,12 @@ impl PlayoutShared {
         self.contended_pops.load(Ordering::Relaxed)
     }
 
+    /// Frames of contended slots dropped at the next pop so the missed slot
+    /// adds no latency.
+    pub fn caught_up_pops(&self) -> u64 {
+        self.caught_up_pops.load(Ordering::Relaxed)
+    }
+
     /// Longest pop (lock wait + slot copy) since the previous call; starts a
     /// new window. Meant for one reader (the stats log).
     pub fn take_max_pop(&self) -> Duration {
@@ -163,17 +172,23 @@ pub const TRY_POP_ATTEMPTS: u32 = 256;
 /// spin hint in between. When the lock stays taken (an `insert` or `stats`
 /// on a preempted thread) it returns [`PlayoutSlot::Underrun`], so the
 /// reader conceals that one 5 ms slot (a short fade, or silence when nothing
-/// played yet), and counts it in [`PlayoutShared::contended_pops`]. Nothing
-/// is popped then; the frame plays one slot later and the buffer's latency
-/// trim removes the extra slot of depth.
+/// played yet), and counts it in [`PlayoutShared::contended_pops`]. The
+/// missed slot's frame is dropped at the next successful pop when the buffer
+/// is above its target ([`PlayoutShared::caught_up_pops`]), so a missed pop
+/// costs no lasting latency.
 pub fn try_jitter_source(
     buffer: Arc<JitterBuffer>,
     shared: Arc<PlayoutShared>,
 ) -> impl FnMut(&mut [u8], &mut [u8]) -> PlayoutSlot + Send + 'static {
+    let mut missed = 0usize;
     move |payload: &mut [u8], skipped: &mut [u8]| {
         let started = Instant::now();
         for attempt in 0..TRY_POP_ATTEMPTS {
-            if let Some(slot) = buffer.try_pop_into(payload, skipped) {
+            if let Some((slot, dropped)) = buffer.try_pop_into(payload, skipped, missed) {
+                // What could not be caught up is moot: the buffer is at or
+                // below its target.
+                missed = 0;
+                shared.caught_up_pops.fetch_add(dropped as u64, Ordering::Relaxed);
                 shared.record_pop(started.elapsed());
                 return slot;
             }
@@ -181,6 +196,7 @@ pub fn try_jitter_source(
                 std::hint::spin_loop();
             }
         }
+        missed = missed.saturating_add(1);
         shared.contended_pops.fetch_add(1, Ordering::Relaxed);
         PlayoutSlot::Underrun
     }

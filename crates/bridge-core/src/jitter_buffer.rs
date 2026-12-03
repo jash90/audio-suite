@@ -443,14 +443,28 @@ impl JitterBuffer {
     /// `pop_into` for a thread that must never wait: `None`, with nothing
     /// popped, when another thread holds the playout lock right now (an
     /// `insert`, a `stats` read, a reset). Never blocks, never allocates.
-    pub fn try_pop_into(&self, payload: &mut [u8], skipped_payload: &mut [u8]) -> Option<PlayoutSlot> {
-        try_guard(&self.state).map(|mut state| state.pop(payload, skipped_payload))
+    ///
+    /// `missed`: slots the caller concealed since its last successful pop
+    /// because the lock was taken. Their frames are still buffered, one slot
+    /// late each; before the pop, up to `missed` of them are dropped while the
+    /// buffer is playing above its target and holds them, so a missed pop
+    /// does not add 5 ms of latency for good. The second value is how many
+    /// were dropped.
+    pub fn try_pop_into(
+        &self,
+        payload: &mut [u8],
+        skipped_payload: &mut [u8],
+        missed: usize,
+    ) -> Option<(PlayoutSlot, usize)> {
+        try_guard(&self.state).map(|mut state| {
+            let dropped = state.catch_up(missed);
+            (state.pop(payload, skipped_payload), dropped)
+        })
     }
 
     /// Holds the playout lock until the returned value is dropped, so a test
-    /// can make [`JitterBuffer::try_pop_into`] find it taken. Not for
-    /// production code.
-    #[doc(hidden)]
+    /// can make [`JitterBuffer::try_pop_into`] find it taken.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn hold_playout_lock_for_test(&self) -> impl Sized + '_ {
         guard(&self.state)
     }
@@ -807,6 +821,23 @@ impl State {
         PlayoutSlot::Underrun
     }
 
+    /// Drops up to `missed` next slots, the frames of pops the caller missed
+    /// (see `JitterBuffer::try_pop_into`): only while playing, not waiting
+    /// out an underrun, above the target, and the next slot is buffered.
+    fn catch_up(&mut self, missed: usize) -> usize {
+        let mut dropped = 0;
+        while dropped < missed && self.phase == Phase::Playing && !self.waiting && self.buffered_count > self.target {
+            let Some(expected) = self.next_expected else { break };
+            if !self.holds(expected) {
+                break;
+            }
+            self.remove_slot((expected & SLOT_MASK) as usize);
+            self.next_expected = Some(expected.wrapping_add(1));
+            dropped += 1;
+        }
+        dropped
+    }
+
     fn should_trim(&mut self, expected: u32) -> bool {
         let Some(slack) = self.config.latency_trim_slack_frames else { return false };
         self.trim_window_max_depth = self.trim_window_max_depth.max(self.buffered_count);
@@ -952,16 +983,41 @@ mod tests {
         let depth = buffer.playout_depth().0;
         {
             let _held = buffer.hold_playout_lock_for_test();
-            assert_eq!(buffer.try_pop_into(&mut payload, &mut skipped), None);
+            assert_eq!(buffer.try_pop_into(&mut payload, &mut skipped, 0), None);
         }
         assert_eq!(buffer.playout_depth().0, depth, "a failed try pops nothing");
         let mut frames = 0;
         for _ in 0..20 {
-            if let Some(PlayoutSlot::Frame(_)) = buffer.try_pop_into(&mut payload, &mut skipped) {
+            if let Some((PlayoutSlot::Frame(_), 0)) = buffer.try_pop_into(&mut payload, &mut skipped, 0) {
                 frames += 1;
             }
         }
         assert!(frames > 0, "the free lock is taken");
+    }
+
+    #[test]
+    fn missed_pops_are_caught_up_only_above_the_target() {
+        let buffer = JitterBuffer::new(JitterBufferConfig::latency(JitterLatencyMode::Low));
+        for sequence in 0..40 {
+            buffer.insert(&packet(sequence), f64::from(sequence) * 0.005);
+        }
+        let (mut payload, mut skipped) = buffers();
+        let first = match buffer.try_pop_into(&mut payload, &mut skipped, 0) {
+            Some((PlayoutSlot::Frame(frame), 0)) => frame.sequence,
+            other => panic!("expected a frame: {other:?}"),
+        };
+        let (depth, target) = buffer.playout_depth();
+        assert!(depth > target + 2, "deep enough to catch up: {depth} / {target}");
+        // Two missed pops: their frames are dropped, the third one plays.
+        match buffer.try_pop_into(&mut payload, &mut skipped, 2) {
+            Some((PlayoutSlot::Frame(frame), 2)) => assert_eq!(frame.sequence, first + 3),
+            other => panic!("expected a caught-up frame: {other:?}"),
+        }
+        // Down at the target nothing more is dropped, whatever is owed.
+        while buffer.playout_depth().0 > buffer.playout_depth().1 {
+            buffer.try_pop_into(&mut payload, &mut skipped, 0);
+        }
+        assert!(matches!(buffer.try_pop_into(&mut payload, &mut skipped, 5), Some((_, 0))));
     }
 
     #[test]
@@ -974,7 +1030,7 @@ mod tests {
         })
         .join();
         let (mut payload, mut skipped) = buffers();
-        assert_eq!(buffer.try_pop_into(&mut payload, &mut skipped), Some(PlayoutSlot::Buffering));
+        assert_eq!(buffer.try_pop_into(&mut payload, &mut skipped, 0), Some((PlayoutSlot::Buffering, 0)));
     }
 
     #[test]
@@ -982,7 +1038,7 @@ mod tests {
         let buffer = JitterBuffer::default();
         let (mut payload, mut skipped) = buffers();
         let _scope = RealtimeScope::enter();
-        assert!(buffer.try_pop_into(&mut payload, &mut skipped).is_some());
+        assert!(buffer.try_pop_into(&mut payload, &mut skipped, 0).is_some());
     }
 
     #[cfg(debug_assertions)]

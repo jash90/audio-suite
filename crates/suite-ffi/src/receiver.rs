@@ -738,6 +738,7 @@ impl Receiver {
         put("renderCalls", Value::from(renderer.render_calls()));
         put("contendedRenders", Value::from(renderer.render_counters().contended.load(Ordering::Relaxed)));
         put("contendedPops", Value::from(renderer.playout_shared().contended_pops()));
+        put("caughtUpPops", Value::from(renderer.playout_shared().caught_up_pops()));
         put("maxRenderMs", hundredths(timing.max_render.as_secs_f64() * 1000.0));
         put("maxCallbackGapMs", hundredths(timing.max_gap.as_secs_f64() * 1000.0));
         put("maxPopUs", Value::from((max_pop.as_secs_f64() * 1e6).round()));

@@ -47,7 +47,9 @@ behind a debug flag) and #24 (the tray takes over the driver).
   - `JitterBuffer::try_pop_into` only tries the lock; `bridge_engine::try_jitter_source`
     retries it 256 times with a spin hint (under 10 µs, no syscall), then gives
     up: the reader conceals that one 5 ms slot and `PlayoutShared::contended_pops`
-    counts it (stats `contendedPops`). Nothing allocates on that path either.
+    counts it (stats `contendedPops`). The missed slot's frame is dropped at
+    the next pop when the buffer is above its target (`caughtUpPops`), so it
+    adds no lasting latency. Nothing allocates on that path either.
   - Debug builds check it: the render callback runs in a
     `bridge_core::realtime::RealtimeScope`, and the jitter buffer's and the
     session's blocking lock helpers assert they are not called inside one.
@@ -77,7 +79,7 @@ behind a debug flag) and #24 (the tray takes over the driver).
     right flow only; reopening the gate re-adopts; expensive-path keepalive flag;
     no mic after stop.
   - `bridge-engine/tests/udp_receiver.rs::replies_go_back_on_the_flow_of_the_source_tag`.
-  - Render path: `suite-ffi` `a_held_jitter_lock_conceals_instead_of_waiting`,
+  - Render path: `suite-ffi` `a_held_jitter_lock_conceals_instead_of_waiting_and_adds_no_latency`,
     `opus_20_ms_frames_recover_from_a_locked_slot_in_any_part`,
     `render_never_waits_while_other_threads_hammer_the_buffer`,
     `the_render_path_takes_no_blocking_lock`; the allocation test now also

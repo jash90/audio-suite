@@ -132,7 +132,9 @@ Receiver excludes `x86_64` for the simulator.
   `std::sync::Mutex` that the UDP thread's `insert` and the stats calls take;
   the render callback only tries it (up to 256 times, under 10 µs, no syscall).
   If it stays taken, the callback conceals that 5 ms slot instead of waiting
-  and counts it in `contendedPops`. One stats snapshot per UI tick keeps the
+  and counts it in `contendedPops`. The late frame is dropped at the next pop
+  when the buffer is above its target (`caughtUpPops`), so a missed slot adds
+  no lasting latency. One stats snapshot per UI tick keeps the
   stats side of that small (`withStatsSnapshot`).
 - **Voice service class.** The receive socket carries what the Swift
   listener's `.interactiveVoice` set: DSCP EF and `NET_SERVICE_TYPE_VO`
@@ -140,5 +142,5 @@ Receiver excludes `x86_64` for the simulator.
   the phone mic leave with it too.
 - **Stats log keys.** `stats.jsonl` lines are the session's (desktop receiver
   keys plus `"engine": "rust"`, the render timing `maxRenderMs`,
-  `maxCallbackGapMs`, `contendedRenders`, `contendedPops`) with the app's fields (route,
+  `maxCallbackGapMs`, `contendedRenders`, `contendedPops`, `caughtUpPops`) with the app's fields (route,
   interruptions, restarts, source, path, data use) merged in.

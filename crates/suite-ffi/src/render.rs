@@ -491,28 +491,40 @@ mod tests {
     }
 
     #[test]
-    fn a_held_jitter_lock_conceals_instead_of_waiting() {
+    fn a_held_jitter_lock_conceals_instead_of_waiting_and_adds_no_latency() {
         let (buffer, renderer) = renderer();
         let renderer = Arc::new(renderer);
+        // A real-time sender: one packet per 5 ms callback.
         for sequence in 0..40 {
             feed_one(&buffer, sequence);
             render(&renderer, 240);
         }
+        feed_one(&buffer, 40);
         assert!(render(&renderer, 240).0.iter().all(|&s| s > 0.4), "playing before the lock is taken");
         let depth = buffer.playout_depth().0;
-        // One 240-frame callback pulls one 5 ms slot.
+        // One 240-frame callback pulls one 5 ms slot. The network thread
+        // waits for the lock meanwhile, so its four packets land afterwards.
         let locked = render_while_locked(&buffer, &renderer, 240, 4);
         assert_eq!(contended_pops(&renderer), 4, "every slot of the locked callbacks gave up");
         assert_eq!(buffer.playout_depth().0, depth, "nothing was popped while locked");
         assert!(locked[0] > 0.0, "the first concealed slot continues the audio (no hard cut)");
         assert!(locked.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
         assert_eq!(renderer.render_counters().contended.load(Ordering::Relaxed), 0, "the renderer itself was free");
-        // The lock is free again: the buffered frames play on.
+        for sequence in 41..45 {
+            feed_one(&buffer, sequence);
+        }
+        // The lock is free again: the four late frames are dropped at the
+        // next pop, the depth (latency) is back where it was, audio plays on.
         let mut loud = 0;
-        for sequence in 41..80 {
+        for sequence in 45..85 {
             feed_one(&buffer, sequence);
             loud += render(&renderer, 240).0.iter().filter(|&&s| s > 0.4).count();
+            if sequence == 45 {
+                assert_eq!(buffer.playout_depth().0, depth, "no latency left from the missed pops");
+            }
         }
+        assert_eq!(renderer.playout_shared().caught_up_pops(), 4);
+        assert_eq!(buffer.playout_depth().0, depth);
         assert!(loud > 30 * 240, "audio recovers after the lock is released: {loud}");
         assert_eq!(contended_pops(&renderer), 4);
     }
@@ -568,18 +580,30 @@ mod tests {
             sender.step(&renderer);
         }
         assert!(sender.step(&renderer) > 0.3, "Opus is playing");
-        // Lock one callback at a time at four consecutive offsets into the
-        // 20 ms frame, so the contended slot is every part 0..3 in turn.
-        for offset in 0..4 {
-            for _ in 0..(20 + offset) {
+        // Lock one callback at a time, each when the slot it pulls is the
+        // next part of a 20 ms frame, so every part 0..3 is missed once. The
+        // slot a callback pulls is the oldest buffered one (frames are
+        // buffered in order and none is lost).
+        for part in 0..4u32 {
+            for _ in 0..20 {
                 sender.step(&renderer);
             }
-            sender.feed_if_due();
-            render_while_locked(&buffer, &renderer, 240, 1);
+            let mut waited = 0;
+            loop {
+                sender.feed_if_due();
+                let next = sender.group * 4 - buffer.playout_depth().0 as u32;
+                if next % 4 == part {
+                    render_while_locked(&buffer, &renderer, 240, 1);
+                    break;
+                }
+                render(&renderer, 240);
+                waited += 1;
+                assert!(waited < 16, "part {part} never came up");
+            }
             let after: Vec<f32> = (0..40).map(|_| sender.step(&renderer)).collect();
             assert!(
                 after[after.len() - 10..].iter().all(|&peak| peak > 0.3),
-                "audio recovers after a locked slot at offset {offset}: {after:?}"
+                "audio recovers after a locked slot in part {part}: {after:?}"
             );
         }
         assert_eq!(contended_pops(&renderer), 4);
