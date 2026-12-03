@@ -16,13 +16,14 @@ want() { [[ "$scope" == all || "$scope" == "$1" ]]; }
 status=0
 run() { echo "== $*"; "$@" >/dev/null 2>"${TMPDIR:-/tmp}/check-targets.err" && echo "   ok" || { echo "   FAILED"; tail -3 "${TMPDIR:-/tmp}/check-targets.err"; status=1; }; }
 
-# Pure crates, bt-idle (objc2 on macOS, zbus on Linux), the device/discovery traits and the peer-link core (no backend features) on all five targets.
+# Pure crates, bt-idle (objc2 on macOS, zbus on Linux), the device/discovery traits, the peer-link core (no backend features)
+# and app-audio (its Core Audio backend compiles on macOS only) on all five targets.
 targets=()
 want ios && targets+=(aarch64-apple-darwin aarch64-apple-ios)
 want android && targets+=(aarch64-linux-android)
 want android && targets+=(x86_64-unknown-linux-gnu x86_64-pc-windows-msvc)
 for target in "${targets[@]}"; do
-  run cargo check -p bridge-core -p bridge-proto -p audio-io -p discovery -p bt-idle -p peer-link --target "$target"
+  run cargo check -p bridge-core -p bridge-proto -p audio-io -p discovery -p bt-idle -p peer-link -p app-audio --target "$target"
 done
 
 # peer-link's macOS adapters (keychain, IOBluetooth).

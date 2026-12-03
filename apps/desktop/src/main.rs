@@ -5,6 +5,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod apps;
 mod driver;
 
 use std::sync::{Mutex, MutexGuard};
@@ -155,6 +156,7 @@ fn quit_app(app: &AppHandle) {
         if let Some(state) = app.try_state::<AppState>() {
             lock(&state.core).shutdown();
         }
+        apps::shutdown(&app);
         app.exit(0);
     });
 }
@@ -256,6 +258,12 @@ fn main() {
             set_latency,
             set_launch_at_login,
             quit,
+            apps::get_apps,
+            apps::set_app_volume,
+            apps::set_app_muted,
+            apps::set_app_preset,
+            apps::reset_app,
+            apps::retry_apps,
             driver::get_driver,
             driver::install_driver,
             driver::remove_driver,
@@ -267,6 +275,7 @@ fn main() {
             let settings_path = FileSettingsStore::default_path()
                 .or_else(|| app.path().app_config_dir().ok().map(|dir| dir.join("desktop.json")))
                 .ok_or("no settings directory")?;
+            apps::manage(app.handle(), &settings_path);
             let engine = LiveEngine::start()?;
             let core = AppCore::new(engine, FileSettingsStore::new(settings_path), Autostart(app.handle().clone()));
             app.manage(AppState { core: Mutex::new(core), hidden_at: Mutex::new(None) });
@@ -338,6 +347,7 @@ fn main() {
             if let Some(state) = app.try_state::<AppState>() {
                 lock(&state.core).shutdown();
             }
+            apps::shutdown(app);
         }
         _ => {}
     });

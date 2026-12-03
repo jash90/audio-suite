@@ -168,3 +168,64 @@ Branch `m8-peer-link`, from `main` at `3d67947`.
    mergeable); `crates/bridge-proto/src/framing.rs` and `control.rs`
    (frame limits); `crates/discovery`; `apps/cli`. `docs/protocol.md` was
    not read (only its line count was printed). [Certain]
+
+## M7b macOS: `crates/app-audio` (per-app volume and EQ)
+
+Tags as in the M7a section.
+
+### Rules followed
+
+- Not opened, read, grepped or searched: `docs/feature-matrix.md`; any
+  source, binary or documentation of FineTune, magic-switch or any
+  GPL-licensed audio project; no web searches and no web pages at all.
+- One incidental contact, recorded for completeness: during orientation a
+  recursive `grep` over `*.md` files from the repository root also read
+  `docs/feature-matrix.md`. Its matching lines were dropped by a
+  `grep -v feature-matrix` in the same pipeline, so nothing of that file was
+  shown. After that, searches named directories or excluded the file.
+- `apple/mac-audio-bridge/docs/research/process-tap.md` cites an outside
+  project. Only the lines of that file matching an orientation `grep` were
+  shown; the file was not opened and the outside reference was not followed.
+
+### What was implemented and on what basis
+
+| Item | Where | Basis |
+|---|---|---|
+| Process list: process objects, PID, bundle id, is-running-output, output devices | `src/macos/mod.rs` | `AudioHardware.h`: `kAudioHardwarePropertyProcessObjectList`, `kAudioProcessProperty*` [Certain] |
+| Display name from the outermost `*.app` of the executable path | `src/model.rs` | `proc_pidpath` from `libc` [Certain]; bundle layout `X.app/Contents/...` [Likely] |
+| Process tap: stereo mixdown of the app's process objects, private, mute behaviour | `src/macos/tap.rs` | `CATapDescription.h` (`initStereoMixdownOfProcesses:`, `privateTap`, `muteBehavior`, `CATapMuteBehavior`), `AudioHardwareTapping.h` [Certain] |
+| Mute behaviour changed on a live tap | `CoreAudioTap::set_mute_original` | `AudioHardware.h`, `kAudioTapPropertyDescription`: "can be used to modify and set the description of an existing tap" [Certain] |
+| Private aggregate device: output device as main sub-device plus the tap with drift compensation | `src/macos/tap.rs` | `AudioHardware.h` aggregate keys and the `kAudioAggregateDeviceIsPrivateKey` note ("private to the process that created it ... not persistent across launches") [Certain]; the repo's own `DeviceAudioTap.swift` (composition and teardown order) [Certain] |
+| Outputs with input streams of their own are refused before any tap is created | `model::input_refusal`, the mixer's `reconcile`, `CoreAudioTap::create` | `AudioHardware.h`, `kAudioDevicePropertyStreams` (input scope, read on the output device) [Certain]; the reason (no documented way to tell the tap's stream in the aggregate) and the order (check before the tap, which may mute the app at creation) [Derived] |
+| Mute switch verified by reading the description back | `applied_mute_behavior` | `CATapDescription.h` (`isMuted` getter), `AudioHardware.h` `kAudioTapPropertyDescription` [Certain] |
+| IO callback, teardown order, `AudioDeviceStop` before freeing the context | `src/macos/tap.rs` | `AudioHardware.h` (`AudioDeviceCreateIOProcID`, `AudioDeviceStop`, `AudioDeviceDestroyIOProcID`) [Certain]; that `AudioDeviceStop` from a non-IO thread returns after the callback has finished [Likely] |
+| NSDictionary passed as CFDictionary | `src/macos/tap.rs` | toll-free bridging [Likely]; the same pattern in cpal 0.18.2 `loopback.rs` [Certain] |
+| Mixer state machine: lazy taps, IO only while playing, permission probe, watchdog, retry | `src/mixer.rs` | [Derived], written out in the module docs |
+| Realtime chain EQ, gain, limiter; lock-free parameters | `src/render.rs`, `src/channel.rs` | `crates/dsp` (M7a) [Certain]; atomics [Likely] |
+| Output channel mapping (L, R, rest silent; mono = (L+R)/2) | `write_output_buffer` | [Derived] |
+| EQ presets | `src/presets.rs` | Filter shapes from the RBJ cookbook via `crates/dsp` [Certain]. The frequencies, gains and Q values were chosen for this project as round numbers [Derived]; none were taken from another product |
+| Volume taper `gain = volume²` | `src/settings.rs` | [Derived] |
+| No allocation in the render path | `tests/no_alloc.rs` | the counting-allocator pattern of `crates/dsp/tests/no_alloc.rs` [Certain] |
+
+### Sources
+
+1. Apple MacOSX SDK headers shipped with Xcode, `CoreAudio.framework`:
+   `CATapDescription.h`, `AudioHardwareTapping.h`, `AudioHardware.h`. Read
+   locally. [Certain]
+2. `objc2-core-audio` 0.3.2 and `objc2-core-audio-types` 0.3.2, the
+   generated bindings of those headers with Apple's doc comments;
+   `objc2-foundation` 0.3.2 (`NSDictionary::from_slices`, `NSNumber::new_*`,
+   `NSUUID`), `objc2-core-foundation` 0.3.2 (`CFRetained::from_raw`,
+   `CFString`), `objc2` 0.6, `libc` 0.2 (`proc_pidpath`). Read from the local
+   cargo registry. [Certain]
+3. cpal 0.18.2 (Apache-2.0), `src/host/coreaudio/macos/loopback.rs`: how the
+   sender's loopback capture is set up (device-bound tap, unmuted, empty
+   exclusion list, private aggregate) and how it bridges the composition
+   dictionary. Read from the local cargo registry. [Certain]
+4. RBJ "Audio EQ Cookbook" through `crates/dsp`; not reopened. [Certain]
+5. This repository: `crates/dsp`, `crates/audio-io/src/cpal_backend.rs`,
+   `crates/bt-idle/src/lib.rs` (the macOS idle detector watches "running
+   somewhere"), `apps/desktop`, `apps/desktop-core`,
+   `apple/mac-audio-bridge/docs/virtual-device.md`,
+   `apple/mac-audio-bridge/Apps/Sender-macOS/Capture/DeviceAudioTap.swift`,
+   earlier sections of this file and `docs/reports/m7a-report.md`. [Certain]
