@@ -191,7 +191,7 @@ function renderPeers(peers, tailscale) {
   if (!peers.length) {
     const li = document.createElement("li");
     li.className = "empty";
-    li.textContent = NO_PEERS[tailscale] ?? "No Tailscale devices (checking Tailscale ...).";
+    li.textContent = NO_PEERS[tailscale] ?? "No Tailscale devices.";
     list.append(li);
     return;
   }
