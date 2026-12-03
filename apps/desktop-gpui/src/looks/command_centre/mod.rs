@@ -183,7 +183,11 @@ impl CommandCentre {
             Command::RunPrimary | Command::RunSecondary => {
                 let secondary = *command == Command::RunSecondary;
                 let action = match self.area {
-                    Area::Send if !secondary => self.selected_device.and_then(|i| send.devices.get(i)).map(|d| d.command.clone()),
+                    // The Send area's list is the device pick: ↩ picks, and
+                    // there is no secondary action (an Activity line
+                    // selected earlier is not on screen here).
+                    Area::Send if secondary => None,
+                    Area::Send => self.selected_device.and_then(|i| send.devices.get(i)).map(|d| d.command.clone()),
                     _ => self.selected_event.and_then(|id| feed.get(id)).and_then(|e| {
                         if secondary { e.secondary.clone() } else { e.primary.clone() }.map(|(_, c)| c)
                     }),

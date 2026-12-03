@@ -62,7 +62,9 @@ The default look is the "P3 · Command centre" design.
   the window. Opening brings an existing window forward
   (`activate_window` and `cx.activate`).
 - Quit stops sending and receiving on a background thread first, because
-  the core lock can block. Then it calls `cx.quit()`.
+  the core lock can block. Then it calls `cx.quit()`. After the shutdown
+  the backend refuses every call, so a poll or command still in flight
+  cannot start the automatic-mode sender again.
 - While the window is closed, the model polls only `(sending, receiving)`
   for the tray. While it is open, it polls the full state once a second.
 
@@ -88,8 +90,9 @@ The default look is the "P3 · Command centre" design.
 - Cold debug build without debuginfo, all GPUI dependencies: 129 s wall
   time, 305 s CPU time.
 - Debug binary without debuginfo: 118 MB.
-- Release build: RELEASE_TIME. Release binary: RELEASE_SIZE (not stripped,
-  no LTO; the Tauri binary was not built for comparison).
+- Release binary: 32.6 MB (not stripped, no LTO; the Tauri binary was not
+  built for comparison). A clean cold release build was not timed: the
+  dependencies were already compiled, and the last step took 62 s.
 - 555 crates in the dependency tree.
 
 ### Documentation used
@@ -249,7 +252,7 @@ never take keys away from a text field.
   is a complete working UI on its own.
 
 ## Tests
-69 tests in the crate:
+70 tests in the crate:
 - **Core (pure):**
   - the command registry: every command is reachable in every look, the
     palette alone runs everything a look could show, the

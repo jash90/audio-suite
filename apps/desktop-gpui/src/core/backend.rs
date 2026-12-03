@@ -7,6 +7,7 @@
 //! thread only. The driver has its own lock, so an open password prompt
 //! never holds up the state polls or Stop and Quit.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use suite_desktop_core::driver::{DriverManager, DriverView, Osascript};
@@ -52,6 +53,11 @@ pub struct CoreBackend<E, S, L> {
     driver_lock: Mutex<()>,
     /// The last driver status (read again on refresh and after an action).
     driver_view: Mutex<DriverView>,
+    /// Shut down (quitting): nothing may touch the core any more. A state
+    /// read would start the automatic-mode sender again.
+    closed: AtomicBool,
+    /// The last state read, returned (stopped) to readers after shutdown.
+    last: Mutex<Option<suite_desktop_core::model::UiState>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -61,7 +67,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl<E: Engine + 'static, S: SettingsStore + 'static, L: LoginItem + 'static> CoreBackend<E, S, L> {
     pub fn new(core: AppCore<E, S, L>, driver: Box<dyn DriverControl>) -> Self {
         let driver_view = driver.status();
-        Self { core: Mutex::new(core), driver, driver_lock: Mutex::new(()), driver_view: Mutex::new(driver_view) }
+        Self {
+            core: Mutex::new(core),
+            driver,
+            driver_lock: Mutex::new(()),
+            driver_view: Mutex::new(driver_view),
+            closed: AtomicBool::new(false),
+            last: Mutex::new(None),
+        }
     }
 
     fn with_state(&self, ui: suite_desktop_core::model::UiState) -> Snapshot {
@@ -90,15 +103,29 @@ where
     L: LoginItem + 'static,
 {
     fn snapshot(&self) -> Snapshot {
-        let ui = lock(&self.core).state();
+        let mut core = lock(&self.core);
+        if self.closed.load(Ordering::SeqCst) {
+            let ui = lock(&self.last).clone().unwrap_or_else(|| Snapshot::empty().ui);
+            return self.with_state(ui);
+        }
+        let ui = core.state();
+        drop(core);
+        *lock(&self.last) = Some(ui.clone());
         self.with_state(ui)
     }
 
     fn activity(&self) -> (bool, bool) {
-        lock(&self.core).activity()
+        let mut core = lock(&self.core);
+        if self.closed.load(Ordering::SeqCst) {
+            return (false, false);
+        }
+        core.activity()
     }
 
     fn run(&self, command: &Command) -> Result<Snapshot, String> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err("Audio Suite is quitting.".into());
+        }
         if command.target() != Target::Backend {
             return Err(format!("\"{}\" is not a backend command", command.title()));
         }
@@ -112,6 +139,9 @@ where
         }
         let ui = {
             let mut core = lock(&self.core);
+            if self.closed.load(Ordering::SeqCst) {
+                return Err("Audio Suite is quitting.".into());
+            }
             match command {
                 // ⌘↩: Start / Stop, or in automatic mode the output button.
                 Command::ToggleSending => match core.state().sender.follow {
@@ -153,7 +183,15 @@ where
     }
 
     fn shutdown(&self) {
-        lock(&self.core).shutdown();
+        let mut core = lock(&self.core);
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            core.shutdown();
+            if let Some(last) = lock(&self.last).as_mut() {
+                last.sender.running = false;
+                last.sender.streaming_to = None;
+                last.receiver.running = false;
+            }
+        }
     }
 }
 
@@ -240,6 +278,19 @@ mod tests {
         let b = backend();
         assert!(b.run(&Command::Quit).is_err());
         assert!(b.run(&Command::ListNext).is_err());
+    }
+
+    #[test]
+    fn nothing_restarts_after_shutdown() {
+        let b = demo::backend(Some("1.0"), true);
+        b.run(&Command::UseIphoneOutput).unwrap();
+        assert!(b.snapshot().ui.sender.running);
+        b.shutdown();
+        // A late poll or command must not start the automatic sender again.
+        assert!(!b.snapshot().ui.sender.running);
+        assert_eq!(b.activity(), (false, false));
+        assert!(b.run(&Command::UseIphoneOutput).is_err());
+        assert!(!b.snapshot().ui.sender.running);
     }
 
     #[test]

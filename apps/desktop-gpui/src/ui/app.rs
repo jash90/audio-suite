@@ -29,6 +29,17 @@ pub fn install_model(backend: Arc<dyn Backend>, store: WindowSettingsStore, cx: 
     let model = cx.new(|_| AppModel::new(backend, store));
     cx.set_global(GlobalModel(model.clone()));
     cx.set_global(MainWindow::default());
+    // One handler for every window this app opens (registered once: GPUI
+    // keeps window-closed handlers for the app's lifetime).
+    let closed_model = model.clone();
+    cx.on_window_closed(move |cx, closed| {
+        let ours = cx.try_global::<MainWindow>().and_then(|w| w.0).is_some_and(|h| h.window_id() == closed);
+        if ours {
+            cx.global_mut::<MainWindow>().0 = None;
+            closed_model.update(cx, |m, cx| m.set_window_open(false, cx));
+        }
+    })
+    .detach();
     cx.subscribe(&model, |_, event: &ModelEvent, cx| {
         if let ModelEvent::Intent(command @ (Command::ShowWindow | Command::Quit)) = event {
             handle_app_command(command.clone(), cx);
@@ -69,14 +80,6 @@ pub fn open_main_window(cx: &mut App) -> Option<AnyWindowHandle> {
     let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Shell::new(shell_model, window, cx))).ok()?;
     cx.global_mut::<MainWindow>().0 = Some(handle);
     model.update(cx, |m, cx| m.set_window_open(true, cx));
-    let window_id = handle.window_id();
-    cx.on_window_closed(move |cx, closed| {
-        if closed == window_id {
-            cx.global_mut::<MainWindow>().0 = None;
-            model.update(cx, |m, cx| m.set_window_open(false, cx));
-        }
-    })
-    .detach();
     cx.activate(true);
     Some(handle)
 }
