@@ -8,7 +8,7 @@ use bridge_proto::quality::StreamPath;
 use bridge_proto::selection::LivenessState;
 
 use super::*;
-use crate::engine::{ReceiverSnapshot, SenderSnapshot};
+use crate::engine::{BridgeOutput, OutputAction, ReceiverSnapshot, SenderSnapshot};
 use crate::model::{CaptureDevice, DeviceKind, MacEntry};
 
 /// A change of the receiver choice, as the engine's control loop takes it.
@@ -121,6 +121,11 @@ struct FakeEngine {
     bt_supported: bool,
     bt_fail: Option<String>,
     bt_report: crate::bt_idle::BtIdleReport,
+    /// The bridge output (`None`: not macOS).
+    bridge: Option<BridgeOutput>,
+    bridge_lookups: usize,
+    /// The automatic-mode output buttons pressed.
+    output_actions: Vec<OutputAction>,
 }
 
 impl Engine for FakeEngine {
@@ -143,7 +148,16 @@ impl Engine for FakeEngine {
         if let Some(error) = &self.fail_start {
             return Err(error.clone());
         }
-        let status = SenderStatus { name: "Desk".into(), quality: request.quality, volume: request.volume, ..Default::default() };
+        let mut status = SenderStatus { name: "Desk".into(), quality: request.quality, volume: request.volume, ..Default::default() };
+        if request.follow_output {
+            status.output = Some(bridge_engine::sender_output::OutputState {
+                follow_default: true,
+                driver_installed: true,
+                default_output_name: Some("MacBook Pro Speakers".into()),
+                remembered: request.remembered_output.clone(),
+                ..Default::default()
+            });
+        }
         self.sender = Some(SenderSnapshot {
             status,
             device_label: request.device.clone().unwrap_or_else(|| "Default".into()),
@@ -229,6 +243,17 @@ impl Engine for FakeEngine {
     fn media_note(&self) -> Option<String> {
         self.media_note_asks.set(self.media_note_asks.get() + 1);
         self.media_note.clone()
+    }
+    fn bridge_output(&mut self) -> BridgeOutput {
+        self.bridge_lookups += 1;
+        self.bridge.unwrap_or(BridgeOutput::Unsupported)
+    }
+    fn sender_output_action(&mut self, action: OutputAction) {
+        self.calls.push(format!("sender_output_action {action:?}"));
+        self.output_actions.push(action);
+    }
+    fn sender_streaming(&mut self) -> bool {
+        self.sender.as_ref().is_some_and(|s| s.status.streaming_to.is_some())
     }
 }
 
@@ -317,6 +342,8 @@ fn start_sending_uses_and_persists_the_settings() {
                 receiver: Some("Phone ABCD".into()),
                 host: None,
                 media_control: true,
+                follow_output: false,
+                remembered_output: None,
             }
         )]
     );
@@ -1453,3 +1480,4 @@ fn the_menu_line_follows_the_listener() {
     assert_eq!(core.bt_idle_menu_line(), "Test Headphones disconnects in 5 min");
     assert_eq!(core.state().bluetooth_idle.status, "Test Headphones disconnects in 5 min");
 }
+mod follow;

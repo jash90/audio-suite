@@ -11,13 +11,19 @@
 //!
 //! Differences from the Mac app, all because a desktop sender captures a
 //! device instead of owning a virtual output:
-//! - "Output is ours" is always true while the sender runs, so streaming
-//!   starts as soon as the receiver selection has a target, exactly like
-//!   the Mac with "iPhone (Mac Audio Bridge)" selected.
-//! - `disconnect` / `release` cannot restore a previous output, so they
-//!   always pause (Swift `releasedHold`) until the next `connect`.
-//! - Volume and mute are a software gain (the Mac applies the virtual
+//! - Without an output port (`suite send`, a device picked by hand that is
+//!   not the bridge) "output is ours" is always true while the sender
+//!   runs, so streaming starts as soon as the receiver selection has a
+//!   target, exactly like the Mac with "iPhone (Mac Audio Bridge)"
+//!   selected; `disconnect` / `release` cannot restore a previous output,
+//!   so they always pause (Swift `releasedHold`) until the next `connect`;
+//!   volume and mute are a software gain (the Mac applies the virtual
 //!   device's volume scalar the same way, `VolumeGate`).
+//! - With an output port ([`SenderController::attach_output`], see
+//!   `sender_output` and the `output` submodule) the bridge's volume and
+//!   mute are the gain, and when it follows the default output, streaming
+//!   needs the bridge to be the Mac's default output and `connect` /
+//!   `release` switch the output, as on the Mac.
 //! - Sends `claim` only after [`SenderController::resume_after_release`]
 //!   or a receiver picked on this computer while a phone's release holds
 //!   the stream ([`LocalCommand::SelectReceiver`]); no Mac-side output
@@ -46,6 +52,7 @@ use bridge_proto::tailscale::TailscaleStatus;
 use bridge_core::StreamProfile;
 
 use crate::sender_internet::{InternetMode, StreamLink, TailscaleState};
+use crate::sender_output::{OutputPort, DRIVER_MISSING};
 use crate::sender_takeover::{streams_to, PendingClaim};
 
 /// A control session (one TCP connection from a phone).
@@ -119,7 +126,12 @@ pub struct SenderController {
     internet: InternetMode,
     /// A `claim` waiting for the stream to start (3.5).
     claim: PendingClaim,
+    /// The bridge output (`None`: no output to follow or volume to link).
+    output: Option<OutputPort>,
 }
+
+#[path = "sender_control_output.rs"]
+mod output;
 
 impl SenderController {
     /// Swift `statusHeartbeat`.
@@ -146,6 +158,7 @@ impl SenderController {
             report: StreamReport::default(),
             internet: InternetMode::new(),
             claim: PendingClaim::default(),
+            output: None,
         }
     }
 
@@ -327,8 +340,11 @@ impl SenderController {
     }
 
     /// Sets the volume from the command line before any phone connects.
+    /// Ignored with an output port: the bridge's own volume wins.
     pub fn set_local_volume(&mut self, volume: f32) {
-        self.volume = volume.clamp(0.0, 1.0);
+        if self.output.is_none() {
+            self.volume = volume.clamp(0.0, 1.0);
+        }
     }
 
     // MARK: - Inputs
@@ -391,11 +407,11 @@ impl SenderController {
             ControlMessage::Disconnect => self.phone_release(&hello, None, now),
             ControlMessage::Release { by_name } => self.phone_release(&hello, Some(by_name), now),
             ControlMessage::SetVolume(volume) => {
-                self.volume = volume.clamp(0.0, 1.0);
+                self.apply_volume(volume);
                 self.remote_state_changed(false, now)
             }
             ControlMessage::SetMuted(muted) => {
-                self.muted = muted;
+                self.apply_muted(muted);
                 self.remote_state_changed(false, now)
             }
             ControlMessage::SetQuality(quality) => {
@@ -429,11 +445,11 @@ impl SenderController {
     pub fn local(&mut self, command: LocalCommand, now: f64) -> Vec<SenderCommand> {
         match command {
             LocalCommand::SetVolume(volume) => {
-                self.volume = volume.clamp(0.0, 1.0);
+                self.apply_volume(volume);
                 self.remote_state_changed(false, now)
             }
             LocalCommand::SetMuted(muted) => {
-                self.muted = muted;
+                self.apply_muted(muted);
                 self.remote_state_changed(false, now)
             }
             LocalCommand::SetQuality(quality) => {
@@ -467,6 +483,7 @@ impl SenderController {
         self.released_hold = false;
         self.claim.clear();
         self.selection.select(Some(&hello.receiver_service), now);
+        self.connect_output(now);
         self.evaluate(now)
     }
 
@@ -481,8 +498,11 @@ impl SenderController {
         }
         self.used_by = by_name;
         self.claim.clear();
-        // No previous output to restore: pause until the next connect.
-        self.released_hold = true;
+        // Switch the output back; with nothing to restore (no output that
+        // follows, or nowhere to go) pause until the next connect.
+        if self.release_output(now) {
+            self.released_hold = true;
+        }
         self.evaluate(now)
     }
 
@@ -491,7 +511,12 @@ impl SenderController {
     /// Swift `evaluate`: the streaming decision, then the status reports.
     fn evaluate(&mut self, now: f64) -> Vec<SenderCommand> {
         self.selection.tick(now);
-        let target = if self.released_hold { None } else { self.selection.target().cloned() };
+        self.observe_output(now);
+        let target = if self.released_hold || !self.output_allows_streaming() {
+            None
+        } else {
+            self.selection.target().cloned()
+        };
         if self.active_target.is_none() && target.is_some() {
             // A new run: the previous run's data usage is not this one's
             // (Swift resets the meter before the first status of a run).
@@ -543,12 +568,12 @@ impl SenderController {
             source_id: self.identity.source_id.clone(),
             name: self.identity.name.clone(),
             source_tag: self.source_tag,
-            driver_installed: true,
-            output_is_ours: true,
+            driver_installed: self.output.as_ref().map_or(true, OutputPort::driver_installed),
+            output_is_ours: self.output.as_ref().map_or(true, |o| !o.follows_default() || o.output_is_ours()),
             streaming_to_you: streaming_to_phone,
             streaming_to: self.active_target.as_ref().map(|t| t.display_name().to_owned()),
             audio_playing: streaming && self.report.audio_playing,
-            output_device_name: self.identity.output_device_name.clone(),
+            output_device_name: self.output_device_name(),
             volume: (self.volume * 100.0).round() / 100.0,
             muted: self.muted,
             quality: self.quality,
@@ -569,12 +594,19 @@ impl SenderController {
         }
     }
 
-    /// Swift `problem(for:)`, minus the driver and Local Network cases.
+    /// Swift `problem(for:)`, minus the Local Network case (and the driver
+    /// case without an output port that follows the default output).
     fn problem_for(&self, hello: &PhoneHello) -> Option<String> {
+        if self.output.as_ref().is_some_and(|o| o.follows_default() && !o.driver_installed()) {
+            return Some(DRIVER_MISSING.to_owned());
+        }
         if let Some(problem) = &self.problem {
             return Some(problem.clone());
         }
-        if !self.released_hold && self.active_target.is_none() {
+        if let Some(problem) = self.output.as_ref().and_then(OutputPort::problem) {
+            return Some(problem.to_owned());
+        }
+        if !self.released_hold && self.output_allows_streaming() && self.active_target.is_none() {
             if let ReceiverSelectionStatus::Looking(name) = self.selection.status() {
                 if *name == hello.receiver_service {
                     return Some("This computer cannot see this iPhone's receiver yet".to_owned());

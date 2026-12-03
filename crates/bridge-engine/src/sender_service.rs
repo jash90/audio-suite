@@ -53,6 +53,7 @@ use crate::jsonl::RollingJsonlWriter;
 use crate::now_playing::{artwork_key, phone_budget, MediaLink, MediaSystem, PhoneBudget};
 use crate::receiver_path::{PathInputs, ReceiverPath};
 use crate::sender_internet::TailscaleState;
+use crate::sender_output::{OutputLink, OutputState};
 use crate::sender_control::{LocalCommand, SenderCommand, SenderController, SenderIdentity, StreamReport};
 use crate::sender_core::{SenderCore, SenderSettings, SenderSource};
 use crate::sender_frames::SenderFramer;
@@ -145,6 +146,23 @@ pub struct SenderStatus {
     pub host_target: bool,
     /// Media control (`None`: started without a media system).
     pub media: Option<MediaStatus>,
+    /// The bridge output (`None`: started without [`SenderHooks::output`]).
+    pub output: Option<OutputState>,
+}
+
+/// What a sender start may add beyond [`SenderServiceConfig`] (not
+/// `Clone`, so kept apart from it).
+#[derive(Default)]
+pub struct SenderHooks {
+    /// The capture device is the bridge output: its volume keys are the
+    /// gain and, when it follows the default output, streaming does too
+    /// (see `sender_output`).
+    pub output: Option<OutputLink>,
+    /// Called on the control thread when a run starts (`true`) or stops
+    /// (`false`), before the pipeline sees it: the owner opens the capture
+    /// only while streaming (a process tap shows the system's recording
+    /// indicator). It must not block.
+    pub on_run: Option<Box<dyn Fn(bool) + Send>>,
 }
 
 /// The sender's receiver choice as a tray saves it, so a restart streams
@@ -309,6 +327,10 @@ enum ServiceRequest {
     /// Volume, mute, quality or receiver pick from this computer's UI; a
     /// receiver pick carries its ticket ([`SenderSelection::pending`]).
     Local(LocalCommand, Option<u64>),
+    /// "Use iPhone as output" (with an output port that follows).
+    UseBridgeOutput,
+    /// "Switch back to …".
+    SwitchBackOutput,
     /// A receiver address chosen in this computer's UI (`None`: back to
     /// the Bonjour receivers), with its ticket.
     ChooseHost(Option<SocketAddr>, u64),
@@ -390,6 +412,19 @@ impl SenderService {
         clock: Arc<dyn Clock>,
         media: Option<Box<dyn MediaSystem>>,
     ) -> io::Result<Self> {
+        Self::start_with_hooks(config, source, browse, clock, media, SenderHooks::default())
+    }
+
+    /// [`Self::start_with_media`] plus the bridge output and the run hook
+    /// ([`SenderHooks`]).
+    pub fn start_with_hooks(
+        config: SenderServiceConfig,
+        source: Box<dyn SenderSource>,
+        browse: Receiver<BrowseEvent>,
+        clock: Arc<dyn Clock>,
+        media: Option<Box<dyn MediaSystem>>,
+        hooks: SenderHooks,
+    ) -> io::Result<Self> {
         let (server, events) = ControlServer::start(config.control_port)?;
         let control_port = server.port();
         let udp = Arc::new(UdpSender::start(Arc::clone(&clock))?);
@@ -429,6 +464,13 @@ impl SenderService {
             // No sessions yet: nothing to send.
             let _ = controller.choose_host(Some(&host.ip().to_string()), clock.now());
         }
+        if let Some(link) = hooks.output {
+            // No sessions yet: nothing to send.
+            let _ = controller.attach_output(link, clock.now());
+            // The output side from the start, not only after the first pass
+            // (a reader would take "no output state" for a missing driver).
+            lock(&status).output = controller.output_state();
+        }
         // The start's choice is the selection from the first moment.
         let selection = Arc::new(Mutex::new(PublishedSelection::of(&controller)));
         let control_thread = {
@@ -450,6 +492,7 @@ impl SenderService {
                 media: media.map(MediaLink::start),
                 selection: Arc::clone(&selection),
                 artwork: Arc::clone(&artwork),
+                on_run: hooks.on_run,
             };
             let spawned = std::thread::Builder::new()
                 .name("sender-control".into())
@@ -495,6 +538,19 @@ impl SenderService {
     /// streams again and claims the phone (Swift `resumeAfterRelease`).
     pub fn resume_after_release(&self) {
         let _ = self.requests.send(ServiceRequest::ResumeAfterRelease);
+    }
+
+    /// "Use iPhone as output": makes the bridge the default output
+    /// (remembering the current one); the phone streamed to is claimed.
+    /// Only with an output port that follows the default output.
+    pub fn use_bridge_output(&self) {
+        let _ = self.requests.send(ServiceRequest::UseBridgeOutput);
+    }
+
+    /// "Switch back to …": restores the remembered output (else the
+    /// built-in one, else any other).
+    pub fn switch_back_output(&self) {
+        let _ = self.requests.send(ServiceRequest::SwitchBackOutput);
     }
 
     pub fn status(&self) -> SenderStatus {
@@ -655,6 +711,8 @@ struct ControlRunner {
     artwork: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
     /// [`SenderService::selection`], published by [`Self::publish_selection`].
     selection: Arc<Mutex<PublishedSelection>>,
+    /// [`SenderHooks::on_run`].
+    on_run: Option<Box<dyn Fn(bool) + Send>>,
 }
 
 impl ControlRunner {
@@ -677,6 +735,10 @@ impl ControlRunner {
                 // Published before the replies: a phone that stopped
                 // reading stalls `execute`, not the selection.
                 self.publish_selection(ticket);
+                self.execute(commands);
+            }
+            if self.controller.take_output_changes() {
+                let commands = self.controller.output_changed(now);
                 self.execute(commands);
             }
             if let Some((state, status)) = self.tailscale.as_ref().and_then(TailscaleMonitor::latest) {
@@ -751,6 +813,9 @@ impl ControlRunner {
             }
             std::thread::sleep(CONTROL_POLL);
         }
+        if let (Some(_), Some(on_run)) = (&self.last_stream, &self.on_run) {
+            on_run(false);
+        }
         self.final_selection(events, requests);
         self.pipeline.stop.store(true, Ordering::SeqCst);
         self.udp.set_target(None);
@@ -769,6 +834,14 @@ impl ControlRunner {
                 (self.controller.resume_after_release(now), None)
             }
             ServiceRequest::Local(command, ticket) => (self.controller.local(command, now), ticket),
+            ServiceRequest::UseBridgeOutput => {
+                self.log_event("useBridgeOutput", None, None, None);
+                (self.controller.use_bridge_output(now), None)
+            }
+            ServiceRequest::SwitchBackOutput => {
+                self.log_event("switchBackOutput", None, None, None);
+                (self.controller.switch_back_output(now), None)
+            }
             ServiceRequest::ChooseHost(address, ticket) => {
                 self.path.set_host_port(address.map(|a| a.port()));
                 let host = address.map(|a| a.ip().to_string());
@@ -801,7 +874,21 @@ impl ControlRunner {
     /// not carried out.
     fn final_selection(&mut self, events: &Receiver<ServerEvent>, requests: &Receiver<ServiceRequest>) {
         let now = self.clock.now();
-        while let Ok(request) = requests.try_recv() {
+        let pending: Vec<ServiceRequest> = requests.try_iter().collect();
+        // A switch back asked for right before the stop (automatic mode
+        // turned off) still gives the Mac its output back: nothing will
+        // capture the bridge any more.
+        if pending.iter().any(|r| matches!(r, ServiceRequest::SwitchBackOutput)) {
+            self.log_event("switchBackOutput", None, None, None);
+            let _ = self.controller.switch_back_output(now);
+        }
+        // A Connect replayed here must not switch the Mac's output with no
+        // sender left to stream.
+        self.controller.detach_output();
+        for request in pending {
+            if matches!(request, ServiceRequest::SwitchBackOutput) {
+                continue;
+            }
             let (_, ticket) = self.request(request, now);
             self.publish_selection(ticket);
         }
@@ -908,6 +995,9 @@ impl ControlRunner {
             if target.is_some() != was_streaming {
                 // A run starts or stops; a receiver change keeps the run
                 // (Swift replaces only the connection).
+                if let Some(on_run) = &self.on_run {
+                    on_run(target.is_some());
+                }
                 self.pipeline.running.store(target.is_some(), Ordering::SeqCst);
                 self.pipeline.generation.fetch_add(1, Ordering::SeqCst);
                 if target.is_some() {
@@ -1038,6 +1128,7 @@ impl ControlRunner {
                     artwork_key: key,
                 }
             }),
+            output: self.controller.output_state(),
         };
         (pipeline.frames, pipeline.zero_frames)
     }

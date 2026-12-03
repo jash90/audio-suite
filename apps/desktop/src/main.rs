@@ -114,6 +114,27 @@ fn set_media_control(state: State<'_, AppState>, enabled: bool) -> Reply {
     lock(&state.core).set_media_control(enabled)
 }
 
+/// "Stream when the Mac's output is iPhone (Mac Audio Bridge)".
+#[tauri::command(async)]
+fn set_follow_output(state: State<'_, AppState>, enabled: bool) -> Reply {
+    lock(&state.core).set_follow_output(enabled)
+}
+
+#[tauri::command(async)]
+fn use_iphone_output(state: State<'_, AppState>) -> Reply {
+    lock(&state.core).use_iphone_output()
+}
+
+#[tauri::command(async)]
+fn switch_back_output(state: State<'_, AppState>) -> Reply {
+    lock(&state.core).switch_back_output()
+}
+
+#[tauri::command(async)]
+fn resume_streaming(state: State<'_, AppState>) -> Reply {
+    lock(&state.core).resume_streaming()
+}
+
 /// The Now Playing artwork for `key` as a `data:` URL (kept out of the
 /// polled state; `None`: the picture changed since).
 #[tauri::command(async)]
@@ -171,12 +192,14 @@ fn quit_app(app: &AppHandle) {
     });
 }
 
-/// The tray's "Stop": off the main thread, for the same reason as [`quit_app`].
+/// The tray's "Stop": off the main thread, for the same reason as
+/// [`quit_app`]. In automatic mode it switches the Mac's output back
+/// instead of stopping the sender ([`AppCore::stop_all`]).
 fn stop_all(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         if let Some(state) = app.try_state::<AppState>() {
-            lock(&state.core).shutdown();
+            lock(&state.core).stop_all();
         }
     });
 }
@@ -272,6 +295,10 @@ fn main() {
             use_manual_address,
             use_receivers,
             set_media_control,
+            set_follow_output,
+            use_iphone_output,
+            switch_back_output,
+            resume_streaming,
             get_artwork,
             start_receiving,
             stop_receiving,
@@ -322,6 +349,15 @@ fn main() {
                 None
             };
             app.manage(AppState { core: Mutex::new(core), hidden_at: Mutex::new(None), bt_idle_item: bt_idle_item.clone() });
+            // Automatic mode starts the sender at launch, off the main thread
+            // (opening the control server, mDNS and the media system takes a
+            // moment).
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                if let Some(state) = handle.try_state::<AppState>() {
+                    lock(&state.core).launch();
+                }
+            });
 
             let open = MenuItemBuilder::with_id("open", "Open Audio Suite").build(app)?;
             let stop = MenuItemBuilder::with_id("stop", "Stop Sending and Receiving").build(app)?;

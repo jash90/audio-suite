@@ -16,10 +16,18 @@
 //! mode: own tailnet addresses, direct / relayed paths) and, unless turned
 //! off, the platform's media system (Now Playing, the phone's media
 //! commands).
+//!
+//! On macOS, when the capture device is "iPhone (Mac Audio Bridge)" the
+//! sender gets the Core Audio output link (`sender_output`): the bridge's
+//! volume keys are the gain. In automatic mode ([`SenderRequest::follow_output`])
+//! the link also follows the default output, and the capture (a process
+//! tap, which shows the system's recording indicator) opens only while a
+//! run is on: the service's run hook sends the worker a job that opens or
+//! closes the stream on the same ring.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -31,7 +39,8 @@ use bridge_engine::now_playing::platform_media_system;
 use bridge_engine::sender_control::{LocalCommand, SenderIdentity};
 use bridge_engine::sender_core::{RingSource, SenderSource};
 use bridge_engine::sender_internet::TailscaleState;
-use bridge_engine::sender_service::{SenderSelection, SenderService, SenderServiceConfig};
+use bridge_engine::sender_output::BRIDGE_OUTPUT_NAME;
+use bridge_engine::sender_service::{SenderHooks, SenderSelection, SenderService, SenderServiceConfig};
 use bridge_engine::tailscale_monitor::{CliTailscaleProbe, TailscaleMonitor};
 use bridge_engine::{
     receiver_hello, ControlClient, ControlClientConfig, ControlEvent, ControlTarget, OpusPlayoutDecoder,
@@ -46,9 +55,13 @@ use discovery::{
 };
 
 use crate::bt_idle::{BtIdleReport, BtIdleRunner};
-use crate::engine::{Engine, ReceiverRequest, ReceiverSnapshot, SenderRequest, SenderSnapshot};
+use crate::engine::{BridgeOutput, Engine, OutputAction, ReceiverRequest, ReceiverSnapshot, SenderRequest, SenderSnapshot};
 use crate::identity::{device_name, load_or_create_source_id, Identity};
 use crate::model::{CaptureDevice, DeviceKind, MacEntry};
+
+#[path = "live_output.rs"]
+mod output;
+use output::{bridge_output, output_link, prepare_bridge_capture, CaptureTrouble, LazyCapture};
 
 const PUMP_INTERVAL: Duration = Duration::from_millis(100);
 /// mdns-sd on macOS can miss a service at the start of a browse; a fresh
@@ -68,8 +81,9 @@ pub struct LiveEngine {
 impl LiveEngine {
     pub fn start() -> std::io::Result<Self> {
         let (jobs, receiver) = mpsc::channel::<Job>();
+        let own_jobs = jobs.clone();
         let thread = std::thread::Builder::new().name("desktop-engine".into()).spawn(move || {
-            let mut worker = Worker::new();
+            let mut worker = Worker::new(own_jobs);
             worker.run(&receiver);
             worker.stop_sender();
             worker.stop_receiver();
@@ -91,8 +105,12 @@ impl LiveEngine {
 
 impl Drop for LiveEngine {
     fn drop(&mut self) {
-        // Closing the channel ends the worker loop; it stops both sides.
-        self.jobs.take();
+        // The worker holds a sender of its own (for the run hook), so the
+        // channel does not close: a last job ends the loop; it stops both
+        // sides.
+        if let Some(jobs) = self.jobs.take() {
+            let _ = jobs.send(Box::new(|worker: &mut Worker| worker.quit = true));
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -211,6 +229,26 @@ impl Engine for LiveEngine {
     fn media_note(&self) -> Option<String> {
         media_note()
     }
+
+    fn bridge_output(&mut self) -> BridgeOutput {
+        self.call(|_| bridge_output()).unwrap_or(BridgeOutput::Unsupported)
+    }
+
+    fn sender_output_action(&mut self, action: OutputAction) {
+        self.call(move |w| {
+            if let Some(sender) = &w.sender {
+                match action {
+                    OutputAction::UseBridge => sender.service.use_bridge_output(),
+                    OutputAction::SwitchBack => sender.service.switch_back_output(),
+                    OutputAction::Resume => sender.service.resume_after_release(),
+                }
+            }
+        });
+    }
+
+    fn sender_streaming(&mut self) -> bool {
+        self.call(|w| w.sender.as_ref().is_some_and(|s| s.service.status().streaming_to.is_some())).unwrap_or(false)
+    }
 }
 
 /// Why media control is limited on this computer (`None`: Now Playing and
@@ -266,6 +304,10 @@ struct Browser {
 }
 
 struct Worker {
+    /// For the sender's run hook: it asks this worker to open or close the
+    /// capture.
+    jobs: Sender<Job>,
+    quit: bool,
     clock: Arc<dyn Clock>,
     discovery: Option<MdnsDiscovery>,
     macs: Option<Browser>,
@@ -282,8 +324,10 @@ struct Worker {
 }
 
 impl Worker {
-    fn new() -> Self {
+    fn new(jobs: Sender<Job>) -> Self {
         Self {
+            jobs,
+            quit: false,
             clock: Arc::new(SystemClock::new()),
             discovery: None,
             macs: None,
@@ -309,6 +353,9 @@ impl Worker {
                 Ok(job) => job(self),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
+            }
+            if self.quit {
+                return;
             }
             self.pump();
         }
@@ -403,7 +450,27 @@ impl Worker {
         let discovery = self.discovery.as_ref().expect("ensured above");
         let source_id = self.source_id.clone().ok_or("cannot store this Mac's source id")?;
         let name = device_name();
-        let mut capture = open_capture(request.device.as_deref())?;
+        let run_wanted = Arc::new(AtomicBool::new(false));
+        let mut capture = if request.follow_output {
+            prepare_bridge_capture(Arc::clone(&run_wanted))?
+        } else {
+            open_capture(request.device.as_deref())?
+        };
+        let mut hooks = SenderHooks::default();
+        if request.follow_output {
+            hooks.output = output_link(true, request.remembered_output.clone());
+            if hooks.output.is_none() {
+                return Err("Automatic streaming needs macOS and the audio driver.".into());
+            }
+            let jobs = self.jobs.clone();
+            hooks.on_run = Some(Box::new(move |running| {
+                run_wanted.store(running, Ordering::SeqCst);
+                let _ = jobs.send(Box::new(|worker: &mut Worker| worker.sync_capture()));
+            }));
+        } else if capture.label == BRIDGE_OUTPUT_NAME {
+            // The bridge picked by hand: its volume keys, no following.
+            hooks.output = output_link(false, None);
+        }
         let (browse, browse_rx) = mpsc::channel();
         // The receivers seen so far, so the service need not wait for the
         // next announcement.
@@ -415,7 +482,7 @@ impl Worker {
         let mut config = SenderServiceConfig::new(identity);
         config.quality = request.quality;
         config.volume = request.volume;
-        config.stored_receiver = request.receiver;
+        config.stored_receiver = request.receiver.clone();
         config.stored_host = request.host;
         // Internet mode, as `suite send`: own tailnet addresses and direct /
         // relayed paths (read-only `tailscale status`).
@@ -428,7 +495,7 @@ impl Worker {
             None => (None, None),
         };
         let source = capture.source.take().expect("a fresh capture has its source");
-        let service = SenderService::start_with_media(config, source, browse_rx, Arc::clone(&self.clock), media)
+        let service = SenderService::start_with_hooks(config, source, browse_rx, Arc::clone(&self.clock), media, hooks)
             .map_err(|e| format!("sender: {e}"))?;
         let advertisement = discovery
             .advertise(Advertisement {
@@ -445,12 +512,42 @@ impl Worker {
         if registered != name {
             service.set_name(registered);
         }
-        self.sender = Some(SenderSession { service, capture, advertisement, browse, media_error });
+        self.sender = Some(SenderSession { service, capture, advertisement, browse, media_error, request });
         Ok(())
     }
 
     fn stop_sender(&mut self) -> Option<SenderSelection> {
         self.sender.take().map(SenderSession::stop)
+    }
+
+    /// The run hook's job: opens the automatic-mode capture when a run
+    /// started, closes it when it stopped (idempotent: the flag says what
+    /// is wanted now). A capture that cannot come back as it was (the
+    /// device's rate changed, the ring was lost) restarts the sender.
+    fn sync_capture(&mut self) {
+        let Some(session) = self.sender.as_mut() else { return };
+        let rebuild = match session.capture.sync() {
+            Ok(()) => {
+                session.service.set_problem(None);
+                false
+            }
+            Err(CaptureTrouble::Failed(error)) => {
+                session.service.set_problem(Some(error));
+                false
+            }
+            Err(CaptureTrouble::Rebuild) => true,
+        };
+        if rebuild {
+            let mut request = session.request.clone();
+            let output = session.service.status().output;
+            if let Some(selection) = self.stop_sender() {
+                request.receiver = selection.receiver;
+            }
+            if let Some(remembered) = output.and_then(|o| o.remembered) {
+                request.remembered_output = Some(remembered);
+            }
+            let _ = self.start_sender(request);
+        }
     }
 
     fn sender_snapshot(&self) -> Option<SenderSnapshot> {
@@ -507,8 +604,12 @@ fn apply(found: &mut BTreeMap<String, ServiceInstance>, event: &BrowseEvent) {
 
 struct Capture {
     source: Option<Box<dyn SenderSource>>,
-    device: Option<(CpalSource, Arc<StreamCounters>)>,
+    /// The device (a trait object, so the lazy capture is testable) and
+    /// the counters of its current stream.
+    device: Option<(Box<dyn AudioSource>, Arc<StreamCounters>)>,
     label: String,
+    /// Automatic mode: the device opens only while a run is on.
+    lazy: Option<LazyCapture>,
 }
 
 /// As `suite send --device`: an input, or an output captured as a loopback.
@@ -526,8 +627,9 @@ fn open_capture(name: Option<&str>) -> Result<Capture, String> {
     let started = device.start(producer, Arc::clone(&counters)).map_err(|e| format!("capture \"{what}\": {e}"))?;
     Ok(Capture {
         source: Some(Box::new(RingSource::new(consumer, f64::from(started.sample_rate)))),
-        device: Some((device, counters)),
+        device: Some((Box::new(device), counters)),
         label: started.name,
+        lazy: None,
     })
 }
 
@@ -538,6 +640,8 @@ struct SenderSession {
     browse: Sender<BrowseEvent>,
     /// Why the media system asked for did not start.
     media_error: Option<String>,
+    /// What it was started with (a rebuild starts it again).
+    request: SenderRequest,
 }
 
 impl SenderSession {
