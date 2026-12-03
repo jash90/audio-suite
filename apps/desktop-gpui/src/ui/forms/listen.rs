@@ -133,6 +133,7 @@ impl Render for ListenForm {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(2.))
@@ -173,11 +174,7 @@ impl Render for ListenForm {
                 .rounded(px(6.))
                 .when(mac.current, |d| d.bg(hsla(t.selection)))
                 .when(row == Some(i), |d| d.border_1().border_color(hsla(t.focus)))
-                .child(status_glyph(
-                    if mac.current { vm.status } else { Status::Info },
-                    &t,
-                    12.,
-                ))
+                .child(status_glyph(mac.status(vm.status), &t, 12.))
                 .child(div().flex_1().min_w_0().truncate().child(mac.name.clone()))
                 .children(mac.note.map(|n| note(n, &t)))
                 .child({

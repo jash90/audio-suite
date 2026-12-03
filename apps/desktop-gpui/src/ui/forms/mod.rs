@@ -72,34 +72,6 @@ pub fn note(text: impl Into<SharedString>, t: &Tokens) -> AnyElement {
         .into_any_element()
 }
 
-/// A row of choices (a radio group of toggle buttons).
-pub fn choices(
-    model: &Entity<AppModel>,
-    id: &str,
-    label: &str,
-    options: &[OptionVm],
-) -> AnyElement {
-    div()
-        .id(ElementId::Name(id.to_owned().into()))
-        .role(Role::RadioGroup)
-        .aria_label(SharedString::from(label.to_owned()))
-        .test_support()
-        .flex()
-        .flex_wrap()
-        .gap(px(4.))
-        .children(options.iter().enumerate().map(|(i, o)| {
-            command_button(
-                model,
-                format!("{id}-{i}"),
-                o.label.clone(),
-                o.command.clone(),
-            )
-            .ghost()
-            .toggled(o.selected)
-        }))
-        .into_any_element()
-}
-
 /// One keyboard step through `len` rows from `at` (wrapping).
 pub fn step_row(len: usize, at: Option<usize>, step: isize) -> Option<usize> {
     (len > 0).then(|| {
@@ -157,7 +129,24 @@ pub fn button(model: &Entity<AppModel>, id: impl Into<String>, label: impl Into<
         .on_click(move |_, _, cx| run_command(&model, command.clone(), cx))
 }
 
-/// A pick list as a row of toggle buttons (one selected).
+/// One option of a pick list: a radio button whose state shows in its look
+/// (the accent fill and semibold text of the primary button against an
+/// outlined button, all from the theme tokens) and not by colour alone,
+/// and in its accessible name.
+fn option_button(model: &Entity<AppModel>, id: String, group: &str, option: &OptionVm) -> Button {
+    let name = format!("{group}: {}{}", option.label, if option.selected { ", selected" } else { "" });
+    let button = button(model, id, option.label.clone(), option.command.clone())
+        .role(Role::RadioButton)
+        .toggled(option.selected)
+        .accessibility_label(name);
+    if option.selected {
+        button.primary().font_weight(gpui::FontWeight::SEMIBOLD)
+    } else {
+        button.outline()
+    }
+}
+
+/// A pick list as a radio group of buttons (one selected).
 pub fn segmented(model: &Entity<AppModel>, id: &str, label: impl Into<SharedString>, options: &[OptionVm]) -> AnyElement {
     let label: SharedString = label.into();
     div()
@@ -168,12 +157,7 @@ pub fn segmented(model: &Entity<AppModel>, id: &str, label: impl Into<SharedStri
         .flex()
         .flex_wrap()
         .gap(px(4.))
-        .children(options.iter().enumerate().map(|(i, o)| {
-            button(model, format!("{id}-{i}"), o.label.clone(), o.command.clone())
-                .ghost()
-                .toggled(o.selected)
-                .accessibility_label(format!("{label}: {}{}", o.label, if o.selected { ", selected" } else { "" }))
-        }))
+        .children(options.iter().enumerate().map(|(i, o)| option_button(model, format!("{id}-{i}"), &label, o)))
         .into_any_element()
 }
 

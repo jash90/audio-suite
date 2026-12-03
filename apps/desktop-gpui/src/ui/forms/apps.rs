@@ -9,7 +9,7 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::TestSupportExt as _;
 
 use super::{button, group, muted, segmented};
-use crate::core::apps_area::{apps_vm, AppVm, AppsVm, EMPTY, INTRO, UNSUPPORTED};
+use crate::core::apps_area::{apps_vm, AppVm, AppsVm, EMPTY, NOTE, UNSUPPORTED};
 use crate::core::status::Status;
 use crate::ui::model::AppModel;
 use crate::ui::theme::{hsla, tokens, Tokens};
@@ -128,7 +128,7 @@ impl Render for AppsForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let vm = self.vm(cx);
-        let mut children = vec![muted(INTRO, &t)];
+        let mut children = vec![muted(NOTE, &t)];
         if !vm.supported {
             let detail = vm.notice.clone().unwrap_or_else(|| UNSUPPORTED.into());
             children.push(banner("apps-unsupported", Status::Info, "Per-app volume is not available", detail, &t).into_any_element());

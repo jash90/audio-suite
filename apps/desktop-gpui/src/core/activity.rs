@@ -67,9 +67,24 @@ impl Draft {
     }
 }
 
+/// "1 line", "2 lines".
+pub fn lines_label(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "line" } else { "lines" })
+}
+
+/// "1 needs a look", "2 need a look".
+pub fn needs_look_label(count: usize) -> String {
+    format!("{count} {} a look", if count == 1 { "needs" } else { "need" })
+}
+
 impl ActivityFeed {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The summary above the list: "3 lines · 1 needs a look".
+    pub fn summary(&self) -> String {
+        format!("{} · {}", lines_label(self.events.len()), needs_look_label(self.needs_look()))
     }
 
     /// Newest first.
@@ -376,6 +391,21 @@ fn diff(previous: Option<&Snapshot>, next: &Snapshot) -> Vec<Draft> {
 mod tests {
     use super::*;
     use crate::core::view_model::tests::rich_snapshot;
+
+    #[test]
+    fn counts_are_pluralised() {
+        assert_eq!(lines_label(0), "0 lines");
+        assert_eq!(lines_label(1), "1 line");
+        assert_eq!(lines_label(2), "2 lines");
+        assert_eq!(needs_look_label(0), "0 need a look");
+        assert_eq!(needs_look_label(1), "1 needs a look");
+        assert_eq!(needs_look_label(3), "3 need a look");
+    }
+
+    #[test]
+    fn an_empty_feed_summarises_without_plurals_gone_wrong() {
+        assert_eq!(ActivityFeed::new().summary(), "0 lines · 0 need a look");
+    }
 
     fn idle() -> Snapshot {
         let mut s = rich_snapshot();

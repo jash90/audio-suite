@@ -123,6 +123,7 @@ impl Render for Palette {
             }
             let selected = position == self.selected;
             let label: SharedString = entry.label.clone().into();
+            let this = cx.entity();
             let shortcut = shortcut_for(&entry.command).map(display);
             rows.push(
                 div()
@@ -141,6 +142,12 @@ impl Render for Palette {
                     .when(selected, |d| d.bg(hsla(t.selection)))
                     .hover(|d| d.bg(hsla(t.hover)))
                     .on_click(cx.listener(move |this, _, _, cx| this.run_index(position, cx)))
+                    // The default action of assistive technology (VoiceOver's
+                    // press) picks the row itself rather than clicking where
+                    // the row's centre is, which may be off screen or covered.
+                    .on_a11y_action(gpui::accesskit::Action::Click, move |_, _, cx| {
+                        this.update(cx, |this, cx| this.run_index(position, cx))
+                    })
                     .child(div().w(px(14.)).text_color(hsla(t.accent_text)).child(if entry.checked { "✓" } else { "" }))
                     .child(div().flex_1().child(label))
                     .children(shortcut.map(|keys| kbd(keys, &t)))
@@ -155,6 +162,7 @@ impl Render for Palette {
             .flex()
             .justify_center()
             .pt(px(72.))
+            .px(px(8.))
             .bg(hsla(if t.dark { 0x00000066 } else { 0x14161a26 }))
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismiss)))
             .child(
@@ -178,6 +186,8 @@ impl Render for Palette {
                     }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .w(px(560.))
+                    // The narrow look's window is narrower than 560.
+                    .max_w_full()
                     .max_h(px(440.))
                     .flex()
                     .flex_col()

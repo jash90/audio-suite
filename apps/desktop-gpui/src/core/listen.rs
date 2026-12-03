@@ -22,9 +22,26 @@ pub struct MacVm {
     pub note: Option<&'static str>,
     /// The receiver plays (or connects to) this Mac.
     pub current: bool,
+    /// The saved Mac, not on the network now.
+    pub away: bool,
     /// "Play here", "Play here instead" or "Stop".
     pub action_label: &'static str,
     pub action: Command,
+}
+
+impl MacVm {
+    /// The glyph of this Mac's row: the Listen status for the Mac being
+    /// played, "online" for one that is on the network, "off" for the saved
+    /// Mac that is away. Info is for facts, not for a reachable device.
+    pub fn status(&self, listening: Status) -> Status {
+        if self.current {
+            listening
+        } else if self.away {
+            Status::Off
+        } else {
+            Status::Ok
+        }
+    }
 }
 
 /// The Listen area.
@@ -128,6 +145,7 @@ pub fn listen_vm(snapshot: &Snapshot) -> ListenVm {
                 name: m.name.clone(),
                 note: m.this_computer.then_some("this Mac"),
                 current: r.running && mac == Some(m.name.as_str()),
+                away: false,
                 action_label,
                 action,
             }
@@ -140,6 +158,7 @@ pub fn listen_vm(snapshot: &Snapshot) -> ListenVm {
             name: saved.to_owned(),
             note: Some("not found now"),
             current: r.running,
+            away: true,
             action_label,
             action,
         });
@@ -236,7 +255,7 @@ pub fn fallback_section(snapshot: &Snapshot) -> FallbackSection {
         ));
     }
     for (i, mac) in vm.macs.iter().enumerate() {
-        let status = if mac.current { vm.status } else { Status::Info };
+        let status = mac.status(vm.status);
         rows.push(
             row(
                 format!("listen-mac-{i}"),
@@ -409,6 +428,20 @@ pub mod tests {
         );
         s.ui.receiver.connected = false;
         assert_eq!(listen_vm(&s).headline, "Connecting to Test Mac (2)");
+    }
+
+    #[test]
+    fn a_mac_on_the_network_is_ok_not_info() {
+        let mut s = listen_snapshot();
+        s.ui.receiver.mac = Some("Away Mac".into());
+        let vm = listen_vm(&s);
+        let glyphs: Vec<_> = vm.macs.iter().map(|m| (m.name.as_str(), m.status(vm.status))).collect();
+        for (name, status) in glyphs {
+            let expected = if name == "Away Mac" { Status::Off } else { Status::Ok };
+            assert_eq!(status, expected, "{name}");
+        }
+        let rows = fallback_section(&s).rows;
+        assert!(rows.iter().filter(|r| r.id.starts_with("listen-mac-")).all(|r| r.status != Status::Info));
     }
 
     #[test]

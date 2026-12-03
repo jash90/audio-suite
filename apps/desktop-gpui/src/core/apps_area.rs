@@ -105,6 +105,9 @@ pub struct AppsVm {
 }
 
 pub const INTRO: &str = "Volume and EQ for each app. An app left at 100 % and Flat is not touched.";
+/// The part of [`INTRO`] the form shows: the area's header already says
+/// "Volume and EQ for each app." ([`crate::core::command::Area::subtitle`]).
+pub const NOTE: &str = "An app left at 100 % and Flat is not touched.";
 pub const EMPTY: &str = "No app has played audio yet.";
 pub const UNSUPPORTED: &str = "Per-app volume needs macOS 14.2 or later.";
 
@@ -226,6 +229,13 @@ pub fn fallback(snapshot: &Snapshot, change: &(String, Command)) -> FallbackSect
 mod tests {
     use super::*;
     use crate::core::view_model::tests::rich_snapshot;
+
+    #[test]
+    fn the_form_does_not_repeat_the_area_header() {
+        let subtitle = crate::core::command::Area::Apps.subtitle();
+        assert!(!NOTE.contains(subtitle), "the header already says it");
+        assert_eq!(INTRO, format!("{subtitle} {NOTE}"), "the plain list's row keeps the whole sentence");
+    }
 
     #[test]
     fn rows_follow_the_app_state() {

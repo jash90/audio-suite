@@ -313,7 +313,7 @@ impl CommandCentre {
                 worst
             };
             let keys = shortcut_for(&Command::Navigate(area)).map(display).unwrap_or_default();
-            let label = if count > 0 { format!("{}, {count} need a look", area.label()) } else { area.label().to_owned() };
+            let label = if count > 0 { format!("{}, {}", area.label(), crate::core::activity::needs_look_label(count)) } else { area.label().to_owned() };
             div()
                 .id(ElementId::Name(format!("nav-{}", area.label().to_lowercase()).into()))
                 .role(Role::Tab)
