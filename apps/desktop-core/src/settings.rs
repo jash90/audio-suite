@@ -7,6 +7,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
+use bridge_engine::output_restore::OutputDeviceInfo;
 use bridge_proto::quality::StreamQuality;
 use bridge_proto::selection::ReceiverService;
 use serde::{Deserialize, Serialize};
@@ -47,6 +48,14 @@ pub struct Settings {
     pub bt_idle_enabled: bool,
     /// Minutes of output silence before they are disconnected.
     pub bt_idle_minutes: f64,
+    /// macOS with the audio driver: stream while the Mac's default output
+    /// is "iPhone (Mac Audio Bridge)" (the Swift sender's behaviour), with
+    /// the sender running from launch. On by default, like the Swift app.
+    pub follow_output: bool,
+    /// The output "Switch back" restores (Swift UserDefaults
+    /// `rememberedOutputUID` / `rememberedOutputName`).
+    pub remembered_output_uid: Option<String>,
+    pub remembered_output_name: Option<String>,
 }
 
 /// Idle timeout choices, in minutes ([`Settings::sanitized`] clamps to them).
@@ -70,6 +79,9 @@ impl Default for Settings {
             media_control: true,
             bt_idle_enabled: false,
             bt_idle_minutes: BT_IDLE_DEFAULT_MINUTES,
+            follow_output: true,
+            remembered_output_uid: None,
+            remembered_output_name: None,
         }
     }
 }
@@ -118,7 +130,13 @@ impl Settings {
         for volume in [&mut self.sender_volume, &mut self.receiver_volume] {
             *volume = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 1.0 };
         }
-        for name in [&mut self.sender_device, &mut self.receiver, &mut self.source_mac] {
+        for name in [
+            &mut self.sender_device,
+            &mut self.receiver,
+            &mut self.source_mac,
+            &mut self.remembered_output_uid,
+            &mut self.remembered_output_name,
+        ] {
             if name.as_deref().is_some_and(|n| n.trim().is_empty()) {
                 *name = None;
             }
@@ -132,6 +150,24 @@ impl Settings {
             BT_IDLE_DEFAULT_MINUTES
         };
         self
+    }
+
+    /// The remembered output as the restore model takes it (built-in-ness
+    /// is not stored, as in Swift; the name falls back to the UID).
+    pub fn remembered_output(&self) -> Option<OutputDeviceInfo> {
+        let uid = self.remembered_output_uid.clone()?;
+        let name = self.remembered_output_name.clone().unwrap_or_else(|| uid.clone());
+        Some(OutputDeviceInfo::new(uid, name, false))
+    }
+
+    /// Stores the remembered output; true when it changed.
+    pub fn set_remembered_output(&mut self, device: Option<&OutputDeviceInfo>) -> bool {
+        let uid = device.map(|d| d.uid.clone());
+        let name = device.map(|d| d.name.clone());
+        let changed = (self.remembered_output_uid != uid) || (self.remembered_output_name != name);
+        self.remembered_output_uid = uid;
+        self.remembered_output_name = name;
+        changed
     }
 
     /// The manual address while it is in use.
@@ -238,6 +274,9 @@ mod tests {
             media_control: false,
             bt_idle_enabled: true,
             bt_idle_minutes: 25.0,
+            follow_output: false,
+            remembered_output_uid: Some("AA-BB-CC:output".into()),
+            remembered_output_name: Some("AirPods".into()),
         };
         store.save(&settings).unwrap();
         assert_eq!(store.load(), settings);
@@ -292,6 +331,28 @@ mod tests {
         assert_eq!(old.quality, "pcm");
         assert!(old.launch_at_login);
         assert_eq!((old.manual_address, old.use_manual_address, old.media_control), (None, false, true));
+    }
+
+    #[test]
+    fn the_output_follow_setting_and_the_remembered_output_round_trip() {
+        let defaults = Settings::default();
+        assert!(defaults.follow_output, "on by default, like the Swift sender");
+        assert_eq!(defaults.remembered_output(), None);
+        // A file from before the setting: on.
+        assert!(Settings::from_json(r#"{"quality":"pcm"}"#).sanitized().follow_output);
+        let mut settings = Settings::default();
+        let airpods = OutputDeviceInfo::new("AA-BB-CC:output", "AirPods", false);
+        assert!(settings.set_remembered_output(Some(&airpods)));
+        assert!(!settings.set_remembered_output(Some(&airpods)), "unchanged");
+        settings.follow_output = false;
+        let text = serde_json::to_string(&settings).unwrap();
+        assert!(text.contains(r#""followOutput":false"#) && text.contains(r#""rememberedOutputUid":"AA-BB-CC:output""#));
+        let loaded = Settings::from_json(&text).sanitized();
+        assert_eq!(loaded, settings);
+        assert_eq!(loaded.remembered_output(), Some(airpods));
+        // A name lost by hand: the UID stands for it (Swift).
+        let loaded = Settings::from_json(r#"{"rememberedOutputUid":"Display:1","rememberedOutputName":"  "}"#).sanitized();
+        assert_eq!(loaded.remembered_output(), Some(OutputDeviceInfo::new("Display:1", "Display:1", false)));
     }
 
     #[test]

@@ -129,10 +129,32 @@ function renderSender(s, settings, devices) {
   mute.setAttribute("aria-pressed", String(s.muted));
   mute.textContent = s.muted ? "Muted" : "Mute";
 
+  renderFollow(s);
   let headline = "Not sending";
   let detail = "Pick what to send, then Start.";
   let dot = "";
-  if (s.running) {
+  const f = s.follow;
+  if (f && !s.streamingTo) {
+    // Automatic mode, not streaming: why (Swift menu's status lines).
+    dot = "warn";
+    if (!f.driverInstalled) {
+      headline = "Audio driver missing";
+      detail = "Install it above; streaming starts once iPhone (Mac Audio Bridge) is the output.";
+      dot = "bad";
+    } else if (f.released) {
+      headline = f.usedBy ? `Paused: iPhone used by ${f.usedBy}` : "Paused by the phone";
+      detail = "Resume streaming to iPhone to play there again.";
+    } else if (!f.outputIsOurs) {
+      headline = "Waiting: select iPhone (Mac Audio Bridge) as output";
+      detail = "Use iPhone as output below, or pick it in the Sound menu. A phone's Connect switches it too.";
+      dot = "";
+    } else {
+      headline = `Sending as ${s.name}`;
+      detail = s.receivers.length
+        ? "Waiting: pick a receiver below or press Connect on the phone."
+        : "Looking for phones: open the app on the phone (same Wi-Fi).";
+    }
+  } else if (s.running) {
     if (s.streamingTo) {
       headline = `Streaming to ${s.streamingTo}`;
       detail = `${s.device} · ${s.audioPlaying ? "audio playing" : "silence"}`;
@@ -156,6 +178,29 @@ function renderSender(s, settings, devices) {
   $("stat-data").textContent = `${fmt(s.sessionMegabytes, 1)} MB · ≈ ${fmt(s.megabytesPerHour)} MB/h`;
   $("send-warning").textContent = s.warning ?? "";
   $("send-warning").hidden = !s.warning;
+}
+
+// Automatic mode: the toggle, the output line and the Swift menu's
+// buttons. The device picker and Start / Stop belong to manual mode.
+function renderFollow(s) {
+  const f = s.follow;
+  $("follow-row").hidden = !s.followSupported;
+  $("follow-output").checked = state.settings.followOutput;
+  $("follow-note").textContent = s.followNote ?? "";
+  $("follow-note").hidden = !s.followNote;
+  $("manual-controls").hidden = Boolean(f);
+  $("follow-card").hidden = !f;
+  if (!f) return;
+  $("follow-output-name").textContent = f.outputName ?? "none";
+  $("follow-dot").className = `dot ${f.outputIsOurs ? (f.released ? "warn" : "ok") : ""}`;
+  const usedBy = $("follow-used-by");
+  usedBy.textContent = f.usedBy ? `iPhone used by ${f.usedBy}` : (f.problem ?? "");
+  usedBy.hidden = !f.usedBy && !f.problem;
+  $("follow-resume").hidden = !(f.outputIsOurs && f.released);
+  const toggle = $("follow-switch");
+  toggle.textContent = f.outputIsOurs ? `Switch back to ${f.previousOutput ?? "built-in output"}` : "Use iPhone as output";
+  toggle.dataset.action = f.outputIsOurs ? "switch_back_output" : "use_iphone_output";
+  toggle.disabled = !f.driverInstalled;
 }
 
 function renderInternet(i) {
@@ -488,6 +533,9 @@ $("manual-back").addEventListener("click", () => {
   call("use_receivers");
 });
 $("media-control").addEventListener("change", (e) => call("set_media_control", { enabled: e.target.checked }));
+$("follow-output").addEventListener("change", (e) => call("set_follow_output", { enabled: e.target.checked }));
+$("follow-switch").addEventListener("click", (e) => call(e.target.dataset.action));
+$("follow-resume").addEventListener("click", () => call("resume_streaming"));
 
 function slider(id, name, command) {
   const input = $(id);

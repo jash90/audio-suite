@@ -2,8 +2,13 @@
 //! [`SettingsStore`] and a [`LoginItem`]. The Tauri shell wraps each in a
 //! `#[tauri::command]`; tests call them directly with fakes.
 //!
-//! Nothing starts on its own: the sender and the receiver run only after
-//! the user starts them, and the login item changes only when toggled.
+//! Nothing starts on its own, with one exception: the sender and the
+//! receiver run only after the user starts them, and the login item
+//! changes only when toggled. The exception is automatic mode (macOS with
+//! the audio driver, [`Settings::follow_output`], on by default like the
+//! Swift sender): [`AppCore::launch`] starts the sender at app launch, so
+//! phones see this Mac and can switch its output; it streams only while
+//! the Mac's default output is "iPhone (Mac Audio Bridge)".
 
 use bridge_core::JitterLatencyMode;
 use bridge_engine::sender_control::LocalCommand;
@@ -11,10 +16,10 @@ use bridge_engine::sender_internet::TailscaleState;
 use bridge_engine::sender_service::SenderSelection;
 use bridge_proto::quality::StreamQuality;
 
-use crate::engine::{Engine, ReceiverRequest, SenderRequest, SenderSnapshot};
+use crate::engine::{BridgeOutput, Engine, OutputAction, ReceiverRequest, SenderRequest, SenderSnapshot};
 use crate::model::{
     artwork_key, jpeg_data_url, latency_choices, parse_latency, path_view, quality_choices, rate, tailscale_view,
-    InternetView, MediaView, NowPlayingView, ReceiverView, SenderView, UiState,
+    FollowView, InternetView, MediaView, NowPlayingView, ReceiverView, SenderView, UiState,
 };
 use crate::model::{CaptureDevice, DeviceKind};
 use crate::peers::peer_views;
@@ -48,6 +53,13 @@ pub struct AppCore<E, S, L> {
     bt_idle_error: Option<String>,
     /// The Now Playing artwork last shown: its key and the JPEG.
     artwork: Option<(String, Vec<u8>)>,
+    /// The running sender is the automatic-mode one.
+    follow_running: bool,
+    /// The bridge output as last looked up (`None`: not yet).
+    bridge: Option<BridgeOutput>,
+    /// Why the last automatic start failed; not retried until the bridge
+    /// output or the setting changes.
+    follow_error: Option<String>,
 }
 
 pub type CommandResult = Result<UiState, String>;
@@ -92,6 +104,9 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             save_error: None,
             bt_idle_error: None,
             artwork: None,
+            follow_running: false,
+            bridge: None,
+            follow_error: None,
         }
     }
 
@@ -135,14 +150,21 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     /// Whether the sender and the receiver are running, as `(sending,
     /// receiving)`. Cheap: no discovery, no device scan, no rate bookkeeping
     /// (the tray polls this while the window may never open).
+    /// In automatic mode the sender runs all the time: "sending" is
+    /// streaming then.
     pub fn activity(&mut self) -> (bool, bool) {
-        (self.engine.sender_running(), self.engine.receiver_running())
+        let sending = if self.follow_running { self.engine.sender_streaming() } else { self.engine.sender_running() };
+        (sending, self.engine.receiver_running())
     }
 
     pub fn state(&mut self) -> UiState {
+        self.ensure_follow();
         let snapshot = self.engine.sender_snapshot();
         if let Some(snapshot) = &snapshot {
             self.follow_selection(&snapshot.selection);
+            if self.adopt_output(snapshot) {
+                self.save();
+            }
         }
         let sender = self.sender_view(snapshot.as_ref());
         let internet = self.internet_view(snapshot.as_ref());
@@ -220,15 +242,180 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     }
 
     /// Stops a running sender; the settings take its final selection (a
-    /// phone's Connect or a pick just before the stop is in it), unsaved:
-    /// true when they changed, so the caller writes them once.
+    /// phone's Connect or a pick just before the stop is in it) and its
+    /// remembered output, unsaved: true when they changed, so the caller
+    /// writes them once.
     fn stop_sender(&mut self) -> bool {
+        let output = self.follow_running && self.engine.sender_snapshot().is_some_and(|s| self.adopt_output(&s));
         let changed = self.engine.stop_sender().is_some_and(|selection| self.adopt_selection(&selection));
         self.selection_seen = None;
-        changed
+        self.follow_running = false;
+        changed || output
+    }
+
+    /// The automatic-mode sender's remembered output (what "Switch back"
+    /// restores) goes to the settings, so the next launch has it (Swift
+    /// saves it to UserDefaults on every change; here when the window
+    /// polls and at a stop). True when the settings changed.
+    fn adopt_output(&mut self, snapshot: &SenderSnapshot) -> bool {
+        let Some(remembered) = snapshot.status.output.as_ref().and_then(|o| o.remembered.as_ref()) else { return false };
+        self.settings.set_remembered_output(Some(remembered))
+    }
+
+    // MARK: - Automatic mode
+
+    fn bridge_output(&mut self) -> BridgeOutput {
+        let bridge = self.engine.bridge_output();
+        if self.bridge != Some(bridge) {
+            // A driver installed or removed: a failed start may work now.
+            self.bridge = Some(bridge);
+            self.follow_error = None;
+        }
+        bridge
+    }
+
+    /// Starts the automatic-mode sender at app launch (the Tauri shell
+    /// calls this once, right after creating the core).
+    pub fn launch(&mut self) {
+        self.ensure_follow();
+    }
+
+    /// Automatic mode runs when it is on and the driver is there: a manual
+    /// sender gives way to it; turned off, it stops. A driver that goes
+    /// away while it runs (coreaudiod restarting after an install) does
+    /// not stop it: the sender waits for the output to come back.
+    fn ensure_follow(&mut self) {
+        // Looked up even when off: the window shows the toggle only where
+        // it applies.
+        let bridge = self.bridge_output();
+        if !self.settings.follow_output {
+            if self.follow_running && self.stop_sender() {
+                self.save();
+            }
+            return;
+        }
+        if self.follow_running || bridge != BridgeOutput::Present || self.follow_error.is_some() {
+            return;
+        }
+        let mut changed = false;
+        if self.sending() {
+            changed = self.stop_sender();
+        }
+        match self.engine.start_sender(self.follow_request()) {
+            Ok(()) => {
+                self.follow_running = true;
+                self.last_datagrams = None;
+                // The engine starts with the settings' choice: generation 0.
+                self.selection_seen = Some(0);
+            }
+            Err(error) => self.follow_error = Some(error),
+        }
+        if changed {
+            self.save();
+        }
+    }
+
+    /// Automatic mode captures the bridge output itself, so the request
+    /// names no device (and skips the device lookup of [`Self::sender_request`]).
+    fn follow_request(&self) -> SenderRequest {
+        SenderRequest {
+            follow_output: true,
+            remembered_output: self.settings.remembered_output(),
+            ..self.request_with_device(None)
+        }
+    }
+
+    /// "Stream when the Mac's output is iPhone (Mac Audio Bridge)".
+    pub fn set_follow_output(&mut self, enabled: bool) -> CommandResult {
+        self.settings.follow_output = enabled;
+        self.follow_error = None;
+        self.save();
+        self.ensure_follow();
+        Ok(self.state())
+    }
+
+    fn output_action(&mut self, action: OutputAction) -> CommandResult {
+        if !self.follow_running {
+            return Err("Automatic streaming is off: pick what to send and Start instead.".into());
+        }
+        self.engine.sender_output_action(action);
+        Ok(self.state())
+    }
+
+    /// "Use iPhone as output": the Mac's output becomes the bridge (the
+    /// current one is remembered) and the phone streamed to is claimed.
+    pub fn use_iphone_output(&mut self) -> CommandResult {
+        self.output_action(OutputAction::UseBridge)
+    }
+
+    /// "Switch back to …": the remembered output (else the built-in one,
+    /// else any other) becomes the Mac's output, which stops the stream.
+    pub fn switch_back_output(&mut self) -> CommandResult {
+        self.output_action(OutputAction::SwitchBack)
+    }
+
+    /// "Resume streaming to iPhone" after a phone's release left the
+    /// output on the bridge.
+    pub fn resume_streaming(&mut self) -> CommandResult {
+        self.output_action(OutputAction::Resume)
+    }
+
+    /// The tray menu's "Stop Sending and Receiving": the receiver stops;
+    /// a manual sender stops; in automatic mode the Mac's output switches
+    /// back, which stops the stream (the sender keeps waiting, as the
+    /// Swift sender does).
+    pub fn stop_all(&mut self) {
+        if self.follow_running {
+            if self.engine.sender_streaming() {
+                self.engine.sender_output_action(OutputAction::SwitchBack);
+            }
+        } else if self.stop_sender() {
+            self.save();
+        }
+        self.engine.stop_receiver();
+    }
+
+    fn follow_view(&self, snapshot: Option<&SenderSnapshot>) -> Option<FollowView> {
+        if !self.follow_running {
+            return None;
+        }
+        let status = &snapshot?.status;
+        let output = status.output.clone().unwrap_or_default();
+        Some(FollowView {
+            driver_installed: output.driver_installed,
+            output_is_ours: output.output_is_ours,
+            output_name: output.default_output_name,
+            previous_output: output.remembered.map(|d| d.name),
+            released: status.released,
+            used_by: status.used_by.clone(),
+            problem: output.problem,
+        })
+    }
+
+    fn follow_note(&self) -> Option<String> {
+        if !self.settings.follow_output || self.follow_running {
+            return None;
+        }
+        match (self.bridge, &self.follow_error) {
+            (Some(BridgeOutput::Missing), _) => Some(
+                "Automatic streaming needs the audio driver (install it above). Until then, pick what to send and Start."
+                    .into(),
+            ),
+            (Some(BridgeOutput::Present), Some(error)) => {
+                Some(format!("Automatic streaming could not start ({error}). Pick what to send and Start, or turn it off and on again."))
+            }
+            _ => None,
+        }
     }
 
     fn sender_view(&mut self, snapshot: Option<&SenderSnapshot>) -> SenderView {
+        let follow_supported = self.bridge.is_some_and(|b| b != BridgeOutput::Unsupported);
+        let (follow, follow_note) = (self.follow_view(snapshot), self.follow_note());
+        let view = self.sender_view_base(snapshot);
+        SenderView { follow_supported, follow, follow_note, ..view }
+    }
+
+    fn sender_view_base(&mut self, snapshot: Option<&SenderSnapshot>) -> SenderView {
         let selected_receiver = self.settings.receiver.clone();
         let Some(snapshot) = snapshot else {
             self.last_datagrams = None;
@@ -278,6 +465,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             session_megabytes: status.session_bytes as f64 / 1e6,
             megabytes_per_hour: status.megabytes_per_hour,
             warning,
+            ..SenderView::default()
         }
     }
 
@@ -402,19 +590,36 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     }
 
     fn sender_request(&mut self) -> SenderRequest {
+        let device = self.effective_device();
+        self.request_with_device(device)
+    }
+
+    fn request_with_device(&self, device: Option<String>) -> SenderRequest {
         SenderRequest {
-            device: self.effective_device(),
+            device,
             quality: self.quality(),
             volume: self.settings.sender_volume,
             receiver: self.settings.receiver.clone(),
             host: self.settings.manual_target(),
             media_control: self.settings.media_control,
+            follow_output: false,
+            remembered_output: None,
+        }
+    }
+
+    /// Refuses the manual sender commands while automatic mode runs.
+    fn manual_only(&self) -> Result<(), String> {
+        if self.follow_running {
+            Err("Automatic streaming is on: it streams while the Mac's output is iPhone (Mac Audio Bridge). Turn it off to pick a device and Start.".into())
+        } else {
+            Ok(())
         }
     }
 
     /// Starts streaming this computer's audio (a running sender restarts
     /// with the new device).
     pub fn start_sending(&mut self, device: Option<String>) -> CommandResult {
+        self.manual_only()?;
         let device = name(device);
         // A named device that is gone is an error, never a silent fall
         // back to the default input (the microphone); the saved pick stays.
@@ -446,6 +651,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     }
 
     pub fn stop_sending(&mut self) -> CommandResult {
+        self.manual_only()?;
         if self.stop_sender() {
             self.save();
         }
@@ -456,7 +662,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     pub fn set_capture_device(&mut self, device: Option<String>) -> CommandResult {
         // Choosing "Default input" (no name) is a choice too.
         self.settings.sender_default_input = name(device.clone()).is_none();
-        if self.sending() {
+        if self.sending() && !self.follow_running {
             return self.start_sending(device);
         }
         self.settings.sender_device = name(device);
@@ -543,6 +749,17 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     /// device is gone) keeps the value that sender has.
     pub fn set_media_control(&mut self, enabled: bool) -> CommandResult {
         let previous = std::mem::replace(&mut self.settings.media_control, enabled);
+        if previous != enabled && self.follow_running {
+            // The automatic sender restarts with it (saved first, so a
+            // failed restart keeps the choice for the next one).
+            self.save();
+            if self.stop_sender() {
+                self.save();
+            }
+            self.follow_error = None;
+            self.ensure_follow();
+            return Ok(self.state());
+        }
         if previous != enabled && self.sending() {
             let restarted = self.start_sending(self.settings.sender_device.clone());
             if restarted.is_err() && self.sending() {

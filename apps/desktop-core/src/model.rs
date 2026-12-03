@@ -66,6 +66,36 @@ pub struct SenderView {
     pub session_megabytes: f64,
     pub megabytes_per_hour: f64,
     pub warning: Option<String>,
+    /// The "Stream when the Mac's output is iPhone (Mac Audio Bridge)"
+    /// toggle applies here (macOS).
+    pub follow_supported: bool,
+    /// Automatic mode runs: the sender follows the Mac's default output
+    /// (`None`: manual mode, the device picker and Start / Stop).
+    pub follow: Option<FollowView>,
+    /// Automatic mode is on but cannot run (no driver, or its start
+    /// failed): why, and that manual mode is used meanwhile.
+    pub follow_note: Option<String>,
+}
+
+/// Automatic mode on the Send tab (Swift menu: the output buttons, "iPhone
+/// used by …").
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowView {
+    pub driver_installed: bool,
+    /// "iPhone (Mac Audio Bridge)" is the Mac's default output.
+    pub output_is_ours: bool,
+    /// The default output's name.
+    pub output_name: Option<String>,
+    /// What "Switch back to …" restores (`None`: the built-in output).
+    pub previous_output: Option<String>,
+    /// A phone released this Mac with nowhere to switch back to: paused
+    /// until "Resume streaming to iPhone".
+    pub released: bool,
+    /// The Mac that took the phone over.
+    pub used_by: Option<String>,
+    /// A failed output switch.
+    pub problem: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]

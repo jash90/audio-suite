@@ -37,11 +37,24 @@
         </div>
       </div>
 
-      <label for="device">Send from</label>
-      <select id="device"></select>
-      <p class="hint" id="device-hint"></p>
+      <label class="check" id="follow-row" hidden><input type="checkbox" id="follow-output"> Stream when the Mac's output is iPhone (Mac Audio Bridge)</label>
+      <p class="hint" id="follow-note" hidden></p>
+      <div class="card" id="follow-card" hidden>
+        <div class="line"><span class="dot" id="follow-dot"></span><span>Output: <strong id="follow-output-name"></strong></span></div>
+        <p class="hint" id="follow-used-by" hidden></p>
+        <div class="row">
+          <button class="small" id="follow-resume" hidden>Resume streaming to iPhone</button>
+          <button class="small" id="follow-switch"></button>
+        </div>
+      </div>
 
-      <button class="primary" id="send-toggle">Start sending</button>
+      <div id="manual-controls">
+        <label for="device">Send from</label>
+        <select id="device"></select>
+        <p class="hint" id="device-hint"></p>
+
+        <button class="primary" id="send-toggle">Start sending</button>
+      </div>
 
       <label for="receiver">Stream to</label>
       <select id="receiver"></select>

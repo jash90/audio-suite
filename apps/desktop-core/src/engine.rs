@@ -5,6 +5,7 @@
 use std::net::SocketAddr;
 
 use bridge_core::JitterLatencyMode;
+use bridge_engine::output_restore::OutputDeviceInfo;
 use bridge_engine::sender_control::LocalCommand;
 use bridge_engine::sender_internet::TailscaleState;
 use bridge_engine::sender_service::{SenderSelection, SenderStatus};
@@ -28,6 +29,34 @@ pub struct SenderRequest {
     pub host: Option<SocketAddr>,
     /// Now Playing and the phone's media commands (a media system).
     pub media_control: bool,
+    /// Automatic mode (macOS with the driver): capture "iPhone (Mac Audio
+    /// Bridge)" (`device` is ignored), opened only while streaming, and
+    /// stream while it is the Mac's default output; the phone's Connect /
+    /// Disconnect switch the output.
+    pub follow_output: bool,
+    /// What "Switch back" restores, as saved.
+    pub remembered_output: Option<OutputDeviceInfo>,
+}
+
+/// The Mac Audio Bridge output on this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BridgeOutput {
+    /// Not macOS: no virtual output to follow.
+    Unsupported,
+    /// macOS without the driver.
+    Missing,
+    Present,
+}
+
+/// The output buttons of automatic mode (Swift menu).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputAction {
+    /// "Use iPhone as output".
+    UseBridge,
+    /// "Switch back to …".
+    SwitchBack,
+    /// "Resume streaming to iPhone" after a phone's release.
+    Resume,
 }
 
 /// The sender as the engine sees it.
@@ -135,4 +164,12 @@ pub trait Engine: Send {
     /// Why media control is limited here, before a sender runs (`None`:
     /// Now Playing and commands are expected to work).
     fn media_note(&self) -> Option<String>;
+
+    /// Whether the bridge output exists (a device lookup, no stream).
+    fn bridge_output(&mut self) -> BridgeOutput;
+    /// The automatic mode's output buttons (no-op without a sender).
+    fn sender_output_action(&mut self, action: OutputAction);
+    /// Whether the sender streams now (cheap: the tray icon asks every
+    /// 750 ms; in automatic mode the sender runs all the time).
+    fn sender_streaming(&mut self) -> bool;
 }
