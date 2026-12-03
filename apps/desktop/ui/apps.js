@@ -1,6 +1,8 @@
 // The "Apps" tab: per-app volume, mute and EQ preset. Renders AppsView from
 // the Rust side (`get_apps`) and calls its commands. Separate from app.js;
-// it shares only the tab switching (generic over [role=tab]).
+// it shares the tab switching (generic over [role=tab]) and the error line:
+// app.js's global showError (6 s auto-hide) and clearError (restores the
+// save error), since app.js is loaded first.
 "use strict";
 
 (() => {
@@ -15,15 +17,10 @@
   // Rows by key, reused between renders so focus and open menus survive a poll.
   const rows = new Map();
 
-  function showError(message) {
-    const box = $("error");
-    box.textContent = message;
-    box.hidden = !message;
-  }
-
   async function call(command, args = {}) {
     try {
       render(await invoke(command, args));
+      clearError();
     } catch (error) {
       showError(String(error));
     }

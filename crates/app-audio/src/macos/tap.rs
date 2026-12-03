@@ -8,9 +8,10 @@
 //! `kAudioAggregateDeviceIsPrivateKey` ("private to the process that created it ... not
 //! persistent across launches"), so even a crash leaves nothing behind in the system.
 
-use super::hal::{address, check, get_f64, get_ids, set_raw, status_text, GLOBAL, INPUT};
+use super::hal::{address, check, get_f64, set_raw, status_text, GLOBAL};
 use crate::channel::TapChannel;
 use crate::mixer::TapRequest;
+use crate::model::input_refusal;
 use crate::render::{write_output_buffer, AppRenderer};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -19,7 +20,7 @@ use objc2_core_audio::{
     kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceIsStackedKey, kAudioAggregateDeviceMainSubDeviceKey,
     kAudioAggregateDeviceNameKey, kAudioAggregateDeviceSubDeviceListKey, kAudioAggregateDeviceTapAutoStartKey,
     kAudioAggregateDeviceTapListKey, kAudioAggregateDeviceUIDKey,
-    kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyStreams, kAudioSubDeviceUIDKey,
+    kAudioDevicePropertyNominalSampleRate, kAudioSubDeviceUIDKey,
     kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey, kAudioTapPropertyDescription,
     AudioDeviceCreateIOProcID, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID, AudioDeviceStart, AudioDeviceStop,
     AudioHardwareCreateAggregateDevice, AudioHardwareCreateProcessTap, AudioHardwareDestroyAggregateDevice,
@@ -87,7 +88,16 @@ fn mute_behavior(mute: bool) -> CATapMuteBehavior {
 impl CoreAudioTap {
     /// Creates the tap, the aggregate device and the (stopped) IOProc. On error everything
     /// made so far is destroyed again.
+    ///
+    /// An output with input streams of its own (a headset, see [`input_refusal`]) is refused
+    /// before anything is created: the tap may mute the app at creation
+    /// (`request.mute_original`), so a check after it would silence the app for as long as the
+    /// tap lived. The mixer refuses such outputs from its snapshot already; this re-reads the
+    /// device in case it changed since, and refuses when the read fails.
     pub(crate) fn create(request: &TapRequest, channel: Arc<TapChannel>) -> Result<Self, String> {
+        if let Some(reason) = input_refusal(super::input_streams(request.output.id)) {
+            return Err(reason);
+        }
         let instance = INSTANCE.fetch_add(1, Ordering::Relaxed);
 
         // 1. The tap: a stereo mixdown of the app's process objects.
@@ -147,7 +157,6 @@ impl CoreAudioTap {
         let status = unsafe { AudioHardwareCreateAggregateDevice(composition_cf, NonNull::from(&mut aggregate_id)) };
         check(status, "Creating the aggregate device")?;
         tap.aggregate_id = aggregate_id;
-        tap.check_single_input_stream()?;
 
         // 3. The renderer at the aggregate's rate (the output device's, as its main sub-device).
         let sample_rate = get_f64(aggregate_id, address(kAudioDevicePropertyNominalSampleRate, GLOBAL))
@@ -174,22 +183,6 @@ impl CoreAudioTap {
         tap.io_proc = io_proc;
 
         Ok(tap)
-    }
-
-    /// Refuses an output device that has input streams of its own (a headset): the aggregate
-    /// then has several input streams, and nothing in the headers says which one is the tap.
-    /// Reading the wrong one would play the microphone to the output, and starting the
-    /// headset's input switches a Bluetooth headset to its call profile. Failing here leaves
-    /// the app untouched (the mixer shows the error on its row). Live-test item.
-    fn check_single_input_stream(&self) -> Result<(), String> {
-        let streams = get_ids(self.aggregate_id, address(kAudioDevicePropertyStreams, INPUT)).map(|s| s.len()).unwrap_or(0);
-        if streams > 1 {
-            return Err(format!(
-                "the output device has a microphone of its own ({} input streams); per-app audio does not support such outputs yet",
-                streams - 1
-            ));
-        }
-        Ok(())
     }
 }
 

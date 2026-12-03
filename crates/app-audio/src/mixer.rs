@@ -17,6 +17,10 @@
 //!   allow the permission and retry.
 //! - A tap whose IO cannot start or whose callbacks stop for [`WATCHDOG`] is dropped, which
 //!   gives the app its own output back; it is retried after [`RETRY_AFTER`].
+//! - An output with input streams of its own (a headset, see [`crate::model::input_refusal`])
+//!   is refused from the snapshot, before any tap exists: the app is never muted for it, nothing
+//!   is created or retried while it stays the output, and the row shows why. A tap already on
+//!   that device (it gained inputs) is dropped.
 
 use crate::catalog::{choose_output, group_apps, AppEntry};
 use crate::channel::TapChannel;
@@ -91,6 +95,7 @@ struct Signature {
     objects: Vec<ObjectId>,
     output_uid: String,
     sample_rate: f64,
+    input_streams: Option<u32>,
 }
 
 struct ActiveTap<T> {
@@ -111,6 +116,8 @@ struct Failure {
     signature: Option<Signature>,
     at: Duration,
     message: String,
+    /// False for a refused output: neither time nor Retry changes it, only another output.
+    retryable: bool,
 }
 
 /// The mixer. Time is passed in (`now`, from any monotonic origin), so tests drive it.
@@ -209,6 +216,7 @@ impl<S: AudioSystem, St: AppSettingsStore> Mixer<S, St> {
     /// Creates, rebuilds and drops taps to match settings, apps and outputs.
     fn reconcile(&mut self, now: Duration) {
         let mut wanted: BTreeMap<String, (Signature, TapRequest)> = BTreeMap::new();
+        let mut refused: BTreeMap<String, String> = BTreeMap::new();
         if self.access != CaptureAccess::NoAudio {
             for (key, entry) in &self.apps {
                 let settings = self.settings(key);
@@ -216,10 +224,15 @@ impl<S: AudioSystem, St: AppSettingsStore> Mixer<S, St> {
                     continue;
                 }
                 let Some(output) = choose_output(entry, &self.snapshot) else { continue };
+                if let Some(reason) = output.refusal() {
+                    refused.insert(key.clone(), reason);
+                    continue;
+                }
                 let signature = Signature {
                     objects: entry.object_ids(),
                     output_uid: output.uid.clone(),
                     sample_rate: output.sample_rate,
+                    input_streams: output.input_streams,
                 };
                 let request = TapRequest {
                     key: key.clone(),
@@ -235,6 +248,9 @@ impl<S: AudioSystem, St: AppSettingsStore> Mixer<S, St> {
         // Drop taps that are no longer wanted or whose identity changed.
         self.taps.retain(|key, tap| wanted.get(key).is_some_and(|(signature, _)| *signature == tap.signature));
         self.failures.retain(|key, _| wanted.contains_key(key));
+        for (key, message) in refused {
+            self.failures.insert(key, Failure { signature: None, at: now, message, retryable: false });
+        }
 
         for (key, (signature, request)) in wanted {
             if self.taps.contains_key(&key) {
@@ -278,7 +294,7 @@ impl<S: AudioSystem, St: AppSettingsStore> Mixer<S, St> {
 
     fn fail(&mut self, key: &str, signature: Option<Signature>, now: Duration, message: String) {
         self.taps.remove(key);
-        self.failures.insert(key.to_string(), Failure { signature, at: now, message });
+        self.failures.insert(key.to_string(), Failure { signature, at: now, message, retryable: true });
     }
 
     /// Runs IO while the app plays, checks the watchdog and the permission probe.
@@ -444,7 +460,7 @@ impl<S: AudioSystem, St: AppSettingsStore> Mixer<S, St> {
         AppsView {
             supported: true,
             notice,
-            needs_retry: self.access == CaptureAccess::NoAudio || !self.failures.is_empty(),
+            needs_retry: self.access == CaptureAccess::NoAudio || self.failures.values().any(|f| f.retryable),
             apps,
             presets: EqPreset::ALL.iter().map(|p| PresetOption { id: p.id(), label: p.label() }).collect(),
         }

@@ -12,6 +12,8 @@ const BROWSER: &str = "org.example.browser";
 struct World {
     snapshot: SystemSnapshot,
     created: Vec<TapRequest>,
+    /// Every `create_tap` call, failed ones included: (key, output uid).
+    attempts: Vec<(String, String)>,
     live: BTreeSet<String>,
     running: BTreeSet<String>,
     channels: BTreeMap<String, Arc<TapChannel>>,
@@ -77,6 +79,7 @@ impl AudioSystem for FakeSystem {
     }
     fn create_tap(&mut self, request: &TapRequest, channel: Arc<TapChannel>) -> Result<FakeTap, String> {
         let mut w = self.0.borrow_mut();
+        w.attempts.push((request.key.clone(), request.output.uid.clone()));
         if w.fail_create {
             return Err("tap refused".into());
         }
@@ -88,7 +91,7 @@ impl AudioSystem for FakeSystem {
 }
 
 fn device(id: ObjectId, uid: &str, rate: f64) -> OutputDevice {
-    OutputDevice { id, uid: uid.into(), name: uid.into(), sample_rate: rate }
+    OutputDevice { id, uid: uid.into(), name: uid.into(), sample_rate: rate, input_streams: Some(0) }
 }
 
 fn process(object_id: ObjectId, pid: i32, bundle: &str, running: bool) -> AudioProcess {
@@ -432,4 +435,63 @@ fn the_list_is_sorted_and_keeps_apps_seen_playing() {
     let view = m.view();
     assert_eq!(view.presets.len(), EqPreset::ALL.len());
     assert!(view.supported);
+}
+
+/// A headset (output and microphone as one device): refused before any tap exists, so the app
+/// is never muted for it and nothing is created again every `RETRY_AFTER` while it stays the
+/// output. Review finding on PR 26: the check used to run after a muted tap existed.
+#[test]
+fn an_output_with_a_microphone_is_refused_before_any_tap_exists() {
+    let w = world();
+    let (mut m, _) = mixer(&w);
+    m.set_volume(PLAYER, 0.5, secs(0.0)).unwrap();
+    feed(&w, PLAYER, 480, true);
+    m.poll(secs(0.1));
+    assert_eq!(m.access(), CaptureAccess::Granted, "taps made from now on mute the app at creation");
+
+    let headset = OutputDevice { input_streams: Some(1), ..device(3, "headset", 48_000.0) };
+    w.borrow_mut().snapshot.devices.push(headset);
+    w.borrow_mut().snapshot.default_output = Some(3);
+    let mut t = 1.0;
+    while t < 3.0 * RETRY_AFTER.as_secs_f64() + 1.0 {
+        m.refresh(secs(t));
+        m.poll(secs(t + 0.5));
+        t += 1.0;
+    }
+    m.set_preset(PLAYER, "voice", secs(t)).unwrap();
+    m.retry(secs(t + 0.1));
+    let on_headset = w.borrow().attempts.iter().filter(|(_, uid)| uid == "headset").count();
+    assert_eq!(on_headset, 0, "no tap is ever made for the headset, so the app is never muted for it");
+    assert!(w.borrow().live.is_empty(), "the speakers' tap is gone: the app plays untouched");
+    let view = m.view();
+    let row = view.apps.iter().find(|a| a.key == PLAYER).unwrap();
+    assert!(row.error.as_deref().unwrap().contains("microphone of its own"));
+    assert!(!row.processing);
+    assert!(!view.needs_retry, "Retry cannot help; another output does");
+
+    // An output whose inputs could not be read is refused too.
+    w.borrow_mut().snapshot.devices[2].input_streams = None;
+    m.refresh(secs(t + 1.0));
+    assert!(w.borrow().attempts.iter().all(|(_, uid)| uid != "headset"));
+    assert!(m.view().apps[0].error.as_deref().unwrap().contains("could not read"));
+
+    // Back on the speakers the app is processed again, muted at once.
+    w.borrow_mut().snapshot.default_output = Some(1);
+    m.refresh(secs(t + 2.0));
+    assert!(w.borrow().live.contains(PLAYER));
+    assert!(w.borrow().created.last().unwrap().mute_original);
+    assert!(m.view().apps[0].error.is_none());
+}
+
+/// A device that gains input streams under the same UID and rate drops its tap.
+#[test]
+fn a_tap_is_dropped_when_its_output_gains_a_microphone() {
+    let w = world();
+    let (mut m, _) = mixer(&w);
+    m.set_volume(PLAYER, 0.5, secs(0.0)).unwrap();
+    assert!(w.borrow().live.contains(PLAYER));
+    w.borrow_mut().snapshot.devices[0].input_streams = Some(1);
+    m.refresh(secs(1.0));
+    assert!(w.borrow().live.is_empty());
+    assert_eq!(w.borrow().attempts.len(), 1);
 }

@@ -56,6 +56,8 @@ Branch `m7b-macos-apps`. New crate `crates/app-audio`, an "Apps" tab in the tray
   - A tap that cannot be created or started, or whose callbacks stop for 2 s, is dropped. This
     gives the app its own output back. The error shows on the app's row, and the tap is retried
     after 10 s or on the next change.
+  - An output with a microphone of its own is refused before any tap exists (see Design
+    choices). Nothing is retried while it stays the output; the row shows why.
   - Quitting (tray Quit, Cmd+Q, app exit) releases every tap. The tray's "Stop Sending and
     Receiving" leaves the Apps stage alone.
 - **No leaks.** Taps and aggregate devices are created private ("not persistent across launches
@@ -124,8 +126,15 @@ status, so it is inferred:
   - Reading the wrong one would play the microphone to the output and would be taken as
     "permission granted".
   - Starting the headset's input would also switch a Bluetooth headset to its call profile.
-  - So creation fails with an error on the app's row, and the app stays untouched. Lifting this
-    needs a live check of the stream order.
+  - So the app gets no tap and stays untouched, with an error on its row. Lifting this needs a
+    live check of the stream order.
+  - The check reads the output device's own input streams (`kAudioDevicePropertyStreams`, input
+    scope), so it runs before the tap exists. A tap may mute the app at creation; a check on
+    the finished aggregate would silence the app for as long as that tap lived, and a timed
+    retry would repeat it every 10 s.
+  - The mixer refuses from its snapshot, so nothing is created or retried while the device
+    stays the output, and Retry is not offered for it. `CoreAudioTap::create` re-reads the
+    device first as a second check. A count that cannot be read counts as refused.
 - **The mute switch is read back.** After the probe switches a tap to muting, the tap's
   description is read back. A switch that reported success but did not apply counts as a failure,
   and the tap is rebuilt muted.
@@ -158,7 +167,7 @@ status, so it is inferred:
 
 ## Gates (on the pushed commit)
 
-- `cargo test --workspace --no-fail-fast` (after merging main at 02610b8): 753 passed, 0 failed. `app-audio` adds 44 unit tests,
+- `cargo test --workspace --no-fail-fast` (after merging main at 02610b8): 756 passed, 0 failed (after the review fixes). `app-audio` adds 47 unit tests,
   plus the harness-less `no_alloc` binary, which passes.
 - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings.
 - `scripts/check-targets.sh`: exit 0. `app-audio` is now in the pure-crate line, so it is checked
@@ -167,10 +176,13 @@ status, so it is inferred:
   Linux is skipped as before (not a Linux host).
 - `scripts/compat-check.sh`: OK. The regenerated `swift_golden.json` (a single JSON line) came out
   different and was restored to the committed version, since no Swift source changed.
-- `node --check apps/desktop/ui/apps.js`: OK. `apps/desktop` has no frontend build or tests
+- `node --check` on `apps/desktop/ui/app.js` and `apps.js`: OK. `apps/desktop` has no frontend build or tests
   (static UI).
 - Mutation check, by hand and then reverted: one `Vec::with_capacity` in `AppRenderer::render`
   made `no_alloc` fail with 360 counted allocations.
+- Mutation check, by hand and then reverted: disabling the mixer's headset refusal made
+  `an_output_with_a_microphone_is_refused_before_any_tap_exists` and
+  `a_tap_is_dropped_when_its_output_gains_a_microphone` fail.
 - Manual smoke, read-only: `cargo run -p app-audio --example list_apps` enumerated 47 process
   objects, their bundle ids, names and output devices. No tap was created and nothing was
   played. Tap creation, IO and the permission prompt are left to the live test.
@@ -204,6 +216,9 @@ bundle). Keep the speaker volume low for steps that play audio.
    - Last, at low volume: switch to a headset with a microphone of its own (Bluetooth). Pass:
      the app's row shows "the output device has a microphone of its own ...", the app plays
      normally, the mic indicator stays off, and there is no mic sound in the headset.
+   - Keep playing on that headset for at least 30 s, after the permission is already
+     confirmed (dot was green on the speakers): the app must not drop out, not even briefly.
+   - `cargo run -p app-audio --example list_apps` marks such a device "(refused ...)".
 5. **Idle.** Pause the app. After about 5 s, the output device should show as not running in
    Audio MIDI Setup (and bt-idle's timer should start).
 6. **Quit and crash.**

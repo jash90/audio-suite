@@ -104,7 +104,7 @@ mod tests {
     }
 
     fn device(id: ObjectId, uid: &str) -> OutputDevice {
-        OutputDevice { id, uid: uid.into(), name: uid.into(), sample_rate: 48_000.0 }
+        OutputDevice { id, uid: uid.into(), name: uid.into(), sample_rate: 48_000.0, input_streams: Some(0) }
     }
 
     fn snapshot(processes: Vec<AudioProcess>) -> SystemSnapshot {

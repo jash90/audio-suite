@@ -32,6 +32,34 @@ pub struct OutputDevice {
     pub name: String,
     /// Nominal sample rate in Hz.
     pub sample_rate: f64,
+    /// Input streams of the device itself (a headset's microphone); `None` when they could not
+    /// be read. See [`input_refusal`].
+    pub input_streams: Option<u32>,
+}
+
+impl OutputDevice {
+    /// Why per-app audio refuses this device as an output, if it does ([`input_refusal`]).
+    pub fn refusal(&self) -> Option<String> {
+        input_refusal(self.input_streams)
+    }
+}
+
+/// Why an output device with `input_streams` input streams of its own is refused, if it is.
+///
+/// A device that is a headset (output and microphone as one device, possibly AirPods) gives
+/// the aggregate device several input streams, and nothing in the headers says which one is
+/// the tap: reading the wrong one would play the microphone to the output, and starting the
+/// headset's input switches a Bluetooth headset to its call profile. Unknown counts as
+/// refused, so a failed read never lets such a device through.
+pub fn input_refusal(input_streams: Option<u32>) -> Option<String> {
+    match input_streams {
+        Some(0) => None,
+        Some(n) => Some(format!(
+            "the output device has a microphone of its own ({n} input stream{}); per-app audio does not support such outputs yet",
+            if n == 1 { "" } else { "s" }
+        )),
+        None => Some("could not read whether the output device has a microphone of its own; per-app audio leaves it alone".into()),
+    }
 }
 
 /// One reading of the audio system.
@@ -130,5 +158,15 @@ mod tests {
         };
         assert_eq!(snapshot.device(3).map(|d| d.uid.as_str()), Some("speakers"));
         assert!(snapshot.device(4).is_none());
+    }
+
+    #[test]
+    fn only_outputs_known_to_have_no_input_are_accepted() {
+        assert_eq!(input_refusal(Some(0)), None);
+        assert!(input_refusal(Some(1)).unwrap().contains("(1 input stream)"));
+        assert!(input_refusal(Some(2)).unwrap().contains("(2 input streams)"));
+        assert!(input_refusal(None).unwrap().contains("could not read"));
+        let headset = OutputDevice { input_streams: Some(1), ..OutputDevice::default() };
+        assert!(headset.refusal().is_some());
     }
 }

@@ -190,7 +190,13 @@ mod tests {
                     ..AudioProcess::default()
                 }],
                 default_output: Some(1),
-                devices: vec![OutputDevice { id: 1, uid: "out".into(), name: "Out".into(), sample_rate: 48_000.0 }],
+                devices: vec![OutputDevice {
+                    id: 1,
+                    uid: "out".into(),
+                    name: "Out".into(),
+                    sample_rate: 48_000.0,
+                    input_streams: Some(0),
+                }],
             })
         }
         fn running_output(&mut self, _: ObjectId) -> Option<bool> {

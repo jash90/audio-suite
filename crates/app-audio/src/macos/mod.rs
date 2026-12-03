@@ -17,9 +17,10 @@ pub use tap::CoreAudioTap;
 use crate::channel::TapChannel;
 use crate::mixer::{AudioSystem, TapRequest};
 use crate::model::{AudioProcess, ObjectId, OutputDevice, SystemSnapshot};
-use hal::{address, get_f64, get_ids, get_string, get_u32, GLOBAL, OUTPUT};
+use hal::{address, get_f64, get_ids, get_string, get_u32, GLOBAL, INPUT, OUTPUT};
 use objc2_core_audio::{
-    kAudioDevicePropertyDeviceUID, kAudioDevicePropertyNominalSampleRate, kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioDevicePropertyDeviceUID, kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyStreams,
+    kAudioHardwarePropertyDefaultOutputDevice,
     kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyName, kAudioObjectSystemObject,
     kAudioProcessPropertyBundleID, kAudioProcessPropertyDevices, kAudioProcessPropertyIsRunningOutput,
     kAudioProcessPropertyPID,
@@ -55,7 +56,13 @@ fn read_device(id: ObjectId) -> Option<OutputDevice> {
     }
     let name = get_string(id, address(kAudioObjectPropertyName, GLOBAL)).unwrap_or_else(|| uid.clone());
     let sample_rate = get_f64(id, address(kAudioDevicePropertyNominalSampleRate, GLOBAL)).unwrap_or(0.0);
-    Some(OutputDevice { id, uid, name, sample_rate })
+    Some(OutputDevice { id, uid, name, sample_rate, input_streams: input_streams(id) })
+}
+
+/// How many input streams device `id` has itself (`kAudioDevicePropertyStreams`, input scope);
+/// `None` when the read fails.
+pub(crate) fn input_streams(id: ObjectId) -> Option<u32> {
+    get_ids(id, address(kAudioDevicePropertyStreams, INPUT)).ok().map(|streams| streams.len() as u32)
 }
 
 /// The executable of `pid` (`proc_pidpath`), for the display name.
