@@ -18,12 +18,12 @@ use objc2::AnyThread;
 use objc2_core_audio::{
     kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceIsStackedKey, kAudioAggregateDeviceMainSubDeviceKey,
     kAudioAggregateDeviceNameKey, kAudioAggregateDeviceSubDeviceListKey, kAudioAggregateDeviceTapAutoStartKey,
-    kAudioAggregateDeviceTapListKey, kAudioAggregateDeviceUIDKey, kAudioDevicePropertyIOProcStreamUsage,
+    kAudioAggregateDeviceTapListKey, kAudioAggregateDeviceUIDKey,
     kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyStreams, kAudioSubDeviceUIDKey,
     kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey, kAudioTapPropertyDescription,
     AudioDeviceCreateIOProcID, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID, AudioDeviceStart, AudioDeviceStop,
     AudioHardwareCreateAggregateDevice, AudioHardwareCreateProcessTap, AudioHardwareDestroyAggregateDevice,
-    AudioHardwareDestroyProcessTap, AudioHardwareIOProcStreamUsage, AudioObjectID, CATapDescription,
+    AudioHardwareDestroyProcessTap, AudioObjectGetPropertyData, AudioObjectID, CATapDescription,
     CATapMuteBehavior,
 };
 use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioTimeStamp};
@@ -147,6 +147,7 @@ impl CoreAudioTap {
         let status = unsafe { AudioHardwareCreateAggregateDevice(composition_cf, NonNull::from(&mut aggregate_id)) };
         check(status, "Creating the aggregate device")?;
         tap.aggregate_id = aggregate_id;
+        tap.check_single_input_stream()?;
 
         // 3. The renderer at the aggregate's rate (the output device's, as its main sub-device).
         let sample_rate = get_f64(aggregate_id, address(kAudioDevicePropertyNominalSampleRate, GLOBAL))
@@ -172,39 +173,23 @@ impl CoreAudioTap {
         check(status, "Registering the audio callback")?;
         tap.io_proc = io_proc;
 
-        // 5. Read only the tap's input stream. An output device with inputs of its own (a
-        //    headset) would otherwise have its microphone started, which on Bluetooth switches
-        //    the headset to its low-quality call profile.
-        tap.use_only_the_last_input_stream();
         Ok(tap)
     }
 
-    /// Turns off every input stream of the aggregate except the last one, the tap's (taps come
-    /// after the sub-devices in an aggregate's composition). A failure is not fatal: the
-    /// callback then simply sees more input buffers and still reads the last one.
-    fn use_only_the_last_input_stream(&self) {
+    /// Refuses an output device that has input streams of its own (a headset): the aggregate
+    /// then has several input streams, and nothing in the headers says which one is the tap.
+    /// Reading the wrong one would play the microphone to the output, and starting the
+    /// headset's input switches a Bluetooth headset to its call profile. Failing here leaves
+    /// the app untouched (the mixer shows the error on its row). Live-test item.
+    fn check_single_input_stream(&self) -> Result<(), String> {
         let streams = get_ids(self.aggregate_id, address(kAudioDevicePropertyStreams, INPUT)).map(|s| s.len()).unwrap_or(0);
-        if streams < 2 {
-            return;
+        if streams > 1 {
+            return Err(format!(
+                "the output device has a microphone of its own ({} input streams); per-app audio does not support such outputs yet",
+                streams - 1
+            ));
         }
-        let Some(io_proc) = self.io_proc else { return };
-        let flags_offset = std::mem::offset_of!(AudioHardwareIOProcStreamUsage, mStreamIsOn);
-        let size = flags_offset + streams * std::mem::size_of::<u32>();
-        // u64 storage keeps the leading pointer field aligned.
-        let mut storage = vec![0u64; size.div_ceil(8)];
-        let base = storage.as_mut_ptr().cast::<u8>();
-        // SAFETY: every write stays inside `storage` (`size` bytes); the layout is
-        // `{ void* mIOProc; UInt32 mNumberStreams; UInt32 mStreamIsOn[streams]; }`.
-        let status = unsafe {
-            base.cast::<*mut c_void>().write(io_proc as *mut c_void);
-            base.add(std::mem::offset_of!(AudioHardwareIOProcStreamUsage, mNumberStreams)).cast::<u32>().write(streams as u32);
-            for i in 0..streams {
-                let on = u32::from(i + 1 == streams);
-                base.add(flags_offset + i * 4).cast::<u32>().write(on);
-            }
-            set_raw(self.aggregate_id, address(kAudioDevicePropertyIOProcStreamUsage, INPUT), size as u32, base.cast())
-        };
-        let _ = status;
+        Ok(())
     }
 }
 
@@ -241,10 +226,43 @@ impl crate::mixer::TapControl for CoreAudioTap {
                 (&pointer as *const *const CATapDescription).cast(),
             )
         };
-        if status == 0 {
-            Ok(())
-        } else {
-            Err(format!("changing the tap's mute behaviour failed ({})", status_text(status)))
+        if status != 0 {
+            return Err(format!("changing the tap's mute behaviour failed ({})", status_text(status)));
+        }
+        // Read the description back: a set that reported success but did not apply would
+        // leave the original and the processed audio both playing.
+        match self.applied_mute_behavior() {
+            Some(applied) if applied == mute_behavior(mute) => Ok(()),
+            Some(_) => Err("the tap did not take the new mute behaviour".into()),
+            None => Err("could not read the tap's description back".into()),
+        }
+    }
+}
+
+impl CoreAudioTap {
+    /// The mute behaviour the live tap reports (`kAudioTapPropertyDescription`).
+    fn applied_mute_behavior(&self) -> Option<CATapMuteBehavior> {
+        let mut pointer: *mut CATapDescription = std::ptr::null_mut();
+        let mut size = std::mem::size_of::<*mut CATapDescription>() as u32;
+        let addr = address(kAudioTapPropertyDescription, GLOBAL);
+        // SAFETY: the property value is a `CATapDescription*`, written into a pointer-sized
+        // local. The headers do not state who owns the returned reference, so it is retained
+        // here and released when `description` drops: at worst one description leaks per
+        // switch, never an over-release.
+        unsafe {
+            let status = AudioObjectGetPropertyData(
+                self.tap_id,
+                NonNull::from(&addr),
+                0,
+                std::ptr::null(),
+                NonNull::from(&mut size),
+                NonNull::from(&mut pointer).cast(),
+            );
+            if status != 0 {
+                return None;
+            }
+            let description = Retained::retain(pointer)?;
+            Some(description.isMuted())
         }
     }
 }

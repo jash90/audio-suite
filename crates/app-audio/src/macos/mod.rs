@@ -3,9 +3,9 @@
 //!
 //! Bindings: `objc2-core-audio` 0.3, the generated mirror of Apple's `AudioHardware.h`,
 //! `AudioHardwareTapping.h` and `CATapDescription.h` (the same crate and version cpal already
-//! links), so no hand-written `extern` blocks or struct layouts are needed except the
-//! variable-length `AudioHardwareIOProcStreamUsage`. The IO callback is a plain C function
-//! pointer (`AudioDeviceCreateIOProcID`), which avoids blocks and dispatch queues.
+//! links), so no hand-written `extern` blocks or struct layouts are needed. The IO callback
+//! is a plain C function pointer (`AudioDeviceCreateIOProcID`), which avoids blocks and
+//! dispatch queues.
 //! Change detection is by polling from the mixer's worker rather than property listeners:
 //! listeners call back on Core Audio's own threads, polling keeps all state on one thread.
 

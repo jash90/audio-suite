@@ -3,7 +3,17 @@
 Branch `m7b-macos-apps`. New crate `crates/app-audio`, an "Apps" tab in the tray app
 (`apps/desktop`). The crate is clean-room; see [clean-room.md](../clean-room.md), section M7b.
 
-## What works (tested without audio)
+## Verification status
+
+- **Unit tests** (pure logic, every target): grouping, settings, presets, the mixer state machine
+  (driven by a fake audio system), the renderer, and the worker thread.
+- **One read-only run on this Mac:** process and device enumeration (`snapshot()`, through
+  `list_apps`).
+- **Implemented but never executed:** everything in `src/macos/tap.rs`. That is tap creation, the
+  aggregate device, the IOProc, the mute switch and teardown. Their first run is the live test
+  below; no audio was played and no tap was created during development.
+
+## What is implemented
 
 - **App list.** Core Audio process objects grouped into apps by bundle id (`exe:<name>` for a
   process without one). The name comes from the outermost `*.app` in the executable path, so a
@@ -92,8 +102,7 @@ status, so it is inferred:
 ## Design choices
 
 - **FFI via `objc2-core-audio` 0.3**, the generated mirror of Apple's headers. It is already in
-  `Cargo.lock` through cpal, at the same versions. The only hand-laid struct is the
-  variable-length `AudioHardwareIOProcStreamUsage`.
+  `Cargo.lock` through cpal, at the same versions. No struct layouts are written by hand.
   - The IO callback is a plain C function pointer (`AudioDeviceCreateIOProcID`), so no
     blocks or dispatch queues are needed.
   - Changes are detected by polling from one worker thread. Property listeners would call back on
@@ -109,10 +118,17 @@ status, so it is inferred:
   audible blip every time.
   - The safety that `MutedWhenTapped` gives is covered otherwise: the start and callback watchdog,
     the permission probe, and the fact that taps die with the process.
-- **Only the tap's input stream is used.** The IOProc turns off the aggregate's other input
-  streams (`kAudioDevicePropertyIOProcStreamUsage`). This matters for an output device that has
-  inputs of its own (a headset): its microphone, and with it a Bluetooth headset's call profile,
-  is not started.
+- **Outputs with a microphone of their own are refused.** This applies to a headset whose
+  output and input are one device. The aggregate then has several input streams, and the headers
+  do not say which one is the tap.
+  - Reading the wrong one would play the microphone to the output and would be taken as
+    "permission granted".
+  - Starting the headset's input would also switch a Bluetooth headset to its call profile.
+  - So creation fails with an error on the app's row, and the app stays untouched. Lifting this
+    needs a live check of the stream order.
+- **The mute switch is read back.** After the probe switches a tap to muting, the tap's
+  description is read back. A switch that reported success but did not apply counts as a failure,
+  and the tap is rebuilt muted.
 - **Presets.** The filter shapes come from the cookbook; the values are this project's own round
   numbers. The highest band is the Loudness high shelf at 7 kHz, so every preset is valid from
   16 kHz (a Bluetooth headset in its call profile) up.
@@ -122,9 +138,12 @@ status, so it is inferred:
 - **Output device.** An app whose processes play to several devices at once is sent to the
   default output.
 - **Volume.** Only attenuation, 0–100 %; there is no boost above 100 %.
-- **Tap input stream position.** On an output device with input streams, the IOProc assumes the
-  tap's stream comes after the sub-device's inputs. On output-only devices, such as speakers and
-  the bridge device, nothing is assumed.
+- **Outputs with inputs.** Such an output (a headset as one device, possibly AirPods) is not
+  supported yet; see Design choices.
+- **Muted app whose IO never starts.** If is-running-output never turns true for a muted
+  process, the app stays silent and no watchdog sees it, because the watchdog only covers
+  running IO. Live test step 3 checks this. The fix would be `CATapMutedWhenTapped`, a
+  one-line change in `mute_behavior`.
 - **Rendering assumptions.** The IOProc assumes Float32 buffers, the HAL's canonical IOProc
   format. Tap audio is rendered at the aggregate's (output device's) rate, and drift compensation
   is on for the tap.
@@ -172,12 +191,19 @@ bundle). Keep the speaker volume low for steps that play audio.
      turns green once the processed audio plays.
    - Revoke the permission in System Settings and relaunch the app. Set a volume: the app must
      keep playing as before, and within about 8 s the tab must show the hint and a Retry button.
-3. **Volume, mute, EQ on the speakers.** Drag the slider: no clicks. Mute and unmute: no pops.
-   Switch presets while playing: no clicks.
+3. **Volume, mute, EQ on the speakers.**
+   - Drag the slider: no clicks. Mute and unmute: no pops. Switch presets while playing: no
+     clicks.
+   - Pause the app for more than 5 s, then play again: the processed audio must come back. If it
+     stays silent, the muted app's running flag did not flip (see Limits).
+   - At the moment the dot turns green (the probe switching to muting), listen for a doubled
+     sound. It must not last beyond that moment.
 4. **Output change.**
    - While a processed app plays, switch the output (speakers ↔ headphones).
    - Expected: the audio follows within about 1 s, and the per-app setting stays.
-   - Also test a Bluetooth headset with a microphone: it must stay in its high-quality profile.
+   - Last, at low volume: switch to a headset with a microphone of its own (Bluetooth). Pass:
+     the app's row shows "the output device has a microphone of its own ...", the app plays
+     normally, the mic indicator stays off, and there is no mic sound in the headset.
 5. **Idle.** Pause the app. After about 5 s, the output device should show as not running in
    Audio MIDI Setup (and bt-idle's timer should start).
 6. **Quit and crash.**
