@@ -1,0 +1,315 @@
+# M5 report: native GPUI window for the macOS menu-bar app (stage 0 and 1)
+
+Branch `m5-gpui-p3`. The macOS UI moves from Tauri (webview) to native Rust:
+GPUI with gpui-component. The new crate `apps/desktop-gpui`
+(`suite-desktop-gpui`) sits next to the Tauri app, which is unchanged and
+still ships. Both use `suite-desktop-core` and the same settings file.
+The default look is the "P3 · Command centre" design.
+
+## Stage 0: spike findings
+
+### Packages and provenance
+- crates.io `gpui` (0.2.2) is stale; it is not used.
+- `gpui-component` 0.12.0 pins `gpui-pre =0.3.15` exactly. That crate is a
+  weekly snapshot of Zed's GPUI, republished on crates.io by the
+  gpui-component authors.
+- The app depends on the umbrella `gpui-kit` 0.12 (`default-features = false`,
+  features `gpui-pre`, `component`, `assets`). It re-exports GPUI, the
+  macOS platform layer, `gpui-component` and the test tools.
+- `gpui` is also a direct dependency, renamed from `gpui-pre`, because the
+  `Action` derive names it.
+- Everything comes from crates.io. There are no git dependencies and no
+  `[patch]`.
+- The lockfile gains 510 packages and no existing package changes version.
+  All new licences are permissive. `self_cell` is "Apache-2.0 OR
+  GPL-2.0-only", and the Apache option applies.
+
+### MSRV
+- `gpui-pre-macros` calls `str::trim_prefix`, which is stable from Rust
+  1.97. On 1.96 it fails with E0658. The GPUI crates are edition 2024.
+  `tray-icon` 0.27 and `muda` 0.22 declare 1.92.
+- The crate sets `rust-version = "1.97"`. The workspace MSRV (1.80) and
+  every other crate are unchanged.
+- CI uses the latest stable, so it is not affected. Locally, a toolchain
+  older than 1.97 needs `RUSTUP_TOOLCHAIN=stable` (or a newer one), and
+  `scripts/run-desktop-gpui.sh` does this.
+- CI builds, tests and lints the crate on the macOS job only. It is
+  excluded on Linux and Windows the same way as `suite-desktop`, and in the
+  Android check of `scripts/check-targets.sh`.
+
+### Tray and run loop
+- `tray-icon` (with `muda` for the menu) is created on the main thread
+  inside `Application::run`.
+- The menu's event handler only sends the command into an
+  `async-channel`. A GPUI foreground task receives it and runs it. No
+  AppKit callback re-enters GPUI.
+- The tray object lives in a GPUI `Global`. It observes the app model and
+  changes the icon, tooltip, status line and Stop item only when they
+  change.
+- The icon is a template image with three variants: idle, active, and
+  problem. The problem variant is the active icon with a cut-out warning
+  triangle, drawn at start by a pure, tested function.
+
+### Menu-bar lifecycle
+- `cx.set_activation_policy(ActivationPolicy::Accessory)` runs first in
+  the launch callback, before any window opens. There is no Dock icon and
+  no app menu.
+- `QuitMode` stays at the macOS default (explicit), so closing the window
+  does not quit.
+- GPUI has no per-window hide, only the app-level `cx.hide()`. The window
+  is therefore closed (⌘W or the close button) and opened again from the
+  tray. All state lives in an app-level entity (`AppModel`) that outlives
+  the window. Opening brings an existing window forward
+  (`activate_window` and `cx.activate`).
+- Quit stops sending and receiving on a background thread first, because
+  the core lock can block. Then it calls `cx.quit()`.
+- While the window is closed, the model polls only `(sending, receiving)`
+  for the tray. While it is open, it polls the full state once a second.
+
+### Accessibility
+- **Yes, there is an AX tree.** `gpui-pre` integrates AccessKit 0.25 with
+  the `accesskit_macos` adapter. Elements with an id expose `.role()`,
+  `.aria_label()`, `.aria_selected()` and focus. gpui-component controls
+  (Button, Switch, Slider, Input) carry accessible names.
+- `Application::new_inaccessible` exists to turn the tree off.
+  `gpui_kit::application()` does not use it.
+- The headless tests query the tree through `gpui_kit::test`
+  (`find_all_by_role`, `try_find_by_label`, element labels). These are the
+  native accessibility properties, not rendered text.
+- Every row, tab, status line, banner and control in both looks has a role
+  and a name. Status is never conveyed by colour alone: each status has its
+  own glyph shape, and the word is part of the accessible label.
+- What has not been checked: a live VoiceOver pass on the running app. The
+  tests prove the tree's content, not what VoiceOver announces.
+
+### Build time and size
+- Measured on this Mac (M-series) under heavy load from other builds
+  (load average about 300), with `CARGO_BUILD_JOBS=6` and `nice -n 15`.
+- Cold debug build without debuginfo, all GPUI dependencies: 129 s wall
+  time, 305 s CPU time.
+- Debug binary without debuginfo: 118 MB.
+- Release build: RELEASE_TIME. Release binary: RELEASE_SIZE (not stripped,
+  no LTO; the Tauri binary was not built for comparison).
+- 555 crates in the dependency tree.
+
+### Documentation used
+- Current gpui-kit 0.12 docs (via Context7), for switching theme modes
+  (`Theme::change`, then `Theme::update` for colours) and for the headless
+  UI test tools (`#[gpui::test]`, `TestWindowExt`, accessibility queries).
+- The crate sources in the registry (`gpui-pre` 0.3.15,
+  `gpui-component`, `gpui-base` and `gpui-kit` 0.12.0, `tray-icon` 0.27,
+  `muda` 0.22), for:
+  - the APIs that are not documented: `WindowingRequest`, `QuitMode`, the
+    Input key context, slider events and the dialog layer;
+  - checking the documented behaviour against the code that ships.
+
+## Stage 1: what was built
+
+| Part | Where | What |
+|---|---|---|
+| Crate | `apps/desktop-gpui` | Library `suite_desktop_gpui` plus binary `suite-desktop-gpui` (`--demo`, `--background`). |
+| Layer 1: core | `src/core/` | No GPUI types, everything unit-tested. `backend` (an object-safe `Backend` over `AppCore` plus the driver, under its own lock), `command` (the registry: every action, its target, the palette entries), `keymap`, `view_model` (Send, driver, status bar), `activity` (the feed, derived from snapshot diffs and command errors), `fallback` (the list fallback), `tray_model`, `look_id` (the look choice and its settings file), `status` (statuses and glyph shapes), `demo` (a stand-in engine, store and driver). |
+| Layer 2: shared UI | `src/ui/` | `model` (the app model: runs every command, polls, persists the look), `shell` (hosts the look, the palette, keys, theme, driver sheet, error notices), `palette` (⌘K), `keys` (one action, `RunKey`, for every binding), `theme` (tokens, mapping onto gpui-component, contrast tests), `widgets` (status glyphs, key hints, banners, fallback rows), `tray`, `app` (lifecycle). |
+| Layer 3: looks | `src/looks/` | The `Look` trait and registry. `command_centre` (P3) and `plain_list`. |
+| Dev run | `scripts/run-desktop-gpui.sh` | Demo backend by default; `--live` for the real engine (quit the Tauri app first); `--background`. |
+| CI | `.github/workflows/ci.yml`, `scripts/check-targets.sh` | Built, tested and linted on macOS only. |
+
+### P3 command centre (default look)
+- **Title bar** (46 px): "Audio Suite / <area>", a filter field, "Commands
+  ⌘K", and the primary "Start sending / Stop sending ⌘↩".
+- **Sidebar** (212 px): Activity ⌘1, Stream ⌘2, Listen ⌘3, Apps ⌘4,
+  Devices ⌘5, Network ⌘6 and Settings ⌘7, with a "needs a look" count and
+  the worst status glyph. Below them, "Running now" and the key hint.
+- **Activity**: events grouped Problems › Needs attention › In progress ›
+  OK › Off › Info.
+  - J/K or ↑/↓ move. Space peeks. ↩ runs the primary action and ⌥↩ the
+    secondary one. E marks done, and "Mark all done" marks every line.
+    Escape closes the peek, then clears the filter, then clears the
+    selection.
+  - Lasting conditions (driver missing, phone not answering, settings not
+    saved, Tailscale off) replace their earlier line instead of piling up,
+    and they go away when the condition ends.
+- **Stream (Send area, fully working)**:
+  - a status card with Start/Stop;
+  - a problem banner with recovery copy;
+  - the driver card (install, update or remove, with a confirmation sheet
+    before the administrator prompt);
+  - "Send from": Default input, then the bridge marked "recommended", then
+    the other devices.
+  - The inspector holds:
+    - "Stream to" (Automatic or a receiver; a saved receiver that is away
+      stays listed);
+    - Quality;
+    - Volume (committed on release, because the core writes the settings
+      on every change);
+    - Mute ⌘M (only while sending);
+    - the media-control switch;
+    - link stats: phones, link, packets, data;
+    - the designed but not built rows: auto-stream, volume keys, use the
+      iPhone as output, talk through the iPhone.
+- **Inspector** (344 px, ⌘I): the selected line's detail and actions, or a
+  summary (open counts, live stats, now) when nothing is selected.
+- **Status bar** (30 px): Send, Listen, Path, Network (Tailscale) and
+  Driver with status glyphs; while sending, the live bitrate, packets per
+  second and session data; Activity and Inspector toggles.
+- **Other areas** show their purpose, a "coming to this window" banner,
+  and their working rows from the list fallback. For example, Settings
+  shows the driver and Network shows the Tailscale state.
+
+### Plain list (second look)
+One column made only from the list fallback. Every row shows a status
+glyph, a title, a detail and its action buttons. Pick lists (device,
+receiver, quality) offer "Change… ⌘K", which opens the palette. J/K, ↩,
+⌥↩, Escape and the ⌘1…⌘7 jumps work here too. It proves the seam: the
+look is about 130 lines and uses nothing but layers 1 and 2.
+
+### One command registry
+- `Command` (in `core::command`) is the single list of actions.
+- The tray menu, the ⌘K palette, every key binding and every button run a
+  `Command` through `AppModel::run`. Backend commands go to a background
+  thread. Driver actions ask first. Shell and look commands become
+  `ModelEvent::Intent`s.
+- The palette is state-dependent: Start or Stop, Mute only while sending,
+  one entry per device, receiver and quality (the current one checked),
+  driver actions only when possible, and "Switch look: …" for each look.
+  Look switching persists to `desktop-gpui.json`, next to the shared
+  `desktop.json`.
+
+### Keyboard map
+| Keys | Scope | Command |
+|---|---|---|
+| ⌘K | window | palette |
+| ⌘↩ | window | start / stop sending |
+| ⌘M | window | mute / unmute |
+| ⌘I | window | inspector |
+| ⌘1…⌘7 | window | areas |
+| ⌘R | window | look for devices again |
+| ⌘W / ⌘Q | window | close window / quit |
+| ⌥↩ | window | secondary action |
+| J K ↓ ↑ | list | move |
+| Space | list | peek |
+| E | list | mark done |
+| ↩ | list | primary action |
+| Esc | list | back out |
+| / | list | filter |
+
+Single letters and Space are bound only while the list has focus, so they
+never take keys away from a text field.
+
+## How to add a look
+
+1. **Name it.** Add a variant to `LookId` in `src/core/look_id.rs`. Give it
+   a `key` (stored in the settings), a `name` and a `description`, and add
+   it to `LookId::ALL`.
+2. **Write the module.** Create `src/looks/<your_look>.rs`, or a folder if
+   the look is large, and declare it in `src/looks/mod.rs`.
+3. **Implement `Look`** (`src/looks/mod.rs`):
+   - `id()` returns your `LookId`;
+   - `tokens(dark)` is optional; the standard palette is the default;
+   - `build(model, window, cx)` creates your root view and returns
+     `LookView { view, focus }`, where `focus` is the element that gets
+     focus back after the palette closes.
+4. **Register it** in `looks::look()`.
+5. **In your root view:**
+   - read `model.read(cx).snapshot()` and `.feed()` only through the view
+     models (`send_vm`, `driver_vm`, `status_bar_vm`, `fallback_sections`,
+     the `ActivityFeed`);
+   - re-render with `cx.observe(&model, …)`;
+   - run actions with `model.update(cx, |m, cx| m.run(command, cx))`, or
+     `widgets::run_command`;
+   - subscribe to `ModelEvent::Intent` for the look commands you support
+     (`Navigate`, `ListNext`, `ListPrevious`, `Peek`, `MarkDone`,
+     `RunPrimary`, `RunSecondary`, `Cancel`, `ToggleDetails`,
+     `FocusSearch`) and ignore the others;
+   - put `key_context("AudioSuiteList")` on your focusable list so the
+     single-letter keys reach it.
+6. **Do not import `suite_desktop_core` or `bridge_*`.** The test
+   `looks::tests::looks_do_not_use_desktop_core` checks this; add your
+   files to its list.
+7. **Add your look to the tests.** `window_tests.rs` loops over
+   `LookId::ALL`, so the palette and "every command runs" tests cover the
+   new look automatically. Add a render test for its own elements.
+
+**What you get for free:**
+- the window, the theme (light and dark following the system), and the
+  mapping of your tokens onto every gpui-component control;
+- the ⌘K palette with every command for the current state, and every key
+  binding;
+- the driver confirmation sheet and the error notices;
+- the tray icon and menu, Quit and the window lifecycle;
+- the activity feed, polling and look persistence;
+- "Switch look" in the palette;
+- the status glyphs, banners, key hints and the whole list fallback, which
+  is a complete working UI on its own.
+
+## Tests
+64 tests in the crate:
+- **Core (pure):**
+  - the command registry: every command is reachable in every look, the
+    palette alone runs everything a look could show, the
+    state-dependent entries, search;
+  - the keymap: no duplicates per scope, letters only in the list scope,
+    display symbols;
+  - the view models: Send states, the bridge default, a receiver that is
+    away, the driver states, the status bar;
+  - the activity feed: first poll, transitions, keyed replacement, problem
+    clear, grouping and order, done marks, the cap;
+  - the list fallback, the tray model, the look settings file, and the
+    backend over the demo engine.
+- **Theme:**
+  - WCAG contrast of text, muted text, button labels, status glyphs (3:1
+    on window and sidebar), focus ring and check-mark ink, in light and
+    dark;
+  - the token mapping onto gpui-component's `ThemeColor`.
+- **GPUI, headless (`#[gpui::test]`):**
+  - the app model: backend runs, failures, confirmation, look persistence;
+  - both looks render the same view models, checked by switching looks in
+    one window;
+  - ⌘K opens the palette in both looks, typing filters it, ↩ runs the
+    entry and Esc closes it;
+  - every palette command runs in each look, with the sender stopped and
+    running, and the window survives;
+  - the feed rows and the J, E, Space, Esc, ⌘1 and ⌘2 keys;
+  - the driver sheet;
+  - the accessible names of the tabs, the volume slider and the switch.
+- **Tray:** the bundled icons decode, and the problem badge changes only
+  its corner.
+
+## Remaining areas (checklist for the next PRs)
+- [ ] **Listen** (Receive): the Mac list, Play here / Stop / switch,
+  latency, volume, receiver status lines in the feed. `AppCore` already has
+  the commands.
+- [ ] **Network**:
+  - the Internet section: manual address, `use_receivers`;
+  - Tailscale peers: the picker from `peers.rs`, as in the Tauri tray
+    (#23).
+- [ ] **Apps**: per-app volume and EQ (`app-audio`); the Tauri app's
+  `apps.rs` holds the logic to move into the core.
+- [ ] **Devices**: Bluetooth handoff between Macs (`peer-link`).
+- [ ] **Bluetooth idle disconnect**: the settings row plus the menu line
+  (`set_bt_idle`, `bt_idle_menu_line`).
+- [ ] **Now Playing**: artwork and the track line (`AppCore::artwork`).
+- [ ] **Settings**:
+  - launch at login, which needs a `LoginItem` (SMAppService or a
+    LaunchAgent) because the GPUI binary has no Tauri autostart plugin;
+  - latency defaults.
+- [ ] **Coming-soon rows** in the Stream inspector: auto-stream, volume
+  keys, use the iPhone as the Mac's output, talk through the iPhone.
+- [ ] **Packaging**: an `.app` bundle with `LSUIElement`, signing, and the
+  release script (`scripts/release-macos-tray.sh` builds the Tauri app
+  today). After that, retire the Tauri shell.
+- [ ] **A live VoiceOver pass** and a check with Reduce Motion on.
+- [ ] **Window placement**: remember the window size and position.
+
+## Gaps and risks
+- **GPUI snapshot churn.** `gpui-pre` is a weekly snapshot and
+  gpui-component pins it exactly. An upgrade moves both together and may
+  break APIs. Keep the pin, and upgrade both deliberately.
+- **Not running beside the Tauri app.** `--live` and the Tauri app would
+  both claim the same Bonjour name, control port and settings file. Run
+  only one of them. The demo backend is the default for development.
+- **Launch at login is refused** by the native window for now
+  (`NoLoginItem`); the Tauri app's setting stays as it is.
+- **The feed is derived from polls.** An event shorter than the poll
+  interval (one second) can be missed. `suite-desktop-core` has no event
+  stream yet.
