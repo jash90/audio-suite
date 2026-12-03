@@ -467,6 +467,9 @@ impl SenderService {
         if let Some(link) = hooks.output {
             // No sessions yet: nothing to send.
             let _ = controller.attach_output(link, clock.now());
+            // The output side from the start, not only after the first pass
+            // (a reader would take "no output state" for a missing driver).
+            lock(&status).output = controller.output_state();
         }
         // The start's choice is the selection from the first moment.
         let selection = Arc::new(Mutex::new(PublishedSelection::of(&controller)));

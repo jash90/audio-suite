@@ -604,7 +604,9 @@ fn apply(found: &mut BTreeMap<String, ServiceInstance>, event: &BrowseEvent) {
 
 struct Capture {
     source: Option<Box<dyn SenderSource>>,
-    device: Option<(CpalSource, Arc<StreamCounters>)>,
+    /// The device (a trait object, so the lazy capture is testable) and
+    /// the counters of its current stream.
+    device: Option<(Box<dyn AudioSource>, Arc<StreamCounters>)>,
     label: String,
     /// Automatic mode: the device opens only while a run is on.
     lazy: Option<LazyCapture>,
@@ -625,7 +627,7 @@ fn open_capture(name: Option<&str>) -> Result<Capture, String> {
     let started = device.start(producer, Arc::clone(&counters)).map_err(|e| format!("capture \"{what}\": {e}"))?;
     Ok(Capture {
         source: Some(Box::new(RingSource::new(consumer, f64::from(started.sample_rate)))),
-        device: Some((device, counters)),
+        device: Some((Box::new(device), counters)),
         label: started.name,
         lazy: None,
     })

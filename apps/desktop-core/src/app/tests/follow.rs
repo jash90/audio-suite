@@ -205,3 +205,41 @@ fn a_failed_automatic_start_is_explained_and_not_retried_on_every_poll() {
     let state = core.set_follow_output(true).unwrap();
     assert!(state.sender.follow.is_some());
 }
+
+#[test]
+fn a_starting_service_is_not_a_missing_driver() {
+    let (mut core, _) = core_with(BridgeOutput::Present, Settings::default());
+    core.launch();
+    core.engine.sender.as_mut().unwrap().status.output = None;
+    let follow = core.state().sender.follow.unwrap();
+    assert!(follow.driver_installed);
+    assert!(!follow.output_is_ours);
+}
+
+#[test]
+fn a_lost_automatic_sender_is_started_again() {
+    let (mut core, _) = core_with(BridgeOutput::Present, Settings::default());
+    core.launch();
+    // The worker's rebuild could not restart it.
+    core.engine.sender = None;
+    let state = core.state();
+    assert_eq!(starts(&core).len(), 2);
+    assert!(state.sender.follow.is_some());
+    // A second loss whose restart fails is shown, not retried every poll.
+    core.engine.sender = None;
+    core.engine.fail_start = Some("device busy".into());
+    core.state();
+    let state = core.state();
+    assert_eq!(starts(&core).len(), 3);
+    assert!(state.sender.follow_note.is_some_and(|n| n.contains("device busy")));
+    assert!(state.sender.follow.is_none());
+}
+
+#[test]
+fn a_capture_failure_in_automatic_mode_says_what_to_do_there() {
+    let (mut core, _) = core_with(BridgeOutput::Present, Settings::default());
+    core.launch();
+    core.engine.sender.as_mut().unwrap().capture_failed = true;
+    let warning = core.state().sender.warning.unwrap();
+    assert!(warning.contains("switch the output away"), "{warning}");
+}

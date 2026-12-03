@@ -294,6 +294,11 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             }
             return;
         }
+        // The engine lost the automatic sender (a capture rebuild that
+        // failed to restart it): start it again, once; a failure is shown.
+        if self.follow_running && !self.engine.sender_running() {
+            self.follow_running = false;
+        }
         if self.follow_running || bridge != BridgeOutput::Present || self.follow_error.is_some() {
             return;
         }
@@ -380,9 +385,11 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             return None;
         }
         let status = &snapshot?.status;
+        // No output side yet: the service is starting, not missing a driver.
+        let starting = status.output.is_none();
         let output = status.output.clone().unwrap_or_default();
         Some(FollowView {
-            driver_installed: output.driver_installed,
+            driver_installed: starting || output.driver_installed,
             output_is_ours: output.output_is_ours,
             output_name: output.default_output_name,
             previous_output: output.remembered.map(|d| d.name),
@@ -438,7 +445,10 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             }
             self.last_datagrams = Some(current);
         }
-        let warning = if snapshot.capture_failed {
+        let warning = if snapshot.capture_failed && self.follow_running {
+            // Each stream has its own counters: the next one clears it.
+            Some("The audio capture stopped; switch the output away from iPhone and back.".to_owned())
+        } else if snapshot.capture_failed {
             Some("The capture device stopped; stop and start sending again.".to_owned())
         } else if snapshot.other_sender {
             Some("Another sender (suite send or Mac Audio Bridge) runs on this Mac; stop one of them.".to_owned())

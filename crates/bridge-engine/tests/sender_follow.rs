@@ -92,6 +92,8 @@ fn follow_service() -> Setup {
         hooks,
     )
     .unwrap();
+    let output = service.status().output.expect("the output side from the start");
+    assert!(output.driver_installed && !output.output_is_ours);
     let hello = receiver_hello("FOLLOW-PHONE", receiver, "other", false, Vec::new());
     let target = ControlTarget::Address(SocketAddr::from((Ipv4Addr::LOCALHOST, service.control_port())));
     let (client, events) = ControlClient::start(ControlClientConfig::new(target, hello)).unwrap();
