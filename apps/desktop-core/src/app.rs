@@ -16,7 +16,7 @@ use crate::model::{
     artwork_key, jpeg_data_url, latency_choices, parse_latency, path_view, quality_choices, rate, tailscale_view,
     InternetView, MediaView, NowPlayingView, ReceiverView, SenderView, UiState,
 };
-use crate::model::CaptureDevice;
+use crate::model::{CaptureDevice, DeviceKind};
 use crate::settings::{parse_manual_address, Settings, SettingsStore};
 
 /// "Launch at login" (the Tauri autostart plugin in the app).
@@ -228,7 +228,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             self.last_datagrams = None;
             self.packets_per_second = 0.0;
             return SenderView {
-                device: self.settings.sender_device.clone().unwrap_or_else(|| "Default input".into()),
+                device: self.effective_device().unwrap_or_else(|| "Default input".into()),
                 quality: self.settings.quality.clone(),
                 volume: self.settings.sender_volume,
                 selected_receiver,
@@ -383,9 +383,20 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
 
     // MARK: - Sender
 
-    fn sender_request(&self) -> SenderRequest {
+    /// The device the sender captures: the saved choice; else, unless the
+    /// user chose "Default input", the Mac Audio Bridge loopback when it
+    /// exists (the webcam microphone would send the phone silence); else
+    /// `None` (the default input).
+    fn effective_device(&mut self) -> Option<String> {
+        if self.settings.sender_device.is_some() || self.settings.sender_default_input {
+            return self.settings.sender_device.clone();
+        }
+        self.devices().into_iter().find(|d| d.bridge && d.kind == DeviceKind::Output).map(|d| d.name)
+    }
+
+    fn sender_request(&mut self) -> SenderRequest {
         SenderRequest {
-            device: self.settings.sender_device.clone(),
+            device: self.effective_device(),
             quality: self.quality(),
             volume: self.settings.sender_volume,
             receiver: self.settings.receiver.clone(),
@@ -417,7 +428,8 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         }
         self.save();
         self.last_datagrams = None;
-        self.engine.start_sender(self.sender_request())?;
+        let request = self.sender_request();
+        self.engine.start_sender(request)?;
         // The engine starts with the settings' choice: generation 0.
         self.selection_seen = Some(0);
         if muted {
@@ -435,6 +447,8 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
 
     /// The capture device for the next start; restarts a running sender.
     pub fn set_capture_device(&mut self, device: Option<String>) -> CommandResult {
+        // Choosing "Default input" (no name) is a choice too.
+        self.settings.sender_default_input = name(device.clone()).is_none();
         if self.sending() {
             return self.start_sending(device);
         }
