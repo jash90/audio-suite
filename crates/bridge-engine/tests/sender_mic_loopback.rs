@@ -11,13 +11,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use audio_io::SystemClock;
-use bridge_core::{AudioCodec, AudioPacket, AudioPacketFlags};
+use bridge_core::{source_tag, AudioCodec, AudioPacket, AudioPacketFlags, JitterBuffer, JitterBufferConfig, JitterLatencyMode};
 use bridge_engine::mic_engine::MicReader;
 use bridge_engine::sender_control::SenderIdentity;
 use bridge_engine::sender_core::ToneSource;
 use bridge_engine::sender_mic::{MicStatus, MicSystem, MicSystemSource};
 use bridge_engine::sender_service::{SenderService, SenderServiceConfig};
-use bridge_engine::{receiver_hello, ControlClient, ControlClientConfig, ControlEvent, ControlTarget};
+use bridge_engine::voice_socket::expected_voice_marking;
+use bridge_engine::{receiver_hello, ControlClient, ControlClientConfig, ControlEvent, ControlTarget, UdpReceiver, UdpReceiverConfig};
 use bridge_proto::control::{ControlMessage, MicState};
 use bridge_proto::keepalive::{KeepaliveFlags, ReceiverKeepalive};
 use bridge_proto::mic::{MicFormat, MicPacker};
@@ -184,6 +185,73 @@ fn a_call_on_the_mac_gets_the_phones_microphone() {
     receiver.send_to(&packer.pack(pcm_frame(31, 1_000), false)[0], sender_address).unwrap();
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(service.mic().unwrap().counts.datagrams, 31);
+
+    client.stop();
+    service.stop();
+}
+
+/// The phone side as it is since M4.4: the Rust receiver session plays the
+/// Mac's stream and sends the mic datagrams back from its own socket on
+/// that Mac's flow (`UdpReceiver::send_to_source`, voice service class).
+/// The Mac's sender takes them like the Swift receiver's.
+#[test]
+fn the_mic_from_the_rust_receiver_session_reaches_the_call() {
+    let clock = Arc::new(SystemClock::new());
+    let buffer = Arc::new(JitterBuffer::new(JitterBufferConfig::latency(JitterLatencyMode::Low)));
+    let phone = UdpReceiver::start(
+        buffer,
+        Arc::clone(&clock) as Arc<dyn audio_io::Clock>,
+        UdpReceiverConfig { preferred_port: 0, ipv6: false, ..Default::default() },
+    )
+    .unwrap();
+    let service_name = "Rust Session Mic Receiver M5T2";
+    let (browse_tx, browse_rx) = mpsc::channel();
+    browse_tx
+        .send(BrowseEvent::Resolved(ServiceInstance {
+            service_type: "_macaudiobridge._udp".into(),
+            instance_name: service_name.into(),
+            host_name: "localhost.".into(),
+            addresses: vec![Ipv4Addr::LOCALHOST.into()],
+            port: phone.port(),
+            txt: vec![("v".into(), "4".into())],
+        }))
+        .unwrap();
+    let source_id = "RUST-SESSION-MIC";
+    let identity = SenderIdentity { source_id: source_id.into(), name: "Mic Sender".into(), output_device_name: None };
+    let mut config = SenderServiceConfig::new(identity);
+    config.control_port = 0;
+    let mic = FakeMic::default();
+    mic.state().device = Some(true);
+    let source = mic.clone();
+    config.mic = Some(MicSystemSource::new(move || Box::new(source.clone()) as Box<dyn MicSystem>));
+    let service = SenderService::start(config, Box::new(ToneSource::new()), browse_rx, clock).unwrap();
+
+    let control = SocketAddr::from((Ipv4Addr::LOCALHOST, service.control_port()));
+    let hello = receiver_hello("PHONE-RUST", service_name, "wifi", false, Vec::new());
+    let (client, events) = ControlClient::start(ControlClientConfig::new(ControlTarget::Address(control), hello)).unwrap();
+    wait_for("the phone", || service.status().phones.len() == 1);
+    client.connect().unwrap();
+    client.send(ControlMessage::MicState(MicState::new(true, false, false, None))).unwrap();
+    assert_eq!(next_mic_message(&events), ControlMessage::MicStart);
+    client.send(ControlMessage::MicState(MicState::new(true, true, false, None))).unwrap();
+
+    // The session knows the Mac's flow once its stream arrives.
+    let tag = source_tag(source_id);
+    let mut packer = MicPacker::new();
+    wait_for("the Mac's flow at the phone", || phone.send_to_source(&[], tag));
+    assert_eq!(phone.reply_voice_marking(tag), Some(expected_voice_marking()), "replies leave with the voice class");
+    for sequence in 0..30 {
+        assert!(phone.send_to_source(&packer.pack(pcm_frame(sequence, 16_384), false), tag));
+    }
+    wait_for("the mic datagrams", || service.mic().unwrap().counts.datagrams == 30);
+    wait_for("the feeder", || mic.state().reader.is_some());
+    let mut out = vec![0f32; 480];
+    let mut peak = 0f32;
+    for _ in 0..20 {
+        mic.state().reader.as_mut().expect("the feeder's reader").read(&mut out);
+        peak = out.iter().fold(peak, |p, v| p.max(v.abs()));
+    }
+    assert!((peak - 0.5).abs() < 1e-3, "the call hears the phone: peak {peak}");
 
     client.stop();
     service.stop();
