@@ -178,6 +178,25 @@ struct SourceArbiterTests {
         #expect(arbiter.activeID == Self.idA)
     }
 
+    @Test("An offline last used source is hidden while an online one has the same name (conflict suffix)")
+    func lastUsedLeftoverIsNotASecondMac() {
+        var arbiter = SourceArbiter(lastUsed: (Self.idA, "Studio Mac"))
+        #expect(arbiter.listed.map(\.id) == [Self.idA])
+        arbiter.sourceSeen(id: Self.idB, name: "Studio Mac (3)")
+        #expect(arbiter.listed.map(\.id) == [Self.idB])
+        // A differently named last used Mac stays listed.
+        arbiter.sourceSeen(id: "CCCCCCCC-0000-0000-0000-000000000003", name: "Other")
+        #expect(arbiter.listed.count == 2)
+    }
+
+    @Test("Base names drop only a numeric conflict suffix")
+    func baseNames() {
+        #expect(SourceArbiter.baseName("Studio Mac (3)") == "studio mac")
+        #expect(SourceArbiter.baseName("Studio Mac") == "studio mac")
+        #expect(SourceArbiter.baseName("Studio (Mac)") == "studio (mac)")
+        #expect(SourceArbiter.baseName("(3)") == "(3)")
+    }
+
     @Test("The persisted last used source is listed before discovery")
     func persistedLastUsed() {
         var arbiter = SourceArbiter(lastUsed: (Self.idA, "Mac A"))

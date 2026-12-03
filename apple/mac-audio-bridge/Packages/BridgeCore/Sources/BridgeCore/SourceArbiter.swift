@@ -90,10 +90,32 @@ public struct SourceArbiter: Equatable, Sendable {
     public var lastUsed: Source? { lastUsedID.flatMap { sources[$0] } }
 
     /// Sources for the list: online ones plus the last used, by name.
+    ///
+    /// An offline last-used source is a leftover, not a second Mac, when an
+    /// online source goes by the same name: Bonjour renames a service on a
+    /// name conflict ("Mac" becomes "Mac (3)"), and a Mac that came back with
+    /// a new source ID or name suffix would otherwise show twice.
     public var listed: [Source] {
-        sources.values
-            .filter { $0.isOnline || $0.id == lastUsedID || $0.id == activeID }
+        let onlineNames = Set(sources.values.filter(\.isOnline).map { Self.baseName($0.name) })
+        return sources.values
+            .filter {
+                if $0.isOnline || $0.id == activeID { return true }
+                return $0.id == lastUsedID && !onlineNames.contains(Self.baseName($0.name))
+            }
             .sorted { ($0.name.localizedLowercase, $0.id) < ($1.name.localizedLowercase, $1.id) }
+    }
+
+    /// A Bonjour instance name without its conflict suffix (" (2)", " (3)"),
+    /// case-insensitive.
+    static func baseName(_ name: String) -> String {
+        var base = name.trimmingCharacters(in: .whitespaces)
+        if base.hasSuffix(")"), let open = base.lastIndex(of: "("),
+            Int(base[base.index(after: open)..<base.index(before: base.endIndex)]) != nil,
+            open > base.startIndex
+        {
+            base = String(base[..<open]).trimmingCharacters(in: .whitespaces)
+        }
+        return base.lowercased()
     }
 
     /// What the receiver's audio gate must let through.
