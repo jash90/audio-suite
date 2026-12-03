@@ -111,6 +111,12 @@ final class StatsJSONLWriter: @unchecked Sendable {
 
     func append(_ line: StatsLine) {
         guard let data = try? encoder.encode(line) else { return }
+        append(encodedLine: data)
+    }
+
+    /// Appends one already-encoded JSON object (no trailing newline) — the
+    /// Rust engine's line (see `ReceiverModel.logStats`).
+    func append(encodedLine data: Data) {
         queue.async { [weak self] in
             self?.write(data)
         }

@@ -105,7 +105,8 @@ final class SourcesModel: ObservableObject {
     /// An adopted stream without a known Mac is let go after this silence.
     private static let unknownSilence: TimeInterval = 3
 
-    private static let phoneID: String = {
+    /// Stable per install; sent in the hello (and given to the Rust engine).
+    static let phoneID: String = {
         let defaults = UserDefaults.standard
         if let stored = defaults.string(forKey: phoneIDKey) { return stored }
         let fresh = UUID().uuidString

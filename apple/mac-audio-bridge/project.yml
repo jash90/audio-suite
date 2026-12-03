@@ -1,4 +1,14 @@
 name: MacAudioBridge
+# Opt-in, for developers who built SuiteCore (apple/SuiteCore): adds the
+# `ReceiverRust` target and its scheme, which link the Rust engine. Off
+# unless MAB_SUITECORE=YES at generation time; use
+# scripts/generate-rust-receiver.sh (see docs/rust-engine.md). Without it the
+# project references no SuiteCore at all, so every scheme builds without the
+# Rust XCFramework.
+include:
+  - path: config/xcodegen-suitecore.yml
+    relativePaths: false
+    enable: ${MAB_SUITECORE}
 options:
   bundleIdPrefix: dev.jash90
   deploymentTarget:
@@ -15,6 +25,26 @@ settings:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "0.7.0"
     CURRENT_PROJECT_VERSION: "7"
+# The iOS receiver app, shared by `Receiver` and the opt-in `ReceiverRust`
+# (config/xcodegen-suitecore.yml).
+targetTemplates:
+  ReceiverApp:
+    type: application
+    platform: iOS
+    sources:
+      - path: Apps/Receiver-iOS
+        excludes:
+          - "Info.plist"
+    dependencies:
+      - package: BridgeCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.jash90.MacAudioBridge.Receiver
+        PRODUCT_NAME: Mac Audio Bridge
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_FILE: Apps/Receiver-iOS/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
 targets:
   Sender:
     type: application
@@ -79,22 +109,8 @@ targets:
         CLANG_WARN_STRICT_PROTOTYPES: NO
         WARNING_CFLAGS: ["$(inherited)", "-Wno-strict-prototypes", "-Wno-unused-variable"]
   Receiver:
-    type: application
-    platform: iOS
-    sources:
-      - path: Apps/Receiver-iOS
-        excludes:
-          - "Info.plist"
-    dependencies:
-      - package: BridgeCore
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.jash90.MacAudioBridge.Receiver
-        PRODUCT_NAME: Mac Audio Bridge
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        INFOPLIST_FILE: Apps/Receiver-iOS/Info.plist
-        GENERATE_INFOPLIST_FILE: NO
-        TARGETED_DEVICE_FAMILY: "1"
+    templates:
+      - ReceiverApp
   Driver:
     type: bundle
     platform: macOS

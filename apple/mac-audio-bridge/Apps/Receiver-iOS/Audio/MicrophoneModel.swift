@@ -41,6 +41,12 @@ final class MicrophoneModel: ObservableObject {
     /// The user's choice, persisted (re-armed at the next foreground launch).
     static let armedKey = "phoneMicrophoneEnabled"
 
+    /// False with the Rust playback engine, which has no mic path (the mic
+    /// rides the Swift receiver's sender flows): the mic is never armed and
+    /// the Settings section is hidden. The stored choice is left untouched,
+    /// so it applies again on the Swift engine.
+    let isSupported: Bool
+
     private let playback: PlaybackController
     private let sources: SourcesModel
     private let receiver: UDPReceiver
@@ -57,7 +63,8 @@ final class MicrophoneModel: ObservableObject {
     /// A disarm invalidates arm attempts still in flight.
     private var armIntent = MicArmIntent()
 
-    init(playback: PlaybackController, sources: SourcesModel, receiver: UDPReceiver) {
+    init(playback: PlaybackController, sources: SourcesModel, receiver: UDPReceiver, isSupported: Bool = true) {
+        self.isSupported = isSupported
         self.playback = playback
         self.sources = sources
         self.receiver = receiver
@@ -98,7 +105,7 @@ final class MicrophoneModel: ObservableObject {
     /// Re-arms at launch when the user left it on (the app is in the
     /// foreground then).
     func restoreAtLaunch() {
-        guard UserDefaults.standard.bool(forKey: Self.armedKey),
+        guard isSupported, UserDefaults.standard.bool(forKey: Self.armedKey),
             UIApplication.shared.applicationState != .background
         else { return }
         Task { await setArmed(true, byUser: false) }
@@ -114,7 +121,7 @@ final class MicrophoneModel: ObservableObject {
     /// refused (another app held the audio) starts again, if the user left
     /// the microphone on. Automatic: a pending re-arm is kept.
     private func restartSuspendedCapture() {
-        guard UserDefaults.standard.bool(forKey: Self.armedKey) else { return }
+        guard isSupported, UserDefaults.standard.bool(forKey: Self.armedKey) else { return }
         if case .unavailable = phase, problemRearms {
             Task { await setArmed(true, byUser: false) }
         }
@@ -124,6 +131,8 @@ final class MicrophoneModel: ObservableObject {
     /// own choice drops a pending re-arm); otherwise restored at launch, on
     /// a foreground return, or a re-arm once the audio is this app's again.
     func setArmed(_ on: Bool, byUser: Bool) async {
+        // Never arms without a mic path (Rust engine), whoever calls.
+        guard isSupported else { return }
         UserDefaults.standard.set(on, forKey: Self.armedKey)
         if !on {
             armIntent.disarm()
