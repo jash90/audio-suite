@@ -9,7 +9,7 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::TestSupportExt as _;
 
 use super::{button, group, muted, segmented};
-use crate::core::apps_area::{apps_vm, AppVm, AppsVm, EMPTY, NOTE, UNSUPPORTED};
+use crate::core::apps_area::{apps_vm, AppVm, AppsVm, EMPTY, UNSUPPORTED};
 use crate::core::status::Status;
 use crate::ui::model::AppModel;
 use crate::ui::theme::{hsla, tokens, Tokens};
@@ -25,16 +25,19 @@ struct AppSlider {
 pub struct AppsForm {
     model: Entity<AppModel>,
     sliders: HashMap<String, AppSlider>,
+    /// The line under the form's top: a look whose header already says what
+    /// the area is passes [`NOTE`], one without a header passes [`INTRO`].
+    intro: &'static str,
     _subscription: Subscription,
 }
 
 impl AppsForm {
-    pub fn new(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<AppModel>, intro: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe_in(&model, window, |this, _, window, cx| {
             this.sync(window, cx);
             cx.notify();
         });
-        let mut form = Self { model, sliders: HashMap::new(), _subscription: subscription };
+        let mut form = Self { model, sliders: HashMap::new(), intro, _subscription: subscription };
         form.sync(window, cx);
         form
     }
@@ -128,7 +131,7 @@ impl Render for AppsForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let vm = self.vm(cx);
-        let mut children = vec![muted(NOTE, &t)];
+        let mut children = vec![div().id("apps-intro").aria_label(self.intro).test_support().child(muted(self.intro, &t)).into_any_element()];
         if !vm.supported {
             let detail = vm.notice.clone().unwrap_or_else(|| UNSUPPORTED.into());
             children.push(banner("apps-unsupported", Status::Info, "Per-app volume is not available", detail, &t).into_any_element());

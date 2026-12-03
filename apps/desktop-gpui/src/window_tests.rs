@@ -395,3 +395,18 @@ fn long_secondary_text_wraps_inside_its_form(cx: &mut TestAppContext) {
         .unwrap();
     }
 }
+
+#[gpui::test]
+fn the_apps_sentence_shows_once_in_each_look(cx: &mut TestAppContext) {
+    use crate::core::apps_area::{INTRO, NOTE};
+    for (look, expected) in [(LookId::CommandCentre, NOTE), (LookId::PlainList, INTRO)] {
+        let o = open(cx, look);
+        run(cx, &o.model, Command::Navigate(Area::Apps));
+        assert_eq!(label(cx, o.window, "apps-intro").as_deref(), Some(expected), "{look:?}");
+        // The command centre says the first sentence in the header, the
+        // plain list (no header) in the form: once either way.
+        let in_header = look == LookId::CommandCentre;
+        let said = usize::from(in_header) + usize::from(expected.starts_with(Area::Apps.subtitle()));
+        assert_eq!(said, 1, "{look:?}");
+    }
+}

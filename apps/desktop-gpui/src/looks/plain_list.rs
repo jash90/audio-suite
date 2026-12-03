@@ -67,7 +67,7 @@ impl PlainList {
     fn new(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![cx.observe(&model, |_, _, cx| cx.notify()), cx.subscribe_in(&model, window, Self::on_intent)];
         let mic_meter = cx.new(|cx| MicMeter::new(model.clone(), cx));
-        let apps_form = cx.new(|cx| AppsForm::new(model.clone(), window, cx));
+        let apps_form = cx.new(|cx| AppsForm::new(model.clone(), crate::core::apps_area::INTRO, window, cx));
         Self {
             model,
             focus: cx.focus_handle(),
