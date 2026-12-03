@@ -342,7 +342,7 @@ function renderDriver(d) {
       "Asks for an administrator password; sound stops for a few seconds while Core Audio restarts."],
     current: [`Audio driver ${d.installed}`, ""],
     notBundled: ["Audio driver not installed",
-      "This build carries no driver: install it from the Audio Suite release (or scripts/install-driver.sh in a checkout)."],
+      "This build carries no driver: install it from the Audio Suite release (or apple/mac-audio-bridge/scripts/install-driver.sh in a checkout)."],
   };
   const [headline, detail] = texts[d.state] ?? ["Audio driver", ""];
   $("driver-headline").textContent = headline;

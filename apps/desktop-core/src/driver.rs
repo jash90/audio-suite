@@ -224,8 +224,15 @@ fn script_path(path: &Path) -> Result<String, String> {
     Ok(sh_quote(text))
 }
 
-/// Replaces the installed driver with `source`, hands it to `owner` (only
-/// the owner can write it), then reloads Core Audio.
+/// Where an install stages the new bundle: in the HAL directory (same
+/// volume, so the final `mv` is a rename), hidden and without the `.driver`
+/// extension, so Core Audio never loads a half-copied bundle.
+pub const STAGING_NAME: &str = ".MacAudioBridge.driver-installing";
+
+/// Copies `source` next to the installed driver, hands the copy to `owner`
+/// (only the owner can write it), and only then swaps it in and reloads
+/// Core Audio. A failed copy (disk full, the app volume gone) stops the
+/// script with the old driver still in place.
 pub fn install_script(source: &Path, hal_dir: &Path, owner: &str, reload: &str) -> Result<String, String> {
     if owner.is_empty() || !owner.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-')) {
         return Err(format!("unusable owner: {owner}"));
@@ -233,10 +240,12 @@ pub fn install_script(source: &Path, hal_dir: &Path, owner: &str, reload: &str) 
     let source = script_path(source)?;
     let dir = script_path(hal_dir)?;
     let target = script_path(&hal_dir.join(BUNDLE_NAME))?;
+    let staging = script_path(&hal_dir.join(STAGING_NAME))?;
     Ok(format!(
-        "set -e; /bin/mkdir -p {dir}; /bin/rm -rf {target}; /usr/bin/ditto {source} {target}; \
-         /usr/sbin/chown -R {owner} {target}; /bin/chmod -R go-w {target}; \
-         /usr/bin/xattr -dr com.apple.quarantine {target} 2>/dev/null || true; {reload}"
+        "set -e; /bin/mkdir -p {dir}; /bin/rm -rf {staging}; /usr/bin/ditto {source} {staging}; \
+         /usr/sbin/chown -R {owner} {staging}; /bin/chmod -R go-w {staging}; \
+         /usr/bin/xattr -dr com.apple.quarantine {staging} 2>/dev/null || true; \
+         /bin/rm -rf {target}; /bin/mv {staging} {target}; {reload}"
     ))
 }
 

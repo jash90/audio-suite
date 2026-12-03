@@ -133,12 +133,14 @@ fn script_paths_are_quoted_for_the_shell_and_applescript() {
     assert_eq!(
         script,
         "set -e; /bin/mkdir -p '/Library/Audio/Plug-Ins/HAL'; \
-         /bin/rm -rf '/Library/Audio/Plug-Ins/HAL/MacAudioBridge.driver'; \
+         /bin/rm -rf '/Library/Audio/Plug-Ins/HAL/.MacAudioBridge.driver-installing'; \
          /usr/bin/ditto '/Applications/Audio Suite.app/Contents/Resources/MacAudioBridge.driver' \
-         '/Library/Audio/Plug-Ins/HAL/MacAudioBridge.driver'; \
-         /usr/sbin/chown -R root:wheel '/Library/Audio/Plug-Ins/HAL/MacAudioBridge.driver'; \
-         /bin/chmod -R go-w '/Library/Audio/Plug-Ins/HAL/MacAudioBridge.driver'; \
-         /usr/bin/xattr -dr com.apple.quarantine '/Library/Audio/Plug-Ins/HAL/MacAudioBridge.driver' 2>/dev/null || true; \
+         '/Library/Audio/Plug-Ins/HAL/.MacAudioBridge.driver-installing'; \
+         /usr/sbin/chown -R root:wheel '/Library/Audio/Plug-Ins/HAL/.MacAudioBridge.driver-installing'; \
+         /bin/chmod -R go-w '/Library/Audio/Plug-Ins/HAL/.MacAudioBridge.driver-installing'; \
+         /usr/bin/xattr -dr com.apple.quarantine '/Library/Audio/Plug-Ins/HAL/.MacAudioBridge.driver-installing' 2>/dev/null || true; \
+         /bin/rm -rf '/Library/Audio/Plug-Ins/HAL/MacAudioBridge.driver'; \
+         /bin/mv '/Library/Audio/Plug-Ins/HAL/.MacAudioBridge.driver-installing' '/Library/Audio/Plug-Ins/HAL/MacAudioBridge.driver'; \
          /usr/bin/killall coreaudiod || true"
     );
     assert_eq!(
@@ -193,8 +195,10 @@ impl AdminRunner for FakeRunner {
     fn run(&self, script: &str, prompt: &str) -> Result<(), AdminError> {
         self.runs.borrow_mut().push((script.to_string(), prompt.to_string()));
         if self.answer.is_ok() && self.execute {
-            let status = std::process::Command::new("/bin/sh").arg("-c").arg(script).status().unwrap();
-            assert!(status.success(), "script failed: {script}");
+            let output = std::process::Command::new("/bin/sh").arg("-c").arg(script).output().unwrap();
+            if !output.status.success() {
+                return Err(AdminError::Failed(String::from_utf8_lossy(&output.stderr).trim().to_string()));
+            }
         }
         self.answer.clone()
     }
@@ -334,4 +338,24 @@ fn a_failed_install_reports_why() {
     assert_eq!(m.install().unwrap_err(), "Could not install the audio driver: disk full");
     make_bundle(&m.hal_dir.join(BUNDLE_NAME), "0.7.0", "7");
     assert_eq!(m.remove().unwrap_err(), "Could not remove the audio driver: disk full");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_failed_copy_keeps_the_installed_driver() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("failed-copy");
+    let m = manager(&scratch, Some(("0.7.0", "7")), FakeRunner::new(Ok(()), true));
+    make_bundle(&m.hal_dir.join(BUNDLE_NAME), "0.5.0", "5");
+    // The copy cannot be written (as with a full disk): ditto fails.
+    fs::set_permissions(&m.hal_dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let result = m.install();
+    fs::set_permissions(&m.hal_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let error = result.unwrap_err();
+    assert!(error.starts_with("Could not install the audio driver"), "{error}");
+    let view = m.status();
+    assert_eq!((view.state, view.installed.as_deref()), (DriverState::Outdated, Some("0.5.0 (5)")));
+    // The next install clears the half copy and succeeds.
+    assert_eq!(m.install().unwrap().state, DriverState::Current);
+    assert!(!m.hal_dir.join(STAGING_NAME).exists());
 }
