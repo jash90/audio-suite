@@ -33,10 +33,32 @@ fn live_backend() -> Result<(Arc<dyn Backend>, WindowSettingsStore), String> {
     Ok((Arc::new(backend), WindowSettingsStore::beside(&settings)))
 }
 
+/// One app per user (`instance`): a later launch hands off and exits here,
+/// before the engine starts. The demo backend claims nothing, so it skips
+/// the check.
+fn claim_instance(background: bool) -> Option<suite_desktop_gpui::instance::Guard> {
+    use suite_desktop_gpui::instance::{self, Launch, SocketInstances, Start};
+    let dir = FileSettingsStore::default_path()?.parent()?.to_path_buf();
+    let launch = if background { Launch::Background } else { Launch::Window };
+    match instance::start(&SocketInstances::in_dir(&dir), launch, |w| eprintln!("suite-desktop-gpui: {w}")) {
+        Start::Run(guard) => guard,
+        Start::Exit { .. } => std::process::exit(0),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let demo = args.iter().any(|a| a == "--demo");
     let background = args.iter().any(|a| a == "--background");
+    let instance = if demo { None } else { claim_instance(background) };
+    let (show_requests, shown) = async_channel::unbounded::<()>();
+    if let Some(guard) = instance {
+        if let Err(error) = guard.serve(move || {
+            let _ = show_requests.try_send(());
+        }) {
+            eprintln!("suite-desktop-gpui: later launches cannot show this window: {error}");
+        }
+    }
     let (backend, store) = if demo {
         (demo_backend(), WindowSettingsStore::memory())
     } else {
@@ -49,7 +71,12 @@ fn main() {
         }
     };
 
-    gpui_kit::application().run(move |cx| {
+    let application = gpui_kit::application();
+    // Finder, Spotlight or the Dock opening the running app: show the window.
+    application.on_reopen(|cx| {
+        app::open_main_window(cx);
+    });
+    application.run(move |cx| {
         // A menu-bar app: no Dock icon, no app menu, set before any window.
         cx.set_activation_policy(ActivationPolicy::Accessory);
         app::init(cx);
@@ -61,5 +88,14 @@ fn main() {
         if !background {
             app::open_main_window(cx);
         }
+        // A later launch asked for the window (`instance`).
+        cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+            while shown.recv().await.is_ok() {
+                cx.update(|cx| {
+                    app::open_main_window(cx);
+                });
+            }
+        })
+        .detach();
     });
 }

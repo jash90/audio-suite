@@ -408,18 +408,32 @@ the field and is not also taken as the list's ↩.
       `apps/desktop-core/src/login_item.rs`, `MainAppService` should call
       `SMAppService::agentServiceWithPlistName(ns_string!("dev.audiosuite.desktop.login.plist"))`
       instead of `SMAppService::mainAppService()`.
-    - Part 2, a single-instance guard: registering an agent most likely
-      loads it at once, and `RunAtLoad` then starts a second copy beside
-      the running app. Not verified. The two copies would claim the same
-      Bonjour name, ports and settings file. So a `--background` start
-      must exit when another instance is already running.
+    - The second copy is handled: registering an agent most likely loads
+      it at once (not verified), and `RunAtLoad` then starts a
+      `--background` copy beside the running app. The single-instance
+      guard below makes that copy exit.
     - Development builds keep their own LaunchAgent with `--background`.
       System Settings then lists the bundled item under "Allow in the
       Background", as it does the Tauri LaunchAgent today.
-    - Opening the app from Finder shows the window only when it is not
-      already running. A second open of a running app needs a reopen
-      handler, which the GPUI app has none of yet; the tray icon opens the
-      window.
+  - **One app per user** (`apps/desktop-gpui/src/instance.rs`). The first
+    live launch takes an exclusive lock on `desktop-gpui.lock` and listens
+    on `desktop-gpui.sock`, both beside the settings file. A later launch
+    finds the lock taken and exits before it starts the engine:
+    - a window launch (`open -n`, a development build started beside the
+      bundle) first sends `show` on the socket, so the running app shows
+      its window;
+    - a `--background` launch (the login agent) exits without a message.
+
+    The lock is released when the process ends, so a crash leaves nothing
+    stale; the next first instance replaces the old socket file. If the
+    lock cannot be taken at all, the app starts anyway with a warning.
+    `--demo` skips the guard, because it writes no files. The decision is
+    behind the `Instances` trait and tested with a fake; the lock and
+    socket are tested in a temp dir. The Tauri app is not covered: it
+    takes no such lock.
+  - **Reopen**: opening the running app from Finder, Spotlight or the Dock
+    shows the window (`Application::on_reopen`, macOS
+    `applicationShouldHandleReopen`). Not yet checked on a running bundle.
   - Checked by the script: `codesign --verify --deep --strict`, `spctl`
     and the stapled ticket when notarized, the Info.plist keys, and the
     login agent's `BundleProgram`. It also checks that no home path
