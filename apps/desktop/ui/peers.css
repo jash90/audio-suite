@@ -14,3 +14,6 @@
 .peer-activity li { padding: 3px 0; overflow-wrap: anywhere; }
 .peer-activity li.ok { color: var(--ok); }
 .peer-activity li.failed { color: var(--bad); }
+
+/* A command for this control is running. */
+#panel-peers button:disabled, #panel-peers input:disabled { opacity: 0.45; cursor: progress; }
