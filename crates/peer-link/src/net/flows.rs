@@ -344,8 +344,8 @@ mod tests {
                 continue;
             };
             match got {
-                Message::DeviceQuery { address } => {
-                    let _ = link.send(&Message::DeviceState { address, paired: false, connected: false });
+                Message::DeviceWhere { device } => {
+                    let _ = link.send(&Message::DeviceThere { device, paired: false, connected: false });
                     continue;
                 }
                 Message::Ping { token } => {

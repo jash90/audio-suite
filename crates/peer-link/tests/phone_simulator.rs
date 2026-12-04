@@ -22,8 +22,11 @@
 //! `PHONE_SIM_CONNECT` (a device id from the list), `PHONE_SIM_REPORT=got`
 //! or `gave-up` (`PHONE_SIM_REPORT_AFTER_MS`, default 5000) after a
 //! release, `PHONE_SIM_PEER` (a computer's id) when several are paired,
-//! `PHONE_SIM_SECONDS` (default 40) how long to listen. Only names and
-//! opaque ids are printed, never an address.
+//! `PHONE_SIM_SECONDS` (default 40) how long to listen.
+//! `PHONE_SIM_REPORT_FOR=<request id>` with `PHONE_SIM_RELEASE=<device>`
+//! and `PHONE_SIM_REPORT` only reports on a release that another run of
+//! the simulator started (the id is printed with its events). Only names
+//! and opaque ids are printed, never an address.
 //!
 //! While the simulator waits before a report it answers nothing, and the
 //! Mac drops a link that stays silent for 15 s: keep
@@ -111,6 +114,16 @@ fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
+/// A request id as the simulator printed it: 32 hex digits.
+fn request_id(hex: &str) -> HandoffId {
+    assert!(hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()), "a request id is 32 hex digits");
+    let mut raw = [0u8; 16];
+    for (i, slot) in raw.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
+    }
+    HandoffId(raw)
+}
+
 /// Prints what the Mac says. An address never appears: a message that
 /// carries one is named by its code only.
 fn show(message: &Message) {
@@ -174,17 +187,30 @@ fn phone_simulator() {
 
     let mut raw = [0u8; 16];
     OsEntropy.fill(&mut raw);
-    let id = HandoffId(raw);
-    link.send(&Message::DeviceList).unwrap();
-    link.send(&if release.is_some() { Message::ReleaseToMe { id, device } } else { Message::ConnectThere { id, device } }).unwrap();
+    let mut id = HandoffId(raw);
+    let mut reported = false;
+    match variable("PHONE_SIM_REPORT_FOR") {
+        // The report for a release an earlier run started, on a session
+        // of its own: the Mac routes it to the hold-off.
+        Some(hex) => {
+            id = request_id(&hex);
+            let got = report.expect("PHONE_SIM_REPORT=got or gave-up is needed with PHONE_SIM_REPORT_FOR");
+            link.send(&Message::ReleaseReport { id, device, got }).unwrap();
+            println!("reported on a new session: {}", if got { "the phone has the device" } else { "gave up" });
+            reported = true;
+        }
+        None => {
+            link.send(&Message::DeviceList).unwrap();
+            link.send(&if release.is_some() { Message::ReleaseToMe { id, device } } else { Message::ConnectThere { id, device } }).unwrap();
+        }
+    }
 
     let deadline = Instant::now() + Duration::from_secs(seconds);
-    let mut reported = false;
     while Instant::now() < deadline {
         let Some(message) = link.recv(Duration::from_millis(200)).unwrap() else { continue };
         match message {
-            Message::DeviceQuery { address } => {
-                let _ = link.send(&Message::DeviceState { address, paired: false, connected: false });
+            Message::DeviceWhere { device } => {
+                let _ = link.send(&Message::DeviceThere { device, paired: false, connected: false });
             }
             Message::Ping { token } => {
                 let _ = link.send(&Message::Pong { token });

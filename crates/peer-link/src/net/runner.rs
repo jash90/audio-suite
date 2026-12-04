@@ -1,21 +1,22 @@
 //! Drives a [`HandoffManager`] over an established [`Link`]: device calls
 //! run on worker threads (IOBluetooth blocks for seconds), deadlines fire
-//! from a monotonic clock, `DeviceQuery` and `Ping` are answered. Over a
-//! link of protocol version 2 or later it also serves the phone handoff
-//! ([`PhoneHandoff`]): the device list, release to the peer and take-back.
+//! from a monotonic clock, `Ping` is answered, and the peer is asked where
+//! this computer's devices are. Over a link of protocol version 2 or
+//! later it also serves the phone handoff ([`PhoneHandoff`]): the device
+//! list, release to the peer and take-back.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::claims::{DeviceClaims, HoldOffs};
+use super::claims::{DeviceClaims, HeldOff, HoldOffs};
 use super::link::Link;
 use crate::device::{DeviceEntry, DeviceId, DeviceIds};
 use crate::handoff::phone::{self, PhoneHandoff};
 use crate::handoff::{Action, DeviceOp, HandoffManager, Outcome, Role, Timeouts};
 use crate::message::{DeviceEvent, PHONE_HANDOFF_VERSION};
-use crate::{DeviceAddress, DeviceControl, DeviceError, DeviceInfo, DeviceKind, HandoffId, Message, Reason};
+use crate::{DeviceAddress, DeviceControl, DeviceError, DeviceInfo, DeviceKind, HandoffId, Message, PeerId, Reason};
 
 /// Which way a locally started handoff goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +51,7 @@ pub enum RunnerEvent {
     /// The peer started a handoff and this side went along.
     Started { id: HandoffId, address: DeviceAddress, role: Role },
     Finished(Finished),
-    /// The peer's answer to a `DeviceQuery`.
+    /// The peer's answer to a device query (`DeviceState` or `DeviceThere`).
     DeviceState { address: DeviceAddress, paired: bool, connected: bool },
     Phone(PhoneEvent),
 }
@@ -68,49 +69,31 @@ enum Waiting {
     List,
     Release { id: HandoffId, device: DeviceId },
     Connect { id: HandoffId, device: DeviceId },
+    /// A report for a request this session does not know: it may be for a
+    /// hold-off of another session of this computer.
+    Report { id: HandoffId, device: DeviceId, got: bool },
+    /// "Is this device paired with you, and connected there?"
+    Where { device: DeviceId },
 }
 
 /// The phone handoff of this session (`None` over a version 1 link).
 struct Phone {
     ids: DeviceIds,
     machine: PhoneHandoff,
-    holdoffs: HoldOffs,
-    /// What this session registered in `holdoffs`.
-    held: BTreeSet<DeviceAddress>,
+    peer: PeerId,
+    /// The devices this session keeps away, and the request that asked
+    /// for it, as registered in the node's [`HoldOffs`].
+    held: BTreeMap<DeviceAddress, HandoffId>,
     waiting: Vec<Waiting>,
     /// A worker is reading the device list.
     reading: bool,
-    owner: u64,
+    /// The devices of the `DeviceWhere` questions this session sent, to
+    /// read the answers.
+    asked: BTreeMap<DeviceId, DeviceAddress>,
 }
 
-impl Phone {
-    /// Keeps the registry in step with the machine: a hold-off that
-    /// started is registered, one that ended is released, and one that
-    /// another session ended is forgotten here. Returns what to tell the
-    /// peer about the last kind.
-    fn sync_hold_offs(&mut self) -> Vec<phone::Action> {
-        let held: BTreeSet<DeviceAddress> = self.machine.held_off().collect();
-        let ended: Vec<DeviceAddress> = self.held.difference(&held).copied().collect();
-        for address in ended {
-            self.holdoffs.release(address, self.owner);
-            self.held.remove(&address);
-        }
-        let mut actions = Vec::new();
-        for address in held {
-            if self.held.contains(&address) {
-                if !self.holdoffs.is_ours(address, self.owner) {
-                    actions.extend(self.machine.supersede(address));
-                    self.held.remove(&address);
-                }
-            } else if self.holdoffs.set(address, self.owner) {
-                self.held.insert(address);
-            } else {
-                actions.extend(self.machine.supersede(address));
-            }
-        }
-        actions
-    }
-}
+/// A device call that waits for the device claim.
+type Deferred = (HandoffId, DeviceAddress, DeviceOp);
 
 pub struct Runner {
     pub link: Link,
@@ -120,8 +103,11 @@ pub struct Runner {
     results_rx: Receiver<DeviceResult>,
     in_flight: BTreeMap<DeviceAddress, usize>,
     claims: DeviceClaims,
+    holdoffs: HoldOffs,
     owner: u64,
     claimed: BTreeSet<DeviceAddress>,
+    /// Phone handoff calls that could not start: another session holds the device.
+    deferred: Vec<Deferred>,
     phone: Option<Phone>,
     events: Vec<RunnerEvent>,
     started: Instant,
@@ -147,8 +133,10 @@ impl Runner {
             results_rx,
             in_flight: BTreeMap::new(),
             claims,
+            holdoffs: HoldOffs::new(),
             owner,
             claimed: BTreeSet::new(),
+            deferred: Vec::new(),
             phone: None,
             events: Vec::new(),
             started: Instant::now(),
@@ -157,22 +145,26 @@ impl Runner {
         }
     }
 
-    /// Serves the phone handoff over this link, sharing the hold-offs of
-    /// the node (`docs/phone-handoff.md`, section 6.2). Nothing happens
-    /// over a version 1 link or before the handshake: an older peer never
-    /// sees the version 2 messages.
+    /// Shares the hold-offs of the node with this runner, and serves the
+    /// phone handoff over its link (`docs/phone-handoff.md`, section 6.2).
+    /// The phone handoff needs a version 2 link and the handshake done:
+    /// an older peer never sees the version 2 messages. The shared
+    /// hold-offs matter for every link: a Mac-to-Mac handoff that takes a
+    /// device ends a hold-off of any session, whatever protocol version
+    /// it speaks.
     pub fn phone_handoff(mut self, holdoffs: HoldOffs, timeouts: Timeouts, timings: phone::Timings) -> Self {
+        self.holdoffs = holdoffs;
         if self.link.version() >= PHONE_HANDOFF_VERSION {
             if let Some(peer) = self.link.peer() {
                 let ids = DeviceIds::new(&peer.key);
                 self.phone = Some(Phone {
                     machine: PhoneHandoff::new(ids.clone(), timeouts, timings),
                     ids,
-                    holdoffs,
-                    held: BTreeSet::new(),
+                    peer: peer.id,
+                    held: BTreeMap::new(),
                     waiting: Vec::new(),
                     reading: false,
-                    owner: self.owner,
+                    asked: BTreeMap::new(),
                 });
             }
         }
@@ -186,7 +178,7 @@ impl Runner {
     /// Nothing running, nothing to wait for. A hold-off keeps the runner
     /// busy after the link is gone, so that it still runs its window.
     pub fn is_quiet(&self) -> bool {
-        self.manager.is_idle() && self.in_flight.is_empty() && self.phone.as_ref().is_none_or(|p| p.machine.is_idle() && !p.reading && p.waiting.is_empty())
+        self.manager.is_idle() && self.in_flight.is_empty() && self.deferred.is_empty() && self.phone.as_ref().is_none_or(|p| p.machine.is_idle() && !p.reading && p.waiting.is_empty())
     }
 
     pub fn link_lost(&self) -> bool {
@@ -202,6 +194,25 @@ impl Runner {
     pub fn send(&mut self, message: &Message) {
         if !self.link_lost {
             let _ = self.link.send(message);
+        }
+    }
+
+    /// Asks the peer where these devices are: by opaque id over a version
+    /// 2 session, so that no address crosses it; by address over version
+    /// 1, which has no ids.
+    pub fn query_devices(&mut self, addresses: &[DeviceAddress]) {
+        if self.link_lost {
+            return;
+        }
+        for &address in addresses {
+            match self.phone.as_mut() {
+                Some(phone) => {
+                    let device = phone.ids.id(address);
+                    phone.asked.insert(device, address);
+                    self.send(&Message::DeviceWhere { device });
+                }
+                None => self.send(&Message::DeviceQuery { address }),
+            }
         }
     }
 
@@ -246,7 +257,8 @@ impl Runner {
         }
     }
 
-    /// Runs a device call on a worker thread and reports it back.
+    /// Runs a device call on a worker thread and reports it back. Callers
+    /// hold the device claim for it.
     fn spawn_op(&mut self, id: HandoffId, address: DeviceAddress, op: DeviceOp) {
         *self.in_flight.entry(address).or_default() += 1;
         let devices = Arc::clone(&self.devices);
@@ -264,10 +276,44 @@ impl Runner {
         for action in actions {
             match action {
                 phone::Action::Send(message) => self.send(&message),
-                phone::Action::Device { id, address, op } => self.spawn_op(id, address, op),
+                phone::Action::Device { id, address, op } => self.start_phone_call(id, address, op),
                 phone::Action::Finished { id, address, request, outcome } => {
                     self.events.push(RunnerEvent::Phone(PhoneEvent::Finished { id, address, request, outcome }));
                 }
+            }
+        }
+    }
+
+    /// A device call of the phone handoff runs under the device claim, as
+    /// any other. While another session holds the claim the call waits;
+    /// it starts when the claim is free, unless the machine forgot it.
+    fn start_phone_call(&mut self, id: HandoffId, address: DeviceAddress, op: DeviceOp) {
+        if self.claims.try_claim(address, self.owner) {
+            self.claimed.insert(address);
+            self.spawn_op(id, address, op);
+        } else {
+            self.deferred.push((id, address, op));
+        }
+    }
+
+    fn run_deferred(&mut self) {
+        let waiting = std::mem::take(&mut self.deferred);
+        for (id, address, op) in waiting {
+            // Forgotten: the machine dropped the request. Given up: its
+            // deadline passed while it waited, so nothing was done.
+            let (live, given_up) = match self.phone.as_ref().and_then(|p| p.machine.address_of(id)) {
+                Some(found) if found == address => (true, self.phone.as_ref().is_some_and(|p| p.machine.abandoned(id))),
+                _ => (false, false),
+            };
+            if !live {
+                continue;
+            }
+            if given_up {
+                let now = self.now_ms();
+                let actions = self.phone.as_mut().map(|p| p.machine.on_device_result(id, address, op, Err(DeviceError::Unsupported), now)).unwrap_or_default();
+                self.apply_phone(actions);
+            } else {
+                self.start_phone_call(id, address, op);
             }
         }
     }
@@ -283,17 +329,19 @@ impl Runner {
     /// A message of the peer that needs the device list: answer it when
     /// the list is read (one read at a time).
     fn phone_ask(&mut self, waiting: Waiting) {
-        self.with_phone(|runner, phone| {
-            phone.waiting.push(waiting);
-            if phone.reading {
-                return;
-            }
-            phone.reading = true;
-            let devices = Arc::clone(&runner.devices);
-            let tx = runner.results_tx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(DeviceResult::List(devices.paired_devices()));
-            });
+        self.with_phone(|runner, phone| runner.ask(phone, waiting));
+    }
+
+    fn ask(&mut self, phone: &mut Phone, waiting: Waiting) {
+        phone.waiting.push(waiting);
+        if phone.reading {
+            return;
+        }
+        phone.reading = true;
+        let devices = Arc::clone(&self.devices);
+        let tx = self.results_tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(DeviceResult::List(devices.paired_devices()));
         });
     }
 
@@ -318,11 +366,15 @@ impl Runner {
                                 let devices = DeviceEntry::list(&phone.ids, &list);
                                 replies.push(Message::Devices { problem: None, devices });
                             }
+                            Waiting::Where { device } => replies.push(match phone.ids.resolve(&list, device) {
+                                Some(info) => Message::DeviceThere { device, paired: info.paired, connected: info.connected },
+                                None => Message::DeviceThere { device, paired: false, connected: false },
+                            }),
                             Waiting::Release { id, device } => match phone.ids.resolve(&list, device) {
                                 None => replies.push(refuse(id, device, Reason::UnknownDevice)),
                                 Some(info) => {
                                     let name = info.name.clone();
-                                    if runner.phone_request(phone, id, info.address, device, phone::Request::Release, &mut replies) {
+                                    if runner.phone_request(phone, id, info.address, device, phone::Request::Release) {
                                         started.push((id, info.address, phone::Request::Release, name));
                                     }
                                 }
@@ -331,17 +383,22 @@ impl Runner {
                                 None => replies.push(refuse(id, device, Reason::UnknownDevice)),
                                 Some(info) => {
                                     let name = info.name.clone();
-                                    if runner.phone_request(phone, id, info.address, device, phone::Request::Connect, &mut replies) {
+                                    if runner.phone_request(phone, id, info.address, device, phone::Request::Connect) {
                                         started.push((id, info.address, phone::Request::Connect, name));
                                     }
                                 }
                             },
+                            Waiting::Report { id, device, got } => {
+                                if let Some(info) = phone.ids.resolve(&list, device) {
+                                    runner.phone_foreign_report(phone, id, info.address, got);
+                                }
+                            }
                         }
                     }
                 }
                 // Without the list nothing can be resolved. Every request
-                // is refused; a list request gets no answer (the peer asks
-                // again).
+                // is refused; a list or location request gets no answer
+                // (the peer asks again).
                 Err(_) => {
                     for w in waiting {
                         if let Waiting::Release { id, device } | Waiting::Connect { id, device } = w {
@@ -359,19 +416,19 @@ impl Runner {
 
     /// Starts a release or a take-back of `address` for the peer. False
     /// (and a reply queued) when another handoff has the device.
-    fn phone_request(&mut self, phone: &mut Phone, id: HandoffId, address: DeviceAddress, device: DeviceId, request: phone::Request, replies: &mut Vec<Message>) -> bool {
+    fn phone_request(&mut self, phone: &mut Phone, id: HandoffId, address: DeviceAddress, device: DeviceId, request: phone::Request) -> bool {
         // A release is already running while the device is held off, on
         // this session or on another one.
-        let refused = request == phone::Request::Release && (phone.machine.is_held_off(address) || phone.holdoffs.is_held_off(address));
+        let refused = request == phone::Request::Release && (phone.machine.is_held_off(address) || self.holdoffs.is_held_off(address));
         if refused || !self.claims.try_claim(address, self.owner) {
-            replies.push(Message::DeviceEvent { id, device, event: DeviceEvent::Failed, reason: Some(Reason::Busy) });
+            self.send(&Message::DeviceEvent { id, device, event: DeviceEvent::Failed, reason: Some(Reason::Busy) });
             self.events.push(RunnerEvent::Phone(PhoneEvent::Finished { id, address, request, outcome: phone::Outcome::Failed(Reason::Busy) }));
             return false;
         }
         // A take-back ends any hold-off: another session's here in the
         // registry, this session's own in the machine.
         if request == phone::Request::Connect && !phone.machine.is_held_off(address) {
-            phone.holdoffs.take_any(address);
+            self.holdoffs.take_any(address);
         }
         self.claimed.insert(address);
         let now = self.now_ms();
@@ -385,21 +442,44 @@ impl Runner {
 
     /// `ReleaseReport`: the peer has the device, or gave it up.
     fn phone_report(&mut self, id: HandoffId, device: DeviceId, got: bool) {
-        self.with_phone(|runner, phone| {
-            // The request must be this session's, for that device.
-            if !phone.machine.address_of(id).is_some_and(|a| phone.ids.id(a) == device) {
-                return;
+        self.with_phone(|runner, phone| match phone.machine.address_of(id) {
+            Some(address) if phone.ids.id(address) == device => {
+                let actions = phone.machine.report(id, got, runner.now_ms());
+                runner.apply_phone(actions);
             }
-            let actions = phone.machine.report(id, got, runner.now_ms());
-            runner.apply_phone(actions);
+            // Not this session's request: it may be the peer's hold-off on
+            // another session of this computer, which has to be found by
+            // the device.
+            _ => runner.ask(phone, Waiting::Report { id, device, got }),
         });
     }
 
-    /// A Mac-to-Mac handoff takes `address`: its hold-off ends, here and
-    /// in the registry.
+    /// A report for a request this session does not know. It counts only
+    /// for a hold-off of this peer, with that request id, that another
+    /// session of this computer still keeps; then it has the effect it
+    /// would have had there (`docs/phone-handoff.md`, section 6.2).
+    fn phone_foreign_report(&mut self, phone: &mut Phone, id: HandoffId, address: DeviceAddress, got: bool) {
+        match self.holdoffs.get(address) {
+            Some(held) if held.peer == phone.peer && held.request == id => {}
+            _ => return,
+        }
+        // The hold-off ends here, whatever the report says.
+        self.holdoffs.take_any(address);
+        if got {
+            self.events.push(RunnerEvent::Phone(PhoneEvent::Finished { id, address, request: phone::Request::Release, outcome: phone::Outcome::MovedToPeer }));
+            return;
+        }
+        // The peer gave up: reconnect the device from this session, and
+        // tell the peer here (the old link is gone).
+        let actions = phone.machine.resume_rollback(id, address, self.now_ms());
+        self.apply_phone(actions);
+    }
+
+    /// Another handoff takes `address` (Mac to Mac): its hold-off ends,
+    /// here and in the registry.
     fn end_hold_off(&mut self, address: DeviceAddress) {
+        self.holdoffs.take_any(address);
         self.with_phone(|runner, phone| {
-            phone.holdoffs.take_any(address);
             let actions = phone.machine.cancel(address);
             runner.apply_phone(actions);
         });
@@ -411,7 +491,7 @@ impl Runner {
     fn phone_step(&mut self) {
         self.with_phone(|runner, phone| {
             let now = runner.now_ms();
-            let mut actions = phone.sync_hold_offs();
+            let mut actions = phone.sync_hold_offs(&runner.holdoffs, runner.owner);
             for address in phone.machine.polls_due(now).collect::<Vec<_>>() {
                 let connected = runner.devices.device(address).map(|d| d.connected).unwrap_or(false);
                 actions.extend(phone.machine.observed(address, connected, now));
@@ -439,6 +519,7 @@ impl Runner {
         self.received += 1;
         let now = self.now_ms();
         match message {
+            // The version 1 exchange of device locations.
             Message::DeviceQuery { address } => {
                 let reply = match self.devices.device(address) {
                     Ok(info) => Message::DeviceState { address, paired: info.paired, connected: info.connected },
@@ -447,6 +528,14 @@ impl Runner {
                 self.send(&reply);
             }
             Message::DeviceState { address, paired, connected } => self.events.push(RunnerEvent::DeviceState { address, paired, connected }),
+            // The version 2 exchange, by opaque id.
+            Message::DeviceWhere { device } => self.phone_ask(Waiting::Where { device }),
+            Message::DeviceThere { device, paired, connected } => {
+                let asked = self.phone.as_mut().and_then(|p| p.asked.remove(&device));
+                if let Some(address) = asked {
+                    self.events.push(RunnerEvent::DeviceState { address, paired, connected });
+                }
+            }
             Message::Ping { token } => self.send(&Message::Pong { token }),
             Message::Bye => self.lose_link(),
             Message::DeviceList => self.phone_ask(Waiting::List),
@@ -496,7 +585,7 @@ impl Runner {
                         told.extend(phone.machine.on_device_result(id, address, op, result, runner.now_ms()));
                         // A hold-off that starts now is registered before the
                         // peer hears of it, so another session can end it.
-                        synced.extend(phone.sync_hold_offs());
+                        synced.extend(phone.sync_hold_offs(&runner.holdoffs, runner.owner));
                     });
                     // The device call is over: the claim is free before the
                     // peer hears its result (another session may act on it).
@@ -525,6 +614,7 @@ impl Runner {
         let now = self.now_ms();
         let actions = self.manager.tick(now);
         self.apply(actions);
+        self.run_deferred();
         self.phone_step();
         self.release_idle_claims();
         std::mem::take(&mut self.events)
@@ -569,6 +659,51 @@ impl Runner {
             }
         }
         result
+    }
+}
+
+impl Phone {
+    /// Keeps the registry in step with the machine: a hold-off that
+    /// started is registered, one that ended is released, and one that
+    /// another session ended is forgotten here. Returns what to tell the
+    /// peer about the last kind.
+    fn sync_hold_offs(&mut self, holdoffs: &HoldOffs, owner: u64) -> Vec<phone::Action> {
+        let held: BTreeMap<DeviceAddress, HandoffId> = self.machine.holds().collect();
+        let ended: Vec<DeviceAddress> = self.held.keys().filter(|a| !held.contains_key(*a)).copied().collect();
+        for address in ended {
+            holdoffs.release(address, owner);
+            self.held.remove(&address);
+        }
+        let mut actions = Vec::new();
+        for (address, request) in held {
+            match self.held.get(&address).copied() {
+                Some(_) if !holdoffs.is_ours(address, owner) => {
+                    // Another session's request ended this hold-off.
+                    actions.extend(self.machine.supersede(address));
+                    self.held.remove(&address);
+                }
+                // The machine's request for the device changed: the
+                // registry follows.
+                Some(known) if known != request => {
+                    if holdoffs.replace(address, HeldOff { owner, peer: self.peer, request }) {
+                        self.held.insert(address, request);
+                    } else {
+                        actions.extend(self.machine.supersede(address));
+                        self.held.remove(&address);
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    let off = HeldOff { owner, peer: self.peer, request };
+                    if holdoffs.set(address, off) {
+                        self.held.insert(address, request);
+                    } else {
+                        actions.extend(self.machine.supersede(address));
+                    }
+                }
+            }
+        }
+        actions
     }
 }
 

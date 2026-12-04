@@ -697,10 +697,14 @@ impl Inner {
             RunnerEvent::Phone(PhoneEvent::Finished { id, address, request, outcome }) => {
                 // A late device call may correct an outcome that was
                 // already reported: the record follows.
+                // A late device call corrects an outcome that was already
+                // reported; a hold-off that another request ended does not
+                // undo that.
+                let correction = matches!(outcome, phone::Outcome::MovedToPeer | phone::Outcome::BackHere | phone::Outcome::Nowhere);
                 match state.phone_handoffs.iter_mut().find(|h| h.id == id) {
                     // A request sent twice is refused as busy the second
                     // time; the first one still runs.
-                    Some(_) if outcome == phone::Outcome::Failed(Reason::Busy) => {}
+                    Some(h) if h.outcome.is_some() && (!correction || h.outcome == Some(outcome)) => {}
                     Some(h) => {
                         h.request = request;
                         h.outcome = Some(outcome);
@@ -882,11 +886,7 @@ fn session_loop(inner: Arc<Inner>, peer: PeerId, serial: u64, link: Link, rx: Re
                     let result = runner.start(id, address, kind, plan);
                     inner.set_running(id, result);
                 }
-                Ok(Command::Query(addresses)) => {
-                    for address in addresses {
-                        runner.send(&Message::DeviceQuery { address });
-                    }
-                }
+                Ok(Command::Query(addresses)) => runner.query_devices(&addresses),
                 Ok(Command::Ping(token)) => runner.send(&Message::Ping { token }),
                 Ok(Command::Close) => runner.close(),
                 Err(TryRecvError::Empty) => break,
@@ -902,7 +902,7 @@ fn session_loop(inner: Arc<Inner>, peer: PeerId, serial: u64, link: Link, rx: Re
         for event in runner.step(wait) {
             if let RunnerEvent::Finished(f) = &event {
                 // The device moved: ask the peer where it is now.
-                runner.send(&Message::DeviceQuery { address: f.address });
+                runner.query_devices(&[f.address]);
             }
             inner.on_event(peer, event);
         }

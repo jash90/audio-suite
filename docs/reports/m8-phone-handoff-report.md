@@ -12,13 +12,12 @@ iPhone side is T3B, and the live test of the Mac side needs the user.**
 
 ## Gates (this branch)
 
-- `cargo test --workspace`: 1169 passed, 0 failed, 6 ignored (5 that were
+- `cargo test --workspace`: 1176 passed, 0 failed, 6 ignored (5 that were
   ignored before, and the phone simulator, which needs a running node). Of
-  `peer-link`'s 151 tests, 35 are
-  new here: the machine 16, the node 11, the loopback flow 1, messages 2,
-  the connection's version check 2, device ids and the list 2, the
-  hold-off registry 1. `suite-desktop-core` has 3 new tests and
-  `suite-desktop-gpui` 1.
+  `peer-link`'s 158 tests, 42 are new here: the machine 17, the node 17,
+  the loopback flow 1, messages 2, the connection's version check 2,
+  device ids and the list 2, the hold-off registry 1. `suite-desktop-core`
+  has 3 new tests and `suite-desktop-gpui` 1.
 - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings.
 - `scripts/check-targets.sh`: all ok. `peer-link` with `net` builds for the
   five targets, `aarch64-apple-ios` among them, so the protocol layer is
@@ -34,19 +33,27 @@ iPhone side is T3B, and the live test of the Mac side needs the user.**
   Mac state machine (section 6), security (section 7), failure modes
   (section 8), and the open live-test questions (section 9).
 - **Protocol, peer-link version 2** (`crates/peer-link/src/message.rs`,
-  `connection.rs`): six messages (`DeviceList`, `Devices`, `ReleaseToMe`,
-  `ReleaseReport`, `ConnectThere`, `DeviceEvent`), the reason
-  `UnknownDevice`, devices named by an opaque id (`DeviceId`, `DeviceIds`,
-  `DeviceEntry` in `device.rs`). A version 1 session carries none of them,
-  in either direction; older phones and Macs keep working at version 1.
+  `connection.rs`): eight messages (`DeviceList`, `Devices`, `ReleaseToMe`,
+  `ReleaseReport`, `ConnectThere`, `DeviceEvent`, `DeviceWhere`,
+  `DeviceThere`) and the reason `UnknownDevice`. Devices are named by an
+  opaque id (`DeviceId`, `DeviceIds`, `DeviceEntry` in `device.rs`). A
+  version 1 session carries none of them, in either direction; older
+  phones and Macs keep working at version 1. Over a version 2 session no
+  address crosses the wire at all: the exchange with which Macs learn
+  where their devices are goes by the same opaque id (`DeviceWhere`/
+  `DeviceThere`).
 - **Mac side**:
   - `peer_link::handoff::phone::PhoneHandoff`: the state machine (release,
     hold-off with re-disconnect, window restart and cap, give-up rollback,
     take-back, late results of timed-out calls), sans I/O and clock-free.
   - `net::Runner` serves it per session: device list reads on a worker
-    thread, id resolution, connection polls, deadlines; `net::HoldOffs`
-    keeps hold-offs across sessions; `net::Node` records each request for
-    the UI (`NodeSnapshot::phone_handoffs`).
+    thread, id resolution, connection polls, deadlines; every device call
+    runs under the device claim. `net::HoldOffs` keeps hold-offs across
+    sessions, with the peer and the request that asked for them, so that a
+    hold-off outlives a dropped link, a newer session can end it, and a
+    report of the phone is served by whichever session receives it;
+    `net::Node` records each request for the UI
+    (`NodeSnapshot::phone_handoffs`).
   - `suite peer listen` serves the phone handoff too, and `suite peer
     pair` prints its port.
 - **UI**: `PeersView::phone_activity` in `suite-desktop-core::handoff` (one
@@ -65,7 +72,7 @@ the hold-off window is a `NodeConfig` field, not a user setting.
 
 ## Tests (no hardware)
 
-- `peer-link`, the machine (`handoff/phone/tests.rs`, 16 tests on a virtual
+- `peer-link`, the machine (`handoff/phone/tests.rs`, 17 tests on a virtual
   clock): release and report; re-disconnect when the device comes back
   (and not while a call runs); window restart and hard cap; a disconnect
   that hangs (timeout, late success reconnects, a report meanwhile wins, a
@@ -75,7 +82,7 @@ the hold-off window is a `NodeConfig` field, not a user setting.
   back (ok, not paired, refused, unknown, timeout with a late success);
   take-back ends a hold-off; one request per device; reports for other
   requests; another handoff or session ends a hold-off; the peer is told by
-  opaque id.
+  opaque id; a rollback resumed on another session connects and reports.
 - `peer-link`, messages and connection: round trips, bounds of a device
   list, what an event must carry, the version of each message, a version 1
   session carries no version 2 message in either direction, a version 2
@@ -85,7 +92,7 @@ the hold-off window is a `NodeConfig` field, not a user setting.
   resolution by enumeration, text form; the list is sorted, bounded and
   never shows an address.
 - `peer-link`, `net::node` (a node with fake devices and a raw "phone"
-  link over the in-memory transport, 11 tests): the list by opaque id
+  link over the in-memory transport, 17 tests): the list by opaque id
   without addresses; a release with two returns and a report; a hold-off
   that ends by itself; a give-up report with and without a reconnect; a
   take-back, an unknown id, a not-paired device; a release of a device that
@@ -93,8 +100,14 @@ the hold-off window is a `NodeConfig` field, not a user setting.
   a version 1 phone cannot send the message); a report must name its
   request and its device; a second release during a hold-off is busy,
   whichever session asks; a hold-off outlives its
-  session and a new request supersedes it; a Mac-to-Mac handoff ends a
-  phone hold-off.
+  session and a new request supersedes it; a give-up report on the new
+  session reconnects the device and a got report ends the hold-off as
+  moved; a re-disconnect that is running holds the device claim; a
+  reconnect that waits for that claim runs once it is free, and one that
+  waits past its deadline is reported `Nowhere` and never runs; a
+  Mac-to-Mac handoff ends a phone hold-off, also over a version 1 link.
+  The phone helper fails on any `DeviceQuery`: a version 2 session must
+  not carry an address.
 - `peer-link`, `net::flows`: list, release, report and take-back over
   loopback TCP through `serve`.
 - `suite-desktop-core`: one line per request, every end reported as what it
@@ -120,7 +133,8 @@ does exactly these steps and can be copied.
 | Pair (the Mac shows a code) | `peer_link::connection::LocalPeer::new(id, name)`, `peer_link::Mode::PairInitiator { code: OneTimeCode::parse("123456")? }`, `peer_link::net::Link::connect(&socket_addrs, local, mode, entropy)?`, `link.establish(Duration::from_secs(10))?` → `(PeerRecord, paired)`; save the record with `KeyStore::put_peer`. |
 | Open a session | `Mode::SessionInitiator { expected: record }`, then `establish`; `link.version()` is the negotiated version (`peer_link::message::PHONE_HANDOFF_VERSION` is the first that has the phone handoff). Below it, the phone says the Mac needs an update and sends nothing of the following. |
 | Send | `peer_link::Message::{DeviceList, ReleaseToMe { id, device }, ReleaseReport { id, device, got }, ConnectThere { id, device }}`; ids are `peer_link::HandoffId([u8; 16])` from the OS RNG, devices `peer_link::DeviceId` as the Mac lists them. |
-| Receive | `link.recv(timeout)` → `Message::Devices { problem, devices: Vec<DeviceEntry> }`, `Message::DeviceEvent { id, device, event: DeviceEvent, reason }`. Answer `Message::DeviceQuery { address }` with `Message::DeviceState { address, paired: false, connected: false }` and `Message::Ping { token }` with `Message::Pong { token }` (the Mac drops a silent link after 15 s). |
+| Receive | `link.recv(timeout)` → `Message::Devices { problem, devices: Vec<DeviceEntry> }`, `Message::DeviceEvent { id, device, event: DeviceEvent, reason }`. |
+| Answer | `Message::DeviceWhere { device }` with `Message::DeviceThere { device, paired: false, connected: false }` (a phone has no devices) and `Message::Ping { token }` with `Message::Pong { token }`; the Mac drops a silent link after 15 s. No message of a version 2 session carries an address. |
 | Events to act on | `DeviceEvent::Released` (the Mac let go: start layers 2 and 3), `KeptAway` (it came back to the Mac and was sent away again), `HoldOffEnded` (final: the Mac no longer keeps it away), `BackOnMac` and `Nowhere` (final, after `got: false`), `Connected` (final, answer to a take-back), `Failed(reason)` (final). |
 | Tests on the phone side | `peer_link::net::{memory_pair, Transport}` and `peer_link::entropy::TestEntropy` (feature `test-support`) for an in-memory Mac; `peer_link::device::FakeDevices` to stand in for the Mac's Bluetooth. |
 | Bindings | `crates/suite-ffi` (UniFFI 0.33, `scripts/build-suitecore.sh` builds the XCFramework for `aarch64-apple-ios` and `aarch64-apple-ios-sim`): a client object with list, release, report and take-back, and an event callback for `Devices` and `DeviceEvent`. |
@@ -196,6 +210,7 @@ Read first:
 | M8 | Mac app (GUI) with `AUDIO_SUITE_PEER_DRY_RUN=1`, "Move Bluetooth devices" on, `suite peer listen` stopped; the simulator (paired in M1) against the app's port; repeat M3 and M6 | **needs the GUI app, so the user runs it**: after M3 the Activity feed has one line "Test Headphones moved to Phone simulator" (with a report) or "… released for Phone simulator" (without); after M6 one line "…: back on this Mac"; while a request runs there is no line, and the line does not repeat |
 | M9 | While M4 runs (hold-off on): a second simulator process with `PHONE_SIM_RELEASE=<same device>`; then one with `PHONE_SIM_CONNECT=<same device>` | the release gets `event Failed … busy with another handoff` and the first hold-off goes on (the first simulator's link is closed by the Mac, since the newer session replaces it); the take-back gets `Connected` and the device stays "connected" on the Mac. In the app's Activity feed: "Test Headphones no longer kept off this Mac", then "Test Headphones: back on this Mac" |
 | M10 | An unpaired phone (a simulator with a fresh, empty `PHONE_SIM_DIR` and no code to pair) | it has no key and gets no session; `suite peer listen` on the Mac logs nothing. Covered by the unit test `only_a_paired_phone_gets_to_ask`; there is no command to try by hand |
+| M11 | Dry run: start a release as in M3 (without a report), note the request id printed with `event Released`, stop that simulator with Ctrl-C while the hold-off runs; then `PHONE_SIM_RELEASE=<same device> PHONE_SIM_REPORT_FOR=<that request id> PHONE_SIM_REPORT=gave-up sim` | the new session gets `event BackOnMac` (the Mac reconnects the device from there), then nothing: the old session's hold-off is over. With `PHONE_SIM_REPORT=got`: no event, and in the app's Activity feed the line reads "moved to Phone simulator" |
 
 ### With real devices (no dry run; headphones paired with the Mac)
 
@@ -220,7 +235,7 @@ Read first:
 | T5 | Headphones that do not come (switched off): the hint | the hint appears after a few seconds; one tap opens Settings (or the route picker); connecting them there ends the move as moved | P6, P7 |
 | T6 | Give up in the app | the Mac reconnects them; the app says back on the Mac, or connected nowhere | P4 |
 | T7 | Back on the Mac | as R5, started from the phone | P3 |
-| T8 | Lock the phone right after the tap | the move still completes: the Mac's hold-off runs its window although the session is gone; when the app returns it shows the truth | — |
+| T8 | Lock the phone right after the tap | the move still completes: the Mac's hold-off runs its window although the session is gone; when the app returns it shows the truth. Give up in the app after such a drop: the headphones are reconnected to the Mac although the release's session is gone | — |
 | T9 | With the Mac streaming to the phone, and with it not streaming | same behaviour | — |
 | T10 | On the Mac, start a Mac-to-Mac handoff of the device during the phone's hold-off | the handoff wins; the phone gets `HoldOffEnded`; the device is not sent away again | — |
 | T11 | An iPhone whose app still speaks version 1 (an old build) | no phone handoff; the app says the Mac needs an update; Mac-to-Mac handoffs keep working | — |
@@ -238,7 +253,9 @@ Read first:
   stays connected: since every return restarts the window, a dry-run
   hold-off runs to its cap (four windows, two minutes) and records about
   240 calls. Harmless, but it is what M3 and M4 show.
-- **Two sessions, one device.** A request on a new session ends an old
-  session's hold-off before the old one can poll again; a re-disconnect
-  that the old session had already started cannot be stopped and is
-  refused as `busy` for the new request if it is still running.
+- **Two sessions, one device.** The Mac keeps one session per peer; a newer
+  one replaces the older. A hold-off of the replaced session runs on until
+  its window ends or a newer request ends it; a report of the phone is
+  served by the session that receives it. A device call that is already
+  running cannot be stopped: a request that arrives meanwhile is refused
+  `busy`, and a phone call that needs the device waits for it.

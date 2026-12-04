@@ -473,6 +473,8 @@ const PHONE_KEY: [u8; 32] = [7; 32];
 /// Long enough for a loaded host to get through a release with two
 /// returns; short enough not to slow the tests down.
 const HOLD_OFF_MS: u64 = 4_000;
+/// A reconnect that has time to wait for the claim (three seconds).
+const RECLAIM_OF_TESTS: u64 = 15_000;
 
 fn timings(hold_off_ms: u64) -> phone::Timings {
     phone::Timings { hold_off_ms, poll_ms: 50 }
@@ -500,6 +502,9 @@ fn mac_with_phone(connected: bool, hold_off_ms: u64, extra: Vec<DeviceInfo>, pee
 struct PhoneLink {
     link: Link,
     key: PairingKey,
+    /// `DeviceQuery` messages: they carry an address, which a phone must
+    /// never be sent.
+    address_leaks: usize,
 }
 
 /// Opens a session to the Mac as the paired phone, over the in-memory
@@ -512,7 +517,7 @@ fn open_phone(mac: &Side, key: PairingKey, max_version: u8, seed: u64) -> PhoneL
     local.max_version = max_version;
     let mut link = Link::start(Box::new(to_mac), local, Mode::SessionInitiator { expected: record }, Box::new(TestEntropy::new(seed))).unwrap();
     link.establish(WAIT).unwrap();
-    PhoneLink { link, key }
+    PhoneLink { link, key, address_leaks: 0 }
 }
 
 impl PhoneLink {
@@ -525,18 +530,22 @@ impl PhoneLink {
     }
 
     /// Reads one message. The Mac asks now and then where its devices are
-    /// (`DeviceQuery`; a phone has none) and pings when the link is quiet.
-    /// Both are answered and not reported.
+    /// (`DeviceWhere`, by opaque id: a phone has none) and pings when the
+    /// link is quiet. Both are answered and not reported. The version 1
+    /// question, which carries an address, must not arrive.
     fn read(&mut self, timeout: Duration) -> Option<Message> {
         let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.link.recv(left).unwrap() {
-                Some(Message::DeviceQuery { address }) => {
-                    self.send(&Message::DeviceState { address, paired: false, connected: false });
+                Some(Message::DeviceWhere { device }) => {
+                    self.send(&Message::DeviceThere { device, paired: false, connected: false });
                 }
                 Some(Message::Ping { token }) => {
                     self.send(&Message::Pong { token });
+                }
+                Some(Message::DeviceQuery { .. }) => {
+                    self.address_leaks += 1;
                 }
                 other => return other,
             }
@@ -558,6 +567,19 @@ impl PhoneLink {
             }
             assert!(Instant::now() < deadline, "timed out waiting for {what}; read {read:?}");
         }
+    }
+
+    /// What arrives while `how_long` passes, with the Mac's questions and
+    /// pings answered on the way (a link that stays silent is dropped).
+    fn idle_for(&mut self, how_long: Duration) -> Vec<Message> {
+        let deadline = Instant::now() + how_long;
+        let mut read = Vec::new();
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            if let Some(message) = self.read(left) {
+                read.push(message);
+            }
+        }
+        read
     }
 
     /// What arrives within a moment.
@@ -623,6 +645,7 @@ fn a_phone_lists_the_mac_devices_by_opaque_id() {
     assert!(!text.contains("53:0"), "no address leaves the Mac: {text}");
     assert!(mac.devices.calls().is_empty(), "reading the list changes nothing");
     assert!(phone.quiet().is_empty());
+    assert_eq!(phone.address_leaks, 0, "a version 2 session carries no address, not even in a device query");
     mac.node.shutdown();
 }
 
@@ -859,6 +882,218 @@ fn a_second_release_during_a_hold_off_is_busy_whatever_the_session() {
     assert!(mac.devices.is_connected(PHONES));
     eventually("the release ended", || phone_done(&mac, release) == Some(phone::Outcome::Interrupted));
     mac.node.shutdown();
+}
+
+#[test]
+fn a_give_up_report_on_a_new_session_reconnects_the_device() {
+    let (mac, key) = mac_with_phone(true, 6_000, vec![], vec![]);
+    let mut first = open_phone(&mac, key.clone(), PROTOCOL_VERSION, 87);
+    let release = HandoffId([0xba; 16]);
+    first.release(release);
+    // The phone's link drops; the headphones come back and are sent away.
+    first.link.close();
+    drop(first);
+    mac.devices.connect(PHONES).unwrap();
+    eventually("kept away after the link is gone", || !mac.devices.is_connected(PHONES));
+    std::thread::sleep(Duration::from_millis(300));
+
+    // The phone is back and says it gave up, on the new session.
+    let mut second = open_phone(&mac, key.clone(), PROTOCOL_VERSION, 88);
+    second.send(&Message::ReleaseReport { id: release, device: second.id(PHONES), got: false });
+    let read = second.until("back on the Mac", |m| event_is(m, DeviceEvent::BackOnMac));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::BackOnMac, None)]);
+    assert!(mac.devices.is_connected(PHONES));
+    eventually("back here", || phone_done(&mac, release) == Some(phone::Outcome::BackHere));
+    // No more re-disconnects, past a poll and beyond.
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(mac.devices.is_connected(PHONES));
+    assert_eq!(mac.devices.calls().iter().filter(|c| c.starts_with("disconnect")).count(), 2);
+
+    // A report for another request, or another device, is still ignored.
+    let stray = HandoffId([0xbb; 16]);
+    second.send(&Message::ReleaseReport { id: stray, device: second.id(PHONES), got: false });
+    let left = second.quiet();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(phone_done(&mac, stray).is_none());
+    mac.node.shutdown();
+}
+
+#[test]
+fn a_got_report_on_a_new_session_ends_the_hold_off_as_moved() {
+    let (mac, key) = mac_with_phone(true, 6_000, vec![], vec![]);
+    let mut first = open_phone(&mac, key.clone(), PROTOCOL_VERSION, 89);
+    let release = HandoffId([0xbc; 16]);
+    first.release(release);
+    first.link.close();
+    drop(first);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut second = open_phone(&mac, key, PROTOCOL_VERSION, 90);
+    second.send(&Message::ReleaseReport { id: release, device: second.id(PHONES), got: true });
+    eventually("moved to the phone", || phone_done(&mac, release) == Some(phone::Outcome::MovedToPeer));
+    // The hold-off ended: the device may connect here again and stays.
+    mac.devices.connect(PHONES).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(mac.devices.is_connected(PHONES));
+    assert!(second.quiet().is_empty(), "the phone knows; nothing is sent");
+    mac.node.shutdown();
+}
+
+/// Disconnects slowly, so a call is still running when another session
+/// asks for the device. `started` counts the calls that began.
+struct SlowDisconnect {
+    inner: Arc<FakeDevices>,
+    started: Arc<AtomicU64>,
+    delay: Duration,
+}
+
+impl DeviceControl for SlowDisconnect {
+    fn paired_devices(&self) -> Result<Vec<DeviceInfo>, DeviceError> {
+        self.inner.paired_devices()
+    }
+    fn device(&self, address: DeviceAddress) -> Result<DeviceInfo, DeviceError> {
+        self.inner.device(address)
+    }
+    fn connect(&self, address: DeviceAddress) -> Result<(), DeviceError> {
+        self.inner.connect(address)
+    }
+    fn disconnect(&self, address: DeviceAddress) -> Result<(), DeviceError> {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(self.delay);
+        self.inner.disconnect(address)
+    }
+}
+
+#[test]
+fn a_return_disconnect_holds_the_device_claim() {
+    let fake = Arc::new(FakeDevices::new([headphones(true)]));
+    let started = Arc::new(AtomicU64::new(0));
+    let key = PairingKey(PHONE_KEY);
+    let store = Arc::new(MemoryKeyStore::new());
+    store.put_peer(&PeerRecord { id: PHONE, name: "iPhone".into(), key: key.clone() }).unwrap();
+    let slow = Arc::new(SlowDisconnect { inner: fake.clone(), started: started.clone(), delay: Duration::from_millis(3_000) });
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut cfg = config(LOW, "Laptop", slow, store);
+    cfg.phone_timings = timings(HOLD_OFF_MS);
+    let mac = Side { node: Node::start(cfg, listener).unwrap(), devices: fake, store: Arc::new(MemoryKeyStore::new()) };
+    let mut first = open_phone(&mac, key.clone(), PROTOCOL_VERSION, 91);
+    let release = HandoffId([0xbd; 16]);
+    // The first disconnect takes a while too; the Mac answers when it is done.
+    first.send(&Message::ReleaseToMe { id: release, device: first.id(PHONES) });
+    let read = first.until("released", |m| event_is(m, DeviceEvent::Released));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::Released, None)]);
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    // The headphones page back: the re-disconnect is running when the
+    // phone, on a newer session, asks for the device back.
+    mac.devices.connect(PHONES).unwrap();
+    eventually("the re-disconnect started", || started.load(Ordering::SeqCst) == 2);
+    let mut second = open_phone(&mac, key, PROTOCOL_VERSION, 92);
+    let back = HandoffId([0xbe; 16]);
+    second.send(&Message::ConnectThere { id: back, device: second.id(PHONES) });
+    let read = second.until("busy", |m| event_is(m, DeviceEvent::Failed));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::Failed, Some(Reason::Busy))], "{read:?}");
+    eventually("refused as busy", || phone_done(&mac, back) == Some(phone::Outcome::Failed(Reason::Busy)));
+    mac.node.shutdown();
+}
+
+/// A Mac whose disconnects take three seconds, the headphones, and the
+/// paired phone: the re-disconnect of a hold-off is then still running
+/// when a second session of the phone reports the release as given up.
+fn mac_with_slow_disconnect(reclaim_ms: u64) -> (Side, PairingKey, Arc<AtomicU64>) {
+    let fake = Arc::new(FakeDevices::new([headphones(true)]));
+    let started = Arc::new(AtomicU64::new(0));
+    let key = PairingKey(PHONE_KEY);
+    let store = Arc::new(MemoryKeyStore::new());
+    store.put_peer(&PeerRecord { id: PHONE, name: "iPhone".into(), key: key.clone() }).unwrap();
+    let slow = Arc::new(SlowDisconnect { inner: fake.clone(), started: started.clone(), delay: Duration::from_millis(3_000) });
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut cfg = config(LOW, "Laptop", slow, store);
+    cfg.phone_timings = timings(HOLD_OFF_MS);
+    cfg.timeouts.reclaim_ms = reclaim_ms;
+    let node = Node::start(cfg, listener).unwrap();
+    (Side { node, devices: fake, store: Arc::new(MemoryKeyStore::new()) }, key, started)
+}
+
+#[test]
+fn a_rollback_that_waits_for_the_claim_runs_once_it_is_free() {
+    let (mac, key, started) = mac_with_slow_disconnect(RECLAIM_OF_TESTS);
+    let mut first = open_phone(&mac, key.clone(), PROTOCOL_VERSION, 94);
+    let release = HandoffId([0xc1; 16]);
+    first.send(&Message::ReleaseToMe { id: release, device: first.id(PHONES) });
+    first.until("released", |m| event_is(m, DeviceEvent::Released));
+    // The headphones page back: the re-disconnect runs (and holds the
+    // device) when the phone gives up on a newer session.
+    mac.devices.connect(PHONES).unwrap();
+    eventually("the re-disconnect started", || started.load(Ordering::SeqCst) == 2);
+    let mut second = open_phone(&mac, key, PROTOCOL_VERSION, 95);
+    second.send(&Message::ReleaseReport { id: release, device: second.id(PHONES), got: false });
+    let read = second.until("back on the Mac", |m| event_is(m, DeviceEvent::BackOnMac) || event_is(m, DeviceEvent::Nowhere));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::BackOnMac, None)], "the reconnect waited for the re-disconnect, then ran: {read:?}");
+    assert!(mac.devices.is_connected(PHONES));
+    // The release, the page-back the test makes, the re-disconnect, and
+    // the reconnect once, after the re-disconnect.
+    assert_eq!(mac.devices.calls(), vec![format!("disconnect {PHONES}"), format!("connect {PHONES}"), format!("disconnect {PHONES}"), format!("connect {PHONES}")]);
+    eventually("back here", || phone_done(&mac, release) == Some(phone::Outcome::BackHere));
+    mac.node.shutdown();
+}
+
+#[test]
+fn a_rollback_that_waits_too_long_is_reported_nowhere_and_never_runs() {
+    let (mac, key, started) = mac_with_slow_disconnect(500);
+    let mut first = open_phone(&mac, key.clone(), PROTOCOL_VERSION, 96);
+    let release = HandoffId([0xc2; 16]);
+    first.send(&Message::ReleaseToMe { id: release, device: first.id(PHONES) });
+    first.until("released", |m| event_is(m, DeviceEvent::Released));
+    mac.devices.connect(PHONES).unwrap();
+    eventually("the re-disconnect started", || started.load(Ordering::SeqCst) == 2);
+    let mut second = open_phone(&mac, key, PROTOCOL_VERSION, 97);
+    second.send(&Message::ReleaseReport { id: release, device: second.id(PHONES), got: false });
+    // Half a second of waiting is the reconnect's whole budget.
+    let read = second.until("nowhere", |m| event_is(m, DeviceEvent::Nowhere));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::Nowhere, None)]);
+    eventually("nowhere", || phone_done(&mac, release) == Some(phone::Outcome::Nowhere));
+    // The claim frees three seconds later: the given-up reconnect is not
+    // run after all, and nothing more is said.
+    // Three and a half seconds: the claim frees, the given-up reconnect
+    // is not run after all, and nothing more is said.
+    let left = second.idle_for(Duration::from_millis(3_500));
+    assert!(left.is_empty(), "{left:?}");
+    assert!(!mac.devices.is_connected(PHONES));
+    // The release, the page-back the test makes, the re-disconnect.
+    assert_eq!(mac.devices.calls(), vec![format!("disconnect {PHONES}"), format!("connect {PHONES}"), format!("disconnect {PHONES}")]);
+    mac.node.shutdown();
+}
+
+#[test]
+fn a_mac_to_mac_handoff_over_a_version_1_link_ends_a_phone_hold_off() {
+    let (mac, key) = mac_with_phone(true, 6_000, vec![], vec![PeerRecord { id: HIGH, name: "Desk".into(), key: PairingKey(PHONE_KEY) }]);
+    // A Desk Mac that still speaks version 1.
+    let desk_store = Arc::new(MemoryKeyStore::new());
+    desk_store.put_peer(&PeerRecord { id: LOW, name: "Laptop".into(), key: PairingKey(PHONE_KEY) }).unwrap();
+    let desk_devices = Arc::new(FakeDevices::new([headphones(false)]));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut cfg = config(HIGH, "Desk", desk_devices.clone(), desk_store.clone());
+    cfg.local.max_version = 1;
+    let desk = Side { node: Node::start(cfg, listener).unwrap(), devices: desk_devices, store: desk_store };
+    mac.node.set_addresses(HIGH, desk.addr());
+    desk.node.set_addresses(LOW, mac.addr());
+    eventually("online", || online(&mac, HIGH) && online(&desk, LOW));
+
+    let mut phone = open_phone(&mac, key, PROTOCOL_VERSION, 93);
+    let release = HandoffId([0xbf; 16]);
+    phone.release(release);
+    desk.devices.connect(PHONES).unwrap();
+    let given = desk.node.start_handoff(LOW, PHONES, Plan::Give).unwrap();
+    assert_eq!(desk.node.wait_handoff(given, WAIT).unwrap().state, HandoffState::Done(Outcome::Moved));
+    assert!(mac.devices.is_connected(PHONES));
+    // The hold-off ended with the handoff, although that session speaks
+    // version 1: it would have struck by now.
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(mac.devices.is_connected(PHONES));
+    let read = phone.until("the hold-off ended", |m| event_is(m, DeviceEvent::HoldOffEnded));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::HoldOffEnded, None)]);
+    eventually("the release ended", || phone_done(&mac, release) == Some(phone::Outcome::Interrupted));
+    mac.node.shutdown();
+    desk.node.shutdown();
 }
 
 #[test]

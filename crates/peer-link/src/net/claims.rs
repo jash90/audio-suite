@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::DeviceAddress;
+use crate::{DeviceAddress, HandoffId, PeerId};
 
 /// Which session (by owner number) works on which device.
 #[derive(Debug, Clone, Default)]
@@ -46,38 +46,67 @@ impl DeviceClaims {
     }
 }
 
-/// Which session (by owner number) keeps a device from connecting here
-/// after a phone handoff released it (`docs/phone-handoff.md`, section
-/// 6.2). A hold-off outlives its session's link, since that session's
-/// thread finishes it; so a new session that gets a request for the
-/// device must be able to end it.
+/// Who keeps a device from connecting here after a phone handoff
+/// released it: the session (by its serial), the peer that asked and its
+/// request id. A report of the peer names the request, so it can be
+/// served by whatever session receives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldOff {
+    pub owner: u64,
+    pub peer: PeerId,
+    pub request: HandoffId,
+}
+
+/// Which session keeps which device from connecting here after a phone
+/// handoff released it (`docs/phone-handoff.md`, section 6.2). A hold-off
+/// outlives its session's link, since that session's thread finishes it;
+/// so a newer session must be able to end it, and to serve the peer's
+/// report for it.
 #[derive(Debug, Clone, Default)]
-pub struct HoldOffs(Arc<Mutex<BTreeMap<DeviceAddress, u64>>>);
+pub struct HoldOffs(Arc<Mutex<BTreeMap<DeviceAddress, HeldOff>>>);
 
 impl HoldOffs {
     pub fn new() -> Self {
         Self::default()
     }
 
-    fn map(&self) -> MutexGuard<'_, BTreeMap<DeviceAddress, u64>> {
+    fn map(&self) -> MutexGuard<'_, BTreeMap<DeviceAddress, HeldOff>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// `owner` holds `address` off; false when another session does.
-    pub fn set(&self, address: DeviceAddress, owner: u64) -> bool {
+    /// Session `held.owner` holds `address` off (replacing what it held
+    /// there before); false when another session does.
+    pub fn set(&self, address: DeviceAddress, held: HeldOff) -> bool {
         let mut map = self.map();
         match map.get(&address) {
-            Some(&holder) => holder == owner,
+            Some(current) => current.owner == held.owner,
             None => {
-                map.insert(address, owner);
+                map.insert(address, held);
                 true
             }
         }
     }
 
+    /// Replaces what `owner` holds `address` off with; false when another
+    /// session holds it.
+    pub fn replace(&self, address: DeviceAddress, held: HeldOff) -> bool {
+        let mut map = self.map();
+        if map.get(&address).is_some_and(|current| current.owner == held.owner) {
+            map.insert(address, held);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Who holds `address` off.
+    pub fn get(&self, address: DeviceAddress) -> Option<HeldOff> {
+        self.map().get(&address).copied()
+    }
+
     /// True while `owner` is the one holding `address` off.
     pub fn is_ours(&self, address: DeviceAddress, owner: u64) -> bool {
-        self.map().get(&address) == Some(&owner)
+        self.map().get(&address).is_some_and(|held| held.owner == owner)
     }
 
     /// True while any session holds `address` off.
@@ -85,16 +114,15 @@ impl HoldOffs {
         self.map().contains_key(&address)
     }
 
-    /// Ends the hold-off of `address`, whoever holds it; true when there
-    /// was one.
-    pub fn take_any(&self, address: DeviceAddress) -> bool {
-        self.map().remove(&address).is_some()
+    /// Ends the hold-off of `address`, whoever holds it; what was held.
+    pub fn take_any(&self, address: DeviceAddress) -> Option<HeldOff> {
+        self.map().remove(&address)
     }
 
     /// Ends the hold-off of `address` if `owner` holds it.
     pub fn release(&self, address: DeviceAddress, owner: u64) {
         let mut map = self.map();
-        if map.get(&address) == Some(&owner) {
+        if map.get(&address).is_some_and(|held| held.owner == owner) {
             map.remove(&address);
         }
     }
@@ -121,20 +149,26 @@ mod tests {
     #[test]
     fn a_hold_off_belongs_to_one_session_until_any_session_ends_it() {
         let a = DeviceAddress([0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]);
+        let phone = PeerId([0x30; 16]);
+        let by = |owner: u64, request: u8| HeldOff { owner, peer: phone, request: HandoffId([request; 16]) };
         let holds = HoldOffs::new();
         let shared = holds.clone();
-        assert!(holds.set(a, 1));
+        assert!(holds.set(a, by(1, 0xa1)));
         assert!(shared.is_held_off(a));
-        assert!(!shared.set(a, 2), "one session at a time");
+        assert_eq!(shared.get(a), Some(by(1, 0xa1)), "the request and the peer are on record for a later report");
+        assert!(!shared.set(a, by(2, 0xa2)), "one session at a time");
+        assert!(!shared.replace(a, by(2, 0xa2)), "only the holder replaces");
+        assert!(shared.replace(a, by(1, 0xa3)));
+        assert_eq!(shared.get(a), Some(by(1, 0xa3)));
         assert!(holds.is_ours(a, 1) && !shared.is_ours(a, 2));
         shared.release(a, 2);
         assert!(holds.is_ours(a, 1), "only the holder releases");
         // A new request on another session ends the old hold-off.
-        assert!(shared.take_any(a));
+        assert_eq!(shared.take_any(a), Some(by(1, 0xa3)));
         assert!(!holds.is_ours(a, 1));
-        assert!(!shared.take_any(a));
+        assert_eq!(shared.take_any(a), None);
         assert!(!holds.is_held_off(a));
-        assert!(shared.set(a, 2));
+        assert!(shared.set(a, by(2, 0xa2)));
         shared.release(a, 2);
         assert!(!holds.is_ours(a, 2));
         assert!(!holds.is_held_off(a));

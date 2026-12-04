@@ -154,13 +154,14 @@ fn a_hanging_disconnect_times_out_and_a_late_success_puts_the_device_back() {
     assert_eq!(endings(&out), vec![(Request::Release, Outcome::Failed(Reason::Timeout))]);
     // The call is still running: it blocks, though it was reported as over.
     assert!(m.is_busy(HP) && !m.is_held_off(HP));
+    assert!(m.abandoned(id(1)), "and its late result is still expected");
     assert_eq!(told(&m.connect(id(2), HP, RELEASE_MS + 1)), vec![(DeviceEvent::Failed, Some(Reason::Busy))]);
     // The disconnect lands after all: reconnect, as far as the peer knows it failed.
     assert_eq!(calls(&m.on_device_result(id(1), HP, DeviceOp::Disconnect, Ok(()), 9_000)), vec![DeviceOp::Connect]);
     let back = m.on_device_result(id(1), HP, DeviceOp::Connect, Ok(()), 9_500);
     assert_eq!(told(&back), vec![(DeviceEvent::BackOnMac, None)]);
     assert_eq!(endings(&back), vec![(Request::Release, Outcome::BackHere)]);
-    assert!(m.is_idle());
+    assert!(m.is_idle() && !m.abandoned(id(1)));
 
     // Unless the peer reports it has the device meanwhile.
     let mut m = machine(30_000, 500);
@@ -217,6 +218,15 @@ fn a_give_up_report_rolls_back() {
     assert_eq!(told(&lost), vec![(DeviceEvent::Nowhere, None)]);
     assert_eq!(endings(&lost), vec![(Request::Release, Outcome::Nowhere)]);
 
+    // A late failure after the deadline was already reported: nothing twice.
+    let mut m = machine(30_000, 500);
+    released(&mut m, id(1), 0);
+    m.report(id(1), false, 2_000);
+    let out = m.tick(2_000 + RECLAIM_MS);
+    assert_eq!(told(&out), vec![(DeviceEvent::Nowhere, None)]);
+    assert!(m.on_device_result(id(1), HP, DeviceOp::Connect, Err(DeviceError::Os(-1)), 20_000).is_empty());
+    assert!(m.is_idle());
+
     // The reconnect hangs: reported as nowhere, corrected if it lands.
     let mut m = machine(30_000, 500);
     released(&mut m, id(1), 0);
@@ -271,6 +281,23 @@ fn a_hanging_return_disconnect_ends_the_request() {
     let out = m.on_device_result(id(1), HP, DeviceOp::Disconnect, Err(DeviceError::Os(-1)), 600);
     assert_eq!(told(&out), vec![(DeviceEvent::Failed, Some(Reason::DeviceError))]);
     assert!(m.is_idle());
+}
+
+#[test]
+fn a_rollback_resumed_on_another_session_connects_and_reports() {
+    let mut m = machine(30_000, 500);
+    assert_eq!(calls(&m.resume_rollback(id(9), HP, 0)), vec![DeviceOp::Connect]);
+    assert!(m.is_busy(HP));
+    // While it runs, nothing else can start on the device.
+    assert_eq!(told(&m.connect(id(3), HP, 1)), vec![(DeviceEvent::Failed, Some(Reason::Busy))]);
+    let back = m.on_device_result(id(9), HP, DeviceOp::Connect, Ok(()), 300);
+    assert_eq!(told(&back), vec![(DeviceEvent::BackOnMac, None)]);
+    assert_eq!(endings(&back), vec![(Request::Release, Outcome::BackHere)]);
+    assert!(m.is_idle());
+    // A device this session already works on is left alone.
+    let mut m = machine(30_000, 500);
+    m.connect(id(4), HP, 0);
+    assert!(m.resume_rollback(id(9), HP, 1).is_empty());
 }
 
 #[test]

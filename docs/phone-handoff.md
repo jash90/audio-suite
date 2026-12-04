@@ -236,7 +236,7 @@ They carry no address.
 
 - This build speaks versions 1 and 2 (`PROTOCOL_VERSION = 2`,
   `MIN_PROTOCOL_VERSION = 1`) and advertises `v=2`.
-- Version 2 adds the six messages below and the reason `UnknownDevice`.
+- Version 2 adds the eight messages below and the reason `UnknownDevice`.
   The message set is fixed per version (`m8-spec.md`, section 4.5): a
   version 2 message in a version 1 session is a protocol error, and the
   connection refuses to send one into such a session. So an older phone or
@@ -256,9 +256,12 @@ A device is a 16-byte **device id**, not its Bluetooth address:
   phone can keep its LE link to it. Another pair (another phone, or a Mac)
   gets other ids for the same device.
 - The Mac resolves an id by computing the ids of its paired devices.
-- The address is in no version 2 message, no log line and no UI text. A
-  device without a name, or one whose "name" is its address, is listed as
-  "Bluetooth device".
+- The address is in no version 2 message, no log line and no UI text.
+  That includes the exchange with which Macs learn where their devices
+  are: over a version 1 session it is `DeviceQuery`/`DeviceState` by
+  address; over a version 2 session it is `DeviceWhere`/`DeviceThere` by
+  the same opaque id. A device without a name, or one whose "name" is its
+  address, is listed as "Bluetooth device".
 
 [Derived] This is privacy hygiene, not a security boundary: the session is
 authenticated and encrypted either way.
@@ -273,6 +276,8 @@ authenticated and encrypted either way.
 | `0x43` | `ReleaseReport` | `id [16]`, `device [16]`, `got u8` | peer: "I have it" (1) or "I give up" (0) |
 | `0x44` | `ConnectThere` | `id [16]`, `device [16]` | peer: "connect it there" |
 | `0x45` | `DeviceEvent` | `id [16]`, `device [16]`, `event u8`, `reason u8` (0, or a `Reason` code) | Mac: an answer, or a later change |
+| `0x46` | `DeviceWhere` | `device [16]` | either: "is it paired there, and connected?" |
+| `0x47` | `DeviceThere` | `device [16]`, `paired u8`, `connected u8` | the answer (an unknown id: 0, 0) |
 
 - `id` is the requester's 128-bit request id (as the `handoff_id` of the
   Mac-to-Mac handoff). Every event names the request it belongs to.
@@ -289,6 +294,10 @@ authenticated and encrypted either way.
   (not paired with the Mac) or 12.
 - The list is pulled, not pushed: the phone asks when it shows the screen
   and after each request.
+- `DeviceWhere`/`DeviceThere` replace `DeviceQuery`/`DeviceState` between
+  two peers of version 2, whoever they are, so that a phone never
+  receives an address, not even in a question. A phone answers "not
+  paired, not connected": it has no devices.
 
 ### 5.4 Rules [Derived]
 
@@ -296,7 +305,10 @@ authenticated and encrypted either way.
   with a running device call is answered `Failed(busy)`, and so is a
   release for a device that is held off, whichever of the Mac's sessions
   holds it off. The first request runs on.
-- **A request id is used once.** A report for a request the Mac does not
+- **A request id is used once.** A report must name the request and the
+  device. The Mac serves it on whichever session it arrives: the one that
+  started the release, or, when that session is gone, the one that
+  receives it (section 6.2). A report for a request the Mac does not
   know, or for another device, is ignored.
 - **The requester owns the outcome on its side.** The Mac's events tell
   what happened on the Mac; whether the headphones are on the phone is
@@ -360,17 +372,31 @@ with it. So:
 - A session's runner is not done while it holds a device off; its thread
   keeps polling and disconnecting until the window ends.
 - Hold-offs are registered per device for the whole node
-  (`net::HoldOffs`, next to the device claims). A request on a newer
-  session for the same device ends the older session's hold-off, which
-  the older session notices before its next poll. Without this, a
-  replacement session that just connected the device at the phone's
-  request would see it disconnected again by the old one.
+  (`net::HoldOffs`, next to the device claims), with the session, the peer
+  and the request that asked for it. A request on a newer session for the
+  same device ends the older session's hold-off, which the older session
+  notices before its next poll. Without this, a replacement session that
+  just connected the device at the phone's request would see it
+  disconnected again by the old one.
+- A `ReleaseReport` that arrives on a newer session is matched by peer,
+  request id and device against that registry, and has the effect it
+  would have had on the old session: `got: true` ends the hold-off as
+  moved; `got: false` reconnects the device from the new session, which
+  also sends `BackOnMac` or `Nowhere` (the old link is gone). The request's
+  line on the Mac ends as it would have.
+- A Mac-to-Mac handoff that takes the device ends the hold-off whatever
+  protocol version that session speaks.
 
 ### 6.3 Together with the Mac-to-Mac handoff
 
-- A device call of a phone request holds the device claim, as a
-  Mac-to-Mac handoff does; a handoff that wants the device meanwhile is
-  refused `busy`.
+- Every device call of a phone request holds the device claim, as a
+  Mac-to-Mac handoff does: the first disconnect, the re-disconnect of a
+  device that came back, and the reconnect after a give-up. A handoff
+  that wants the device meanwhile is refused `busy`. If another session
+  holds the claim when the phone handoff needs a call, the call waits
+  until the claim is free; if the call's deadline passes while it waits,
+  the request ends as it would after a timed-out call, and the call is
+  not run after all.
 - A hold-off alone holds no claim. A Mac-to-Mac handoff that takes the
   device ends it: the hold-off is dropped from the registry and the phone
   is told `HoldOffEnded` (the request ends as `Interrupted`).
@@ -453,7 +479,9 @@ hardware.
 | Disconnect does not return in 8 s | `Failed(timed out)`; if it lands later, the device is reconnected and `BackOnMac` follows | failed, then corrected |
 | Device comes back to the Mac | disconnected again, `KeptAway` (up to the cap) | nothing to do |
 | Phone silent, link gone | the hold-off runs its window, then `HoldOffEnded` (lost with the link) | on return: the device's state from a fresh list |
+| Phone reports on a newer session | `got: true`: the hold-off ends, the request is moved; `got: false`: the device is reconnected from that session, `BackOnMac` or `Nowhere` | as on the old session |
 | Phone gives up | reconnect: `BackOnMac`, or `Nowhere` | "back on the Mac", or "connect them in System Settings > Bluetooth" |
+| Another session's device call is running when the phone handoff needs one | the call waits for the claim; past its deadline it is reported as timed out and never runs | as a timed-out call |
 | Take-back: device refuses the page | `Failed(Bluetooth error)` | "pick the Mac on the headphones, or switch them off and on" |
 | Take-back: device not paired with the Mac | `Failed(not paired)` | "pair them with the Mac first" |
 | Mac app is off, or the Mac is asleep | no session | the phone says the Mac is not reachable |

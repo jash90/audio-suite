@@ -186,9 +186,15 @@ impl PhoneHandoff {
         self.devices.is_empty()
     }
 
-    /// The devices held off now.
-    pub fn held_off(&self) -> impl Iterator<Item = DeviceAddress> + '_ {
-        self.devices.iter().filter(|(_, e)| e.hold.is_some()).map(|(a, _)| *a)
+    /// The devices held off now, with the request that asked for each.
+    pub fn holds(&self) -> impl Iterator<Item = (DeviceAddress, HandoffId)> + '_ {
+        self.devices.iter().filter_map(|(a, e)| e.hold.map(|h| (*a, h.id)))
+    }
+
+    /// True when the device call of the request `id` was given up on,
+    /// because it did not return in time (its result is still welcome).
+    pub fn abandoned(&self, id: HandoffId) -> bool {
+        self.devices.values().any(|e| e.call.is_some_and(|c| c.id() == id && c.is_abandoned()))
     }
 
     /// The device of the request `id`.
@@ -323,13 +329,16 @@ impl PhoneHandoff {
                     }
                 }
             },
-            Call::Reclaim { .. } => {
+            Call::Reclaim { abandoned, .. } => {
                 self.devices.remove(&address);
                 match result {
+                    // Also after a timeout: the device is here after all.
                     Ok(()) => {
                         actions.push(self.notify(id, address, DeviceEvent::BackOnMac, None));
                         actions.push(finished(id, address, Request::Release, Outcome::BackHere));
                     }
+                    // `Nowhere` was said when the deadline passed.
+                    Err(_) if abandoned => {}
                     Err(_) => {
                         actions.push(self.notify(id, address, DeviceEvent::Nowhere, None));
                         actions.push(finished(id, address, Request::Release, Outcome::Nowhere));
@@ -355,6 +364,19 @@ impl PhoneHandoff {
             }
         }
         actions
+    }
+
+    /// The peer gave a release up on another session of this computer,
+    /// which no longer exists: reconnect the device here, as the release's
+    /// own session would have ([`Self::report`]). Does nothing when this
+    /// session works on the device already.
+    pub fn resume_rollback(&mut self, id: HandoffId, address: DeviceAddress, now: u64) -> Vec<Action> {
+        if self.devices.contains_key(&address) {
+            return vec![];
+        }
+        let call = Call::Reclaim { id, deadline: now + self.timeouts.reclaim_ms, abandoned: false };
+        self.devices.insert(address, Entry { hold: None, call: Some(call) });
+        vec![Action::Device { id, address, op: DeviceOp::Connect }]
     }
 
     /// What a read of the connection state of a held-off device found.

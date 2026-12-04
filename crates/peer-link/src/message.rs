@@ -254,6 +254,12 @@ pub enum Message {
     ConnectThere { id: HandoffId, device: DeviceId },
     /// An answer, or a later change, about an earlier request.
     DeviceEvent { id: HandoffId, device: DeviceId, event: DeviceEvent, reason: Option<Reason> },
+    /// "Is this device paired with you, and connected there?" The
+    /// id-version of `DeviceQuery`, so that no address crosses a version
+    /// 2 session.
+    DeviceWhere { device: DeviceId },
+    /// The answer to `DeviceWhere`.
+    DeviceThere { device: DeviceId, paired: bool, connected: bool },
     Bye,
 }
 
@@ -267,7 +273,9 @@ impl Message {
             | Message::ReleaseToMe { .. }
             | Message::ReleaseReport { .. }
             | Message::ConnectThere { .. }
-            | Message::DeviceEvent { .. } => PHONE_HANDOFF_VERSION,
+            | Message::DeviceEvent { .. }
+            | Message::DeviceWhere { .. }
+            | Message::DeviceThere { .. } => PHONE_HANDOFF_VERSION,
             _ => 1,
         }
     }
@@ -334,6 +342,12 @@ impl Message {
             }
             Message::DeviceEvent { id, device, event, reason } => {
                 w.u8(0x45).bytes(&id.0).bytes(&device.0).u8(event.code()).u8(reason.map_or(0, Reason::code));
+            }
+            Message::DeviceWhere { device } => {
+                w.u8(0x46).bytes(&device.0);
+            }
+            Message::DeviceThere { device, paired, connected } => {
+                w.u8(0x47).bytes(&device.0).u8(*paired as u8).u8(*connected as u8);
             }
             Message::Bye => {
                 w.u8(0x7f);
@@ -413,6 +427,8 @@ impl Message {
                 }
                 Message::DeviceEvent { id, device, event, reason }
             }
+            0x46 => Message::DeviceWhere { device: DeviceId(r.array()?) },
+            0x47 => Message::DeviceThere { device: DeviceId(r.array()?), paired: flag(r.u8()?)?, connected: flag(r.u8()?)? },
             0x7f => Message::Bye,
             _ => return Err(Error::Malformed("unknown message")),
         };
@@ -473,6 +489,8 @@ mod tests {
             Message::ConnectThere { id, device },
             Message::DeviceEvent { id, device, event: DeviceEvent::KeptAway, reason: None },
             Message::DeviceEvent { id, device, event: DeviceEvent::Failed, reason: Some(Reason::UnknownDevice) },
+            Message::DeviceWhere { device },
+            Message::DeviceThere { device, paired: true, connected: false },
             Message::Bye,
         ]
     }
@@ -487,7 +505,7 @@ mod tests {
     #[test]
     fn the_device_messages_need_version_2() {
         for m in all_messages() {
-            let expected = if matches!(m, Message::DeviceList | Message::Devices { .. } | Message::ReleaseToMe { .. } | Message::ReleaseReport { .. } | Message::ConnectThere { .. } | Message::DeviceEvent { .. }) {
+            let expected = if matches!(m, Message::DeviceList | Message::Devices { .. } | Message::ReleaseToMe { .. } | Message::ReleaseReport { .. } | Message::ConnectThere { .. } | Message::DeviceEvent { .. } | Message::DeviceWhere { .. } | Message::DeviceThere { .. }) {
                 PHONE_HANDOFF_VERSION
             } else {
                 1
