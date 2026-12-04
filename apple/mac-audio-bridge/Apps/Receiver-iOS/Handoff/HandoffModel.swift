@@ -15,8 +15,12 @@ import os
 /// Core Bluetooth, the audio session and the Rust engine sit behind
 /// protocols; the tests give the model fakes. Blocking calls of the client
 /// run off the main actor.
+///
+/// Everything it stores is `Sendable` (the platform objects are
+/// thread-safe behind their protocols), so the tasks that run those calls
+/// may refer back to the model and hop to the main actor with the result.
 @MainActor
-final class HandoffModel: ObservableObject {
+final class HandoffModel: ObservableObject, Sendable {
     /// Seconds after the Mac let go until the hint appears.
     static let hintDelay: TimeInterval = 8
 
@@ -52,11 +56,11 @@ final class HandoffModel: ObservableObject {
     private let linking: any HeadphoneLinking
     private let routes: any AudioRouteWatching
     private let linkStore: HeadphoneLinkStore
-    private let parsePeers: ([HandoffFoundMac]) -> [HandoffPeer]
+    private let parsePeers: @Sendable ([HandoffFoundMac]) -> [HandoffPeer]
     private let serviceType: String
     private let logger = Logger(subsystem: "dev.jash90.MacAudioBridge", category: "handoff")
     private var browser: (any PeerBrowsing)?
-    private let makeBrowser: (_ serviceType: String, _ onFound: @escaping @Sendable ([HandoffFoundMac]) -> Void, _ onStatus: @escaping @Sendable (HandoffBrowseStatus) -> Void) -> any PeerBrowsing
+    private let makeBrowser: @Sendable (_ serviceType: String, _ onFound: @escaping @Sendable ([HandoffFoundMac]) -> Void, _ onStatus: @escaping @Sendable (HandoffBrowseStatus) -> Void) -> any PeerBrowsing
     private var coordinator = MoveCoordinator(hintDelay: HandoffModel.hintDelay)
     private var tick: Task<Void, Never>?
     private var started = false
@@ -72,8 +76,8 @@ final class HandoffModel: ObservableObject {
     init(
         client: any HandoffClientProtocol, linking: any HeadphoneLinking, routes: any AudioRouteWatching,
         linkStore: HeadphoneLinkStore = HeadphoneLinkStore(), serviceType: String, hintDelay: TimeInterval = HandoffModel.hintDelay,
-        parsePeers: @escaping ([HandoffFoundMac]) -> [HandoffPeer],
-        makeBrowser: @escaping (_ serviceType: String, _ onFound: @escaping @Sendable ([HandoffFoundMac]) -> Void, _ onStatus: @escaping @Sendable (HandoffBrowseStatus) -> Void) -> any PeerBrowsing
+        parsePeers: @escaping @Sendable ([HandoffFoundMac]) -> [HandoffPeer],
+        makeBrowser: @escaping @Sendable (_ serviceType: String, _ onFound: @escaping @Sendable ([HandoffFoundMac]) -> Void, _ onStatus: @escaping @Sendable (HandoffBrowseStatus) -> Void) -> any PeerBrowsing
     ) {
         self.makeBrowser = makeBrowser
         self.client = client

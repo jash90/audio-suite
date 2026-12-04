@@ -8,7 +8,7 @@ import Foundation
 
 /// The audio route of this iPhone's session (layer 3): what plays now,
 /// and a call when it changes.
-protocol AudioRouteWatching: AnyObject {
+protocol AudioRouteWatching: AnyObject, Sendable {
     /// Called on a system thread when the route changes, and once at `start`.
     var onChange: (@Sendable ([RoutePort]) -> Void)? { get set }
     func currentPorts() -> [RoutePort]
@@ -36,7 +36,7 @@ struct HeadphonePeripheral: Equatable, Sendable, Identifiable {
 
 /// Core Bluetooth for layer 2, behind a protocol so the model can be
 /// tested without it.
-protocol HeadphoneLinking: AnyObject {
+protocol HeadphoneLinking: AnyObject, Sendable {
     var onState: (@Sendable (HeadphoneLinkState) -> Void)? { get set }
     /// The peripherals found while scanning (the newest list each time).
     var onFound: (@Sendable ([HeadphonePeripheral]) -> Void)? { get set }
@@ -51,7 +51,8 @@ protocol HeadphoneLinking: AnyObject {
 
 /// Which LE peripheral is which of the Mac's devices: picked once by the
 /// user, kept for the app.
-struct HeadphoneLinkStore {
+/// `UserDefaults` is thread-safe; the store has no other state.
+struct HeadphoneLinkStore: @unchecked Sendable {
     private static let key = "handoffHeadphoneLinks"
     private let defaults: UserDefaults
 
@@ -81,7 +82,7 @@ enum HandoffBrowseStatus: Equatable, Sendable {
 }
 
 /// Finds the Macs that advertise the peer-link service (`PeerBrowser`).
-protocol PeerBrowsing: AnyObject {
+protocol PeerBrowsing: AnyObject, Sendable {
     func start()
     func stop()
 }

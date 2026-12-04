@@ -21,14 +21,10 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use discovery::ServiceInstance;
-use peer_link::connection::LocalPeer;
 use peer_link::device::{DeviceEntry, DeviceId, DeviceKind};
 use peer_link::discovery::{parse_announcement, PEER_SERVICE_TYPE};
-use peer_link::net::{
-    BoxedEntropy, Client, ClientConfig, ClientError, ClientEvent, ClientListener, ClientSnapshot, ConnectionState,
-};
-use peer_link::store::local_id_or_create;
-use peer_link::{HandoffId, OsEntropy, Reason};
+use peer_link::net::{Client, ClientConfig, ClientError, ClientEvent, ClientListener, ClientSnapshot, ConnectionState};
+use peer_link::{HandoffId, Reason};
 
 /// Implemented by the app.
 #[uniffi::export(with_foreign)]
@@ -465,10 +461,15 @@ impl HandoffClient {
     }
 }
 
+/// The client as the app has it: this phone's identity and pairing keys
+/// in the keychain, and the OS random number generator.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn platform_config(name: String) -> Result<ClientConfig, HandoffError> {
+    use peer_link::connection::LocalPeer;
     use peer_link::keychain::KeychainStore;
-    use peer_link::store::StoreError;
+    use peer_link::net::BoxedEntropy;
+    use peer_link::store::{local_id_or_create, StoreError};
+    use peer_link::OsEntropy;
 
     let store = std::sync::Arc::new(KeychainStore::system());
     let id =
