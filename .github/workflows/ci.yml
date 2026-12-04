@@ -210,8 +210,9 @@ jobs:
     # GitHub-hosted on purpose: LeakSanitizer needs ptrace, which the
     # unprivileged self-hosted container lacks; leak detection stays on.
     # So the runner's preinstalled cargo-fuzz is not available here: it is
-    # restored from the cache and only installed on a cache miss. A
-    # preinstalled one is used as it is whenever the job finds one.
+    # restored from the cache and only installed on a cache miss. A preinstalled
+    # one is used when it is the pinned release, for the day the job runs where
+    # there is one.
     runs-on: ubuntu-24.04
     env:
       # The release to install on a cache miss (the latest one when this was
@@ -227,14 +228,15 @@ jobs:
         with:
           workspaces: crates/bridge-proto/fuzz
           cache-bin: false
-      - name: Look for a preinstalled cargo-fuzz
+      - name: Preinstalled cargo-fuzz of the pinned release, if any
         id: preinstalled
         run: |
-          if command -v cargo-fuzz >/dev/null; then
+          installed="$(cargo-fuzz --version 2>/dev/null | awk '{print $2}' || true)"
+          if [[ "$installed" == "$CARGO_FUZZ_VERSION" ]]; then
             echo "found=true" >> "$GITHUB_OUTPUT"
-            cargo fuzz --version
           else
             echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "preinstalled cargo-fuzz: ${installed:-none}; pinned: $CARGO_FUZZ_VERSION"
           fi
       - name: Restore cargo-fuzz
         id: cargo-fuzz-cache
