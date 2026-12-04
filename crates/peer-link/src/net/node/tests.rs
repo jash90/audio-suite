@@ -12,9 +12,11 @@ use crate::entropy::TestEntropy;
 use crate::net::transport::memory_pair;
 use crate::net::BoxedEntropy;
 use crate::connection::LocalPeer;
+use crate::handoff::phone;
+use crate::message::{DeviceEvent, PROTOCOL_VERSION};
 use crate::pairing::OneTimeCode;
 use crate::store::PairingKey;
-use crate::{DeviceError, MemoryKeyStore};
+use crate::{DeviceError, DeviceId, DeviceIds, MemoryKeyStore};
 
 const KB: DeviceAddress = DeviceAddress([0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]);
 const PHONES: DeviceAddress = DeviceAddress([0x00, 0x00, 0x5e, 0x00, 0x53, 0x02]);
@@ -458,4 +460,436 @@ fn a_move_left_on_a_replaced_session_runs_on_its_replacement() {
     assert!(a.devices.is_connected(PHONES) && !b.devices.is_connected(PHONES));
     a.node.shutdown();
     b.node.shutdown();
+}
+
+// ---- Phone handoff (`docs/phone-handoff.md`) -----------------------------
+//
+// The "phone" is a raw link that speaks the version 2 messages: an iPhone
+// does the same over its own peer-link client.
+
+const PHONE: PeerId = PeerId([0x30; 16]);
+const STRANGER: PeerId = PeerId([0x31; 16]);
+const PHONE_KEY: [u8; 32] = [7; 32];
+/// Long enough for a loaded host to get through a release with two
+/// returns; short enough not to slow the tests down.
+const HOLD_OFF_MS: u64 = 4_000;
+
+fn timings(hold_off_ms: u64) -> phone::Timings {
+    phone::Timings { hold_off_ms, poll_ms: 50 }
+}
+
+/// A Mac with `extra` devices next to the headphones, paired with a
+/// "phone" under `PHONE_KEY` and with `peers` (other Macs).
+fn mac_with_phone(connected: bool, hold_off_ms: u64, extra: Vec<DeviceInfo>, peers: Vec<PeerRecord>) -> (Side, PairingKey) {
+    let key = PairingKey(PHONE_KEY);
+    let store = Arc::new(MemoryKeyStore::new());
+    store.put_peer(&PeerRecord { id: PHONE, name: "iPhone".into(), key: key.clone() }).unwrap();
+    for peer in peers {
+        store.put_peer(&peer).unwrap();
+    }
+    let mut devices = vec![headphones(connected)];
+    devices.extend(extra);
+    let devices = Arc::new(FakeDevices::new(devices));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut cfg = config(LOW, "Laptop", devices.clone(), store.clone());
+    cfg.phone_timings = timings(hold_off_ms);
+    let node = Node::start(cfg, listener).unwrap();
+    (Side { node, devices, store }, key)
+}
+
+struct PhoneLink {
+    link: Link,
+    key: PairingKey,
+}
+
+/// Opens a session to the Mac as the paired phone, over the in-memory
+/// transport. `max_version` 1 plays an old build.
+fn open_phone(mac: &Side, key: PairingKey, max_version: u8, seed: u64) -> PhoneLink {
+    let (to_mac, from_phone) = memory_pair();
+    mac.node.accept(Box::new(from_phone));
+    let record = PeerRecord { id: LOW, name: "Laptop".into(), key: key.clone() };
+    let mut local = LocalPeer::new(PHONE, "iPhone");
+    local.max_version = max_version;
+    let mut link = Link::start(Box::new(to_mac), local, Mode::SessionInitiator { expected: record }, Box::new(TestEntropy::new(seed))).unwrap();
+    link.establish(WAIT).unwrap();
+    PhoneLink { link, key }
+}
+
+impl PhoneLink {
+    fn id(&self, address: DeviceAddress) -> DeviceId {
+        DeviceIds::new(&self.key).id(address)
+    }
+
+    fn send(&mut self, message: &Message) {
+        self.link.send(message).unwrap();
+    }
+
+    /// Reads one message. The Mac asks now and then where its devices are
+    /// (`DeviceQuery`; a phone has none) and pings when the link is quiet.
+    /// Both are answered and not reported.
+    fn read(&mut self, timeout: Duration) -> Option<Message> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.link.recv(left).unwrap() {
+                Some(Message::DeviceQuery { address }) => {
+                    self.send(&Message::DeviceState { address, paired: false, connected: false });
+                }
+                Some(Message::Ping { token }) => {
+                    self.send(&Message::Pong { token });
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// What arrived since the last read, plus everything up to and
+    /// including the first message `done` accepts.
+    fn until(&mut self, what: &str, done: impl Fn(&Message) -> bool) -> Vec<Message> {
+        let deadline = Instant::now() + WAIT;
+        let mut read = Vec::new();
+        loop {
+            if let Some(message) = self.read(Duration::from_millis(200)) {
+                let hit = done(&message);
+                read.push(message);
+                if hit {
+                    return read;
+                }
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}; read {read:?}");
+        }
+    }
+
+    /// What arrives within a moment.
+    fn quiet(&mut self) -> Vec<Message> {
+        let mut read = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(400);
+        while let Some(message) = self.read(deadline.saturating_duration_since(Instant::now())) {
+            read.push(message);
+        }
+        read
+    }
+
+    /// `ReleaseToMe` for the headphones, up to `Released`.
+    fn release(&mut self, id: HandoffId) -> Vec<Message> {
+        let device = self.id(PHONES);
+        self.send(&Message::ReleaseToMe { id, device });
+        self.until("released", |m| event_is(m, DeviceEvent::Released))
+    }
+}
+
+fn event_is(message: &Message, event: DeviceEvent) -> bool {
+    matches!(message, Message::DeviceEvent { event: e, .. } if *e == event)
+}
+
+/// The device events of the messages read, in order.
+fn events_of(read: &[Message]) -> Vec<(DeviceEvent, Option<Reason>)> {
+    read.iter().filter_map(|m| match m {
+        Message::DeviceEvent { event, reason, .. } => Some((*event, *reason)),
+        _ => None,
+    }).collect()
+}
+
+/// How the request `id` ended on the Mac.
+fn phone_done(mac: &Side, id: HandoffId) -> Option<phone::Outcome> {
+    mac.node.snapshot().phone_handoffs.iter().find(|h| h.id == id).and_then(|h| h.outcome)
+}
+
+#[test]
+fn a_phone_lists_the_mac_devices_by_opaque_id() {
+    let mut unnamed = headphones(false);
+    unnamed.address = DeviceAddress([0x00, 0x00, 0x5e, 0x00, 0x53, 0x03]);
+    unnamed.name = String::new();
+    unnamed.kind = DeviceKind::Other;
+    let mut by_address = unnamed.clone();
+    by_address.address = DeviceAddress([0x00, 0x00, 0x5e, 0x00, 0x53, 0x04]);
+    by_address.name = "00:00:5e:00:53:04".into();
+    let (mac, key) = mac_with_phone(true, HOLD_OFF_MS, vec![unnamed, by_address], vec![]);
+    let mut phone = open_phone(&mac, key, PROTOCOL_VERSION, 71);
+    assert_eq!(phone.link.version(), PROTOCOL_VERSION);
+    phone.send(&Message::DeviceList);
+    let read = phone.until("the list", |m| matches!(m, Message::Devices { .. }));
+    let Message::Devices { problem, devices } = &read[read.len() - 1] else { panic!("{read:?}") };
+    assert_eq!(*problem, None);
+    let shown: Vec<(&str, DeviceKind, bool)> = devices.iter().map(|d| (d.name.as_str(), d.kind, d.connected)).collect();
+    assert_eq!(shown, [("Bluetooth device", DeviceKind::Other, false), ("Bluetooth device", DeviceKind::Other, false), ("Test Headphones", DeviceKind::Audio, true)]);
+    let mut ids: Vec<DeviceId> = devices.iter().map(|d| d.id).collect();
+    ids.sort();
+    let mut expected: Vec<DeviceId> =
+        [PHONES, DeviceAddress([0x00, 0x00, 0x5e, 0x00, 0x53, 0x03]), DeviceAddress([0x00, 0x00, 0x5e, 0x00, 0x53, 0x04])].map(|a| phone.id(a)).to_vec();
+    expected.sort();
+    assert_eq!(ids, expected, "one id per paired device; two devices without a name keep their own");
+    let text = format!("{read:?}");
+    assert!(!text.contains("53:0"), "no address leaves the Mac: {text}");
+    assert!(mac.devices.calls().is_empty(), "reading the list changes nothing");
+    assert!(phone.quiet().is_empty());
+    mac.node.shutdown();
+}
+
+#[test]
+fn a_release_keeps_the_device_away_until_the_phone_has_it() {
+    let (mac, key) = mac_with_phone(true, HOLD_OFF_MS, vec![], vec![]);
+    let mut phone = open_phone(&mac, key, PROTOCOL_VERSION, 72);
+    let id = HandoffId([0xa1; 16]);
+    let read = phone.release(id);
+    assert_eq!(events_of(&read), vec![(DeviceEvent::Released, None)]);
+    assert_eq!(mac.devices.calls(), vec![format!("disconnect {PHONES}")]);
+    eventually("the Mac records the request", || mac.node.snapshot().phone_handoffs.iter().any(|h| h.id == id && h.outcome.is_none()));
+
+    // The headphones page the Mac again: disconnected once more, and again.
+    for _ in 0..2 {
+        mac.devices.connect(PHONES).unwrap();
+        let read = phone.until("kept away", |m| event_is(m, DeviceEvent::KeptAway));
+        assert_eq!(events_of(&read), vec![(DeviceEvent::KeptAway, None)]);
+        assert!(!mac.devices.is_connected(PHONES));
+    }
+    let disconnects = mac.devices.calls().iter().filter(|c| c.starts_with("disconnect")).count();
+    assert_eq!(disconnects, 3);
+
+    // The phone has them now: the hold-off ends with the report.
+    phone.send(&Message::ReleaseReport { id, device: phone.id(PHONES), got: true });
+    eventually("moved to the phone", || phone_done(&mac, id) == Some(phone::Outcome::MovedToPeer));
+    mac.devices.connect(PHONES).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(mac.devices.is_connected(PHONES), "nothing keeps it away any more");
+    let left = phone.quiet();
+    assert!(left.is_empty(), "the report is not answered: {left:?}");
+    mac.node.shutdown();
+}
+
+#[test]
+fn a_hold_off_ends_by_itself_when_the_phone_says_nothing() {
+    let (mac, key) = mac_with_phone(true, 1_000, vec![], vec![]);
+    let mut phone = open_phone(&mac, key, PROTOCOL_VERSION, 73);
+    let id = HandoffId([0xa2; 16]);
+    phone.release(id);
+    let read = phone.until("the hold-off ended", |m| event_is(m, DeviceEvent::HoldOffEnded));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::HoldOffEnded, None)]);
+    eventually("released without a report", || phone_done(&mac, id) == Some(phone::Outcome::Released));
+    // Afterwards the Mac takes the device back by itself if it pages.
+    mac.devices.connect(PHONES).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(mac.devices.is_connected(PHONES));
+    let snapshot = mac.node.snapshot();
+    let record = &snapshot.phone_handoffs[0];
+    assert_eq!((record.peer, record.peer_name.as_str(), record.device_name.as_str(), record.request), (PHONE, "iPhone", "Test Headphones", phone::Request::Release));
+    assert!(snapshot.handoffs.is_empty(), "no Mac-to-Mac handoff was involved");
+    mac.node.shutdown();
+}
+
+#[test]
+fn a_give_up_report_puts_the_device_back() {
+    let (mac, key) = mac_with_phone(true, HOLD_OFF_MS, vec![], vec![]);
+    let mut phone = open_phone(&mac, key, PROTOCOL_VERSION, 74);
+    let id = HandoffId([0xa3; 16]);
+    phone.release(id);
+    phone.send(&Message::ReleaseReport { id, device: phone.id(PHONES), got: false });
+    let read = phone.until("back on the Mac", |m| event_is(m, DeviceEvent::BackOnMac));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::BackOnMac, None)]);
+    assert!(mac.devices.is_connected(PHONES));
+    eventually("back here", || phone_done(&mac, id) == Some(phone::Outcome::BackHere));
+    mac.node.shutdown();
+
+    // The device does not answer the page: it may be connected nowhere.
+    let (mac, key) = mac_with_phone(true, HOLD_OFF_MS, vec![], vec![]);
+    mac.devices.fail_connect(PHONES, DeviceError::Os(-1));
+    let mut phone = open_phone(&mac, key, PROTOCOL_VERSION, 75);
+    phone.release(id);
+    phone.send(&Message::ReleaseReport { id, device: phone.id(PHONES), got: false });
+    let read = phone.until("nowhere", |m| event_is(m, DeviceEvent::Nowhere));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::Nowhere, None)]);
+    eventually("nowhere", || phone_done(&mac, id) == Some(phone::Outcome::Nowhere));
+    mac.node.shutdown();
+}
+
+#[test]
+fn a_take_back_connects_the_device_on_the_mac() {
+    let (mac, key) = mac_with_phone(false, HOLD_OFF_MS, vec![], vec![]);
+    let mut phone = open_phone(&mac, key, PROTOCOL_VERSION, 76);
+    let id = HandoffId([0xb1; 16]);
+    phone.send(&Message::ConnectThere { id, device: phone.id(PHONES) });
+    let read = phone.until("connected", |m| event_is(m, DeviceEvent::Connected));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::Connected, None)]);
+    assert!(mac.devices.is_connected(PHONES));
+    eventually("back here by request", || {
+        let snapshot = mac.node.snapshot();
+        snapshot.phone_handoffs.iter().any(|h| h.id == id && h.request == phone::Request::Connect && h.outcome == Some(phone::Outcome::BackHere))
+    });
+    // Unknown id: refused before anything is touched.
+    let unknown = HandoffId([0xb2; 16]);
+    phone.send(&Message::ConnectThere { id: unknown, device: DeviceId([0xee; 16]) });
+    let read = phone.until("unknown device", |m| event_is(m, DeviceEvent::Failed));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::Failed, Some(Reason::UnknownDevice))]);
+    assert_eq!(mac.devices.calls(), vec![format!("connect {PHONES}")]);
+    eventually("nothing to record for an unknown id", || mac.node.snapshot().phone_handoffs.len() == 1);
+    mac.node.shutdown();
+
+    // Not paired with the Mac.
+    let (mac, key) = mac_with_phone(false, HOLD_OFF_MS, vec![], vec![]);
+    mac.devices.fail_connect(PHONES, DeviceError::NotPaired);
+    let mut phone = open_phone(&mac, key, PROTOCOL_VERSION, 77);
+    phone.send(&Message::ConnectThere { id, device: phone.id(PHONES) });
+    let read = phone.until("not paired", |m| event_is(m, DeviceEvent::Failed));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::Failed, Some(Reason::NotPaired))]);
+    assert!(!mac.devices.is_connected(PHONES));
+    mac.node.shutdown();
+}
+
+#[test]
+fn a_release_of_a_device_that_is_not_here_is_refused() {
+    let (mac, key) = mac_with_phone(false, HOLD_OFF_MS, vec![], vec![]);
+    let mut phone = open_phone(&mac, key, PROTOCOL_VERSION, 78);
+    let id = HandoffId([0xa4; 16]);
+    phone.send(&Message::ReleaseToMe { id, device: phone.id(PHONES) });
+    let read = phone.until("not holder", |m| event_is(m, DeviceEvent::Failed));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::Failed, Some(Reason::NotHolder))]);
+    eventually("failed", || phone_done(&mac, id) == Some(phone::Outcome::Failed(Reason::NotHolder)));
+    assert!(mac.devices.calls().iter().all(|c| c.starts_with("disconnect")), "nothing is connected");
+    assert!(!mac.devices.is_connected(PHONES));
+    mac.node.shutdown();
+}
+
+#[test]
+fn only_a_paired_phone_gets_to_ask() {
+    let (mac, _) = mac_with_phone(true, HOLD_OFF_MS, vec![], vec![]);
+    // Not paired with the Mac: no session, so no command at all.
+    let (to_mac, from_stranger) = memory_pair();
+    mac.node.accept(Box::new(from_stranger));
+    let record = PeerRecord { id: LOW, name: "Laptop".into(), key: PairingKey([9; 32]) };
+    let mut stranger = Link::start(Box::new(to_mac), LocalPeer::new(STRANGER, "Stranger"), Mode::SessionInitiator { expected: record }, Box::new(TestEntropy::new(79))).unwrap();
+    assert!(stranger.establish(WAIT).is_err());
+    assert!(stranger.send(&Message::ReleaseToMe { id: HandoffId([0xc1; 16]), device: DeviceId([1; 16]) }).is_err());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(mac.devices.calls().is_empty() && mac.devices.is_connected(PHONES));
+    assert!(mac.node.snapshot().phone_handoffs.is_empty());
+
+    // An old build: a version 1 session, which carries no phone handoff.
+    let key = PairingKey(PHONE_KEY);
+    let mut old = open_phone(&mac, key, 1, 80);
+    assert_eq!(old.link.version(), 1);
+    assert!(old.link.send(&Message::ReleaseToMe { id: HandoffId([0xc2; 16]), device: DeviceId([1; 16]) }).is_err(), "a version 1 session carries no version 2 message");
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(mac.devices.calls().is_empty() && mac.devices.is_connected(PHONES));
+    mac.node.shutdown();
+}
+
+#[test]
+fn a_hold_off_outlives_its_session_and_a_new_request_supersedes_it() {
+    let (mac, key) = mac_with_phone(true, 6_000, vec![], vec![]);
+    let mut first = open_phone(&mac, key.clone(), PROTOCOL_VERSION, 81);
+    let release = HandoffId([0xa5; 16]);
+    first.release(release);
+    // The phone goes away (the app was suspended, the link dropped).
+    first.link.close();
+    drop(first);
+    // The hold-off still runs on the Mac.
+    mac.devices.connect(PHONES).unwrap();
+    eventually("kept away after the link is gone", || !mac.devices.is_connected(PHONES));
+    // Let the disconnect finish, so no device call is running.
+    std::thread::sleep(Duration::from_millis(400));
+
+    // The phone comes back and wants the device on the Mac.
+    let mut second = open_phone(&mac, key.clone(), PROTOCOL_VERSION, 82);
+    let back = HandoffId([0xb3; 16]);
+    second.send(&Message::ConnectThere { id: back, device: second.id(PHONES) });
+    let read = second.until("connected", |m| event_is(m, DeviceEvent::Connected) || event_is(m, DeviceEvent::Failed));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::Connected, None)], "{read:?}");
+    assert!(mac.devices.is_connected(PHONES));
+    // Longer than a poll: the old session's hold-off no longer touches it.
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(mac.devices.is_connected(PHONES));
+    eventually("back here", || phone_done(&mac, back) == Some(phone::Outcome::BackHere));
+    eventually("the release ended", || phone_done(&mac, release).is_some());
+    mac.node.shutdown();
+}
+
+#[test]
+fn a_report_must_name_its_request_and_its_device() {
+    let (mac, key) = mac_with_phone(true, HOLD_OFF_MS, vec![], vec![]);
+    let mut phone = open_phone(&mac, key, PROTOCOL_VERSION, 86);
+    let id = HandoffId([0xb4; 16]);
+    phone.release(id);
+    // A give-up for another request, or with another device id, is ignored.
+    phone.send(&Message::ReleaseReport { id: HandoffId([0xee; 16]), device: phone.id(PHONES), got: false });
+    phone.send(&Message::ReleaseReport { id, device: DeviceId([0xee; 16]), got: false });
+    let left = phone.quiet();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(!mac.devices.is_connected(PHONES), "a stray report does not reconnect the device");
+    assert!(mac.devices.calls().iter().all(|c| c.starts_with("disconnect")), "{:?}", mac.devices.calls());
+    // The right one is answered.
+    phone.send(&Message::ReleaseReport { id, device: phone.id(PHONES), got: false });
+    let read = phone.until("back on the Mac", |m| event_is(m, DeviceEvent::BackOnMac));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::BackOnMac, None)]);
+    assert!(mac.devices.is_connected(PHONES));
+    eventually("back here", || phone_done(&mac, id) == Some(phone::Outcome::BackHere));
+    mac.node.shutdown();
+}
+
+#[test]
+fn a_second_release_during_a_hold_off_is_busy_whatever_the_session() {
+    let (mac, key) = mac_with_phone(true, 6_000, vec![], vec![]);
+    let mut first = open_phone(&mac, key.clone(), PROTOCOL_VERSION, 84);
+    let release = HandoffId([0xa7; 16]);
+    first.release(release);
+    // The same phone opens a second session. The Mac keeps the newer one;
+    // the hold-off of the first runs on in its thread.
+    let mut second = open_phone(&mac, key, PROTOCOL_VERSION, 85);
+    let deadline = Instant::now() + WAIT;
+    while first.link.recv(Duration::from_millis(50)).is_ok() {
+        assert!(Instant::now() < deadline, "the Mac keeps the session a newer one replaced");
+    }
+    // A release while the device is held off, on the other session: busy.
+    let again = HandoffId([0xa8; 16]);
+    second.send(&Message::ReleaseToMe { id: again, device: second.id(PHONES) });
+    let read = second.until("busy", |m| event_is(m, DeviceEvent::Failed));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::Failed, Some(Reason::Busy))]);
+    eventually("the second request failed", || phone_done(&mac, again) == Some(phone::Outcome::Failed(Reason::Busy)));
+    // The first hold-off is untouched.
+    mac.devices.connect(PHONES).unwrap();
+    eventually("still kept away", || !mac.devices.is_connected(PHONES));
+    let disconnects = mac.devices.calls().iter().filter(|c| c.starts_with("disconnect")).count();
+    assert_eq!(disconnects, 2);
+    assert!(phone_done(&mac, release).is_none());
+    std::thread::sleep(Duration::from_millis(300));
+    // A take-back ends it, and connects the device.
+    let back = HandoffId([0xa9; 16]);
+    second.send(&Message::ConnectThere { id: back, device: second.id(PHONES) });
+    let read = second.until("connected", |m| event_is(m, DeviceEvent::Connected) || event_is(m, DeviceEvent::Failed));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::Connected, None)], "{read:?}");
+    assert!(mac.devices.is_connected(PHONES));
+    eventually("the release ended", || phone_done(&mac, release) == Some(phone::Outcome::Interrupted));
+    mac.node.shutdown();
+}
+
+#[test]
+fn a_mac_to_mac_handoff_ends_a_phone_hold_off() {
+    let (mac, key) = mac_with_phone(true, 6_000, vec![], vec![PeerRecord { id: HIGH, name: "Desk".into(), key: PairingKey(PHONE_KEY) }]);
+    // A second Mac, paired with the first (the pairing run of pre_paired).
+    let desk_store = Arc::new(MemoryKeyStore::new());
+    desk_store.put_peer(&PeerRecord { id: LOW, name: "Laptop".into(), key: PairingKey(PHONE_KEY) }).unwrap();
+    let desk_devices = Arc::new(FakeDevices::new([headphones(false)]));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let desk = Side { node: Node::start(config(HIGH, "Desk", desk_devices.clone(), desk_store.clone()), listener).unwrap(), devices: desk_devices, store: desk_store };
+    mac.node.set_addresses(HIGH, desk.addr());
+    desk.node.set_addresses(LOW, mac.addr());
+    eventually("online", || online(&mac, HIGH) && online(&desk, LOW));
+
+    let mut phone = open_phone(&mac, key, PROTOCOL_VERSION, 83);
+    let release = HandoffId([0xa6; 16]);
+    phone.release(release);
+    // The headphones turn up on the Desk Mac by themselves and are given
+    // to the Laptop, which still holds them off.
+    desk.devices.connect(PHONES).unwrap();
+    let given = desk.node.start_handoff(LOW, PHONES, Plan::Give).unwrap();
+    let state = desk.node.wait_handoff(given, WAIT).unwrap().state;
+    assert_eq!(state, HandoffState::Done(Outcome::Moved));
+    assert!(mac.devices.is_connected(PHONES));
+    // The hold-off ended with the handoff; it would have struck by now.
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(mac.devices.is_connected(PHONES));
+    let read = phone.until("the hold-off ended", |m| event_is(m, DeviceEvent::HoldOffEnded));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::HoldOffEnded, None)]);
+    eventually("the release ended", || phone_done(&mac, release) == Some(phone::Outcome::Interrupted));
+    mac.node.shutdown();
+    desk.node.shutdown();
 }

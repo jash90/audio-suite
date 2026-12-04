@@ -70,7 +70,7 @@ mod tests {
             txt: ad.txt.clone(),
         };
         let parsed = parse_announcement(&instance).unwrap();
-        assert_eq!((parsed.id, parsed.version, parsed.pairing, parsed.port), (id, 1, true, 50123));
+        assert_eq!((parsed.id, parsed.version, parsed.pairing, parsed.port), (id, PROTOCOL_VERSION, true, 50123));
         let mut no_id = instance.clone();
         no_id.txt.retain(|(k, _)| k != "id");
         assert!(parse_announcement(&no_id).is_none());

@@ -23,12 +23,13 @@ use std::time::Duration;
 use discovery::{AdvertisementHandle, BrowseEvent, Discovery};
 use peer_link::connection::LocalPeer;
 use peer_link::discovery::{advertisement, parse_announcement, PeerAnnouncement, PEER_SERVICE_TYPE};
+use peer_link::handoff::phone::{Outcome as PhoneOutcome, Request as PhoneRequest};
 use peer_link::handoff::{Outcome, Role, Timeouts};
-use peer_link::net::node::{HandoffRecord, HandoffState, NodeSnapshot};
+use peer_link::net::node::{HandoffRecord, HandoffState, NodeSnapshot, PhoneHandoffRecord};
 use peer_link::net::runner::describe;
 use peer_link::net::{EntropyFactory, Node, NodeConfig, Plan};
 use peer_link::supervisor::{LinkStatus, ReconnectPolicy};
-use peer_link::{DeviceAddress, DeviceControl, DeviceKind, KeyStore, PeerId};
+use peer_link::{DeviceAddress, DeviceControl, DeviceKind, KeyStore, PeerId, Reason};
 use serde::{Deserialize, Serialize};
 
 /// What a node needs from the system; built only when the user enables
@@ -125,6 +126,21 @@ pub struct ActivityView {
     pub state: &'static str,
 }
 
+/// A request a peer made with the phone handoff: it took Bluetooth
+/// headphones from here or asked for them back (`docs/phone-handoff.md`).
+/// One line per request, from the time it starts until it is over.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneActivityView {
+    /// The request id as hex: the same line keeps it, so a feed can tell
+    /// a new line from one it has seen.
+    pub id: String,
+    pub text: String,
+    pub detail: String,
+    /// `running`, `ok` or `failed`.
+    pub state: &'static str,
+}
+
 /// The "Devices" tab.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -141,6 +157,8 @@ pub struct PeersView {
     pub devices: Vec<DeviceView>,
     pub devices_error: Option<String>,
     pub activity: Vec<ActivityView>,
+    /// Newest first.
+    pub phone_activity: Vec<PhoneActivityView>,
     pub notice: Option<String>,
     pub error: Option<String>,
 }
@@ -177,6 +195,57 @@ fn activity(h: &HandoffRecord, kind: Option<DeviceKind>) -> ActivityView {
         }
     };
     ActivityView { text, state }
+}
+
+/// What went wrong when a peer's request failed, for the user.
+fn phone_failure(reason: Reason, request: PhoneRequest, peer: &str) -> String {
+    let again = format!(" Pick this Mac on the headphones, or switch them off and on, then try again on {peer}.");
+    match (reason, request) {
+        (Reason::NotHolder, _) => "They were not connected here, so there was nothing to move.".into(),
+        (Reason::NotPaired, _) => "They are not paired with this Mac.".into(),
+        (Reason::Timeout, PhoneRequest::Release) => "Disconnecting them here did not finish in time.".into(),
+        (Reason::Timeout, PhoneRequest::Connect) => format!("Connecting them here did not finish in time.{again}"),
+        (Reason::DeviceError, PhoneRequest::Release) => "The Bluetooth call on this Mac failed.".into(),
+        (Reason::DeviceError, _) => format!("They did not accept the connection.{again}"),
+        (Reason::Busy, _) => "Another move was running.".into(),
+        (reason, _) => format!("{reason}."),
+    }
+}
+
+/// One line about a request a peer made with the phone handoff.
+pub fn phone_activity(h: &PhoneHandoffRecord) -> PhoneActivityView {
+    let device = h.device_name.as_str();
+    let peer = h.peer_name.as_str();
+    let (text, detail, state) = match (h.request, h.outcome) {
+        (PhoneRequest::Release, None) => (format!("{device} to {peer}: moving"), "This Mac keeps them from connecting here for a while.".into(), "running"),
+        (PhoneRequest::Connect, None) => (format!("{device} from {peer}: moving"), "Connecting them here.".into(), "running"),
+        (_, Some(PhoneOutcome::MovedToPeer)) => {
+            (format!("{device} moved to {peer}"), format!("{peer} took them from there. This Mac kept them from connecting here until then."), "ok")
+        }
+        (_, Some(PhoneOutcome::Released)) => (
+            format!("{device} released for {peer}"),
+            format!("This Mac kept them from connecting here for the whole window. {peer} did not say whether they connected there."),
+            "ok",
+        ),
+        (_, Some(PhoneOutcome::Interrupted)) => {
+            (format!("{device} no longer kept off this Mac"), format!("A later request ended the hold-off before {peer} said whether it had them."), "ok")
+        }
+        (PhoneRequest::Connect, Some(PhoneOutcome::BackHere)) => (format!("{device}: back on this Mac"), format!("{peer} asked for them."), "ok"),
+        (PhoneRequest::Release, Some(PhoneOutcome::BackHere)) => (format!("{peer} could not take {device}"), "They are connected here again.".into(), "failed"),
+        (_, Some(PhoneOutcome::Nowhere)) => (
+            format!("{peer} could not take {device}"),
+            "Reconnecting them here failed: they may be connected nowhere. Connect them in System Settings > Bluetooth.".into(),
+            "failed",
+        ),
+        (request, Some(PhoneOutcome::Failed(reason))) => {
+            let text = match request {
+                PhoneRequest::Release => format!("{peer} could not take {device}"),
+                PhoneRequest::Connect => format!("{device} did not come back"),
+            };
+            (text, phone_failure(reason, request, peer), "failed")
+        }
+    };
+    PhoneActivityView { id: h.id.to_hex(), text, detail, state }
 }
 
 /// The tab from a node snapshot (pure).
@@ -254,6 +323,7 @@ pub fn build_view(enabled: bool, snapshot: Option<&NodeSnapshot>, joinable: Vec<
         devices,
         devices_error: s.devices_error.clone(),
         activity,
+        phone_activity: s.phone_handoffs.iter().take(5).map(phone_activity).collect(),
         notice: s.notice.clone(),
         error,
     }

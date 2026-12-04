@@ -27,11 +27,11 @@ pub mod net;
 pub mod macos;
 
 pub use connection::{Connection, Event, Mode, Output};
-pub use device::{DeviceAddress, DeviceControl, DeviceError, DeviceInfo, DeviceKind};
+pub use device::{DeviceAddress, DeviceControl, DeviceEntry, DeviceError, DeviceId, DeviceIds, DeviceInfo, DeviceKind};
 pub use entropy::Entropy;
 #[cfg(feature = "os-rng")]
 pub use entropy::OsEntropy;
-pub use message::{HandoffId, Message, Reason};
+pub use message::{DeviceEvent, HandoffId, Message, Reason};
 pub use store::{KeyStore, MemoryKeyStore, PairingKey, PeerRecord};
 
 use std::fmt;

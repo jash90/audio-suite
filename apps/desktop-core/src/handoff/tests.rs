@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use discovery::{Advertisement, DiscoveryError, ServiceInstance};
 use peer_link::device::FakeDevices;
 use peer_link::entropy::TestEntropy;
-use peer_link::net::node::{PairingStatus, PeerStatus, RemoteDevice};
+use peer_link::handoff::phone;
+use peer_link::net::node::{PairingStatus, PeerStatus, PhoneHandoffRecord, RemoteDevice};
 use peer_link::net::BoxedEntropy;
 use peer_link::{DeviceInfo, HandoffId, MemoryKeyStore, Reason};
 
@@ -41,7 +42,7 @@ fn peer(id: PeerId, name: &str, link: LinkStatus, devices: &[(DeviceAddress, boo
 }
 
 fn snapshot(peers: Vec<PeerStatus>, devices: Vec<DeviceInfo>, handoffs: Vec<HandoffRecord>) -> NodeSnapshot {
-    NodeSnapshot { id: LOW, name: "Laptop".into(), port: 1, pairing: None, peers, devices, devices_error: None, handoffs, notice: None }
+    NodeSnapshot { id: LOW, name: "Laptop".into(), port: 1, pairing: None, peers, devices, devices_error: None, handoffs, phone_handoffs: vec![], notice: None }
 }
 
 fn record(address: DeviceAddress, name: &str, role: Role, state: HandoffState) -> HandoffRecord {
@@ -481,4 +482,59 @@ fn a_failed_re_advertise_is_reported_again_and_retried() {
     fail.store(false, Ordering::SeqCst);
     directory.advertise("Desk", HIGH, 4000, false).unwrap();
     assert_eq!(advertised(&bonjour, "Desk"), Some(false));
+}
+
+// ---- phone handoff -------------------------------------------------------
+
+const PHONE: PeerId = PeerId([0x30; 16]);
+
+fn phone_record(id: u8, request: phone::Request, outcome: Option<phone::Outcome>) -> PhoneHandoffRecord {
+    PhoneHandoffRecord { id: HandoffId([id; 16]), peer: PHONE, peer_name: "iPhone".into(), device_name: "Test Headphones".into(), request, outcome }
+}
+
+fn phone_view(records: Vec<PhoneHandoffRecord>) -> Vec<PhoneActivityView> {
+    let mut s = snapshot(vec![], vec![headphones(false)], vec![]);
+    s.phone_handoffs = records;
+    build_view(true, Some(&s), vec![], None).phone_activity
+}
+
+#[test]
+fn phone_handoffs_get_one_line_each_from_start_to_end() {
+    let v = phone_view(vec![phone_record(1, phone::Request::Release, None), phone_record(2, phone::Request::Connect, None)]);
+    assert_eq!(v[0], PhoneActivityView { id: "01".repeat(16), text: "Test Headphones to iPhone: moving".into(), detail: "This Mac keeps them from connecting here for a while.".into(), state: "running" });
+    assert_eq!((v[1].text.as_str(), v[1].state), ("Test Headphones from iPhone: moving", "running"));
+    // The id survives a round trip through the view, without an address.
+    assert!(!v[0].id.contains(':'));
+}
+
+#[test]
+fn phone_handoff_ends_are_reported_honestly() {
+    let ends = [
+        (phone::Request::Release, phone::Outcome::MovedToPeer, "Test Headphones moved to iPhone", "ok"),
+        (phone::Request::Release, phone::Outcome::Released, "Test Headphones released for iPhone", "ok"),
+        (phone::Request::Release, phone::Outcome::Interrupted, "Test Headphones no longer kept off this Mac", "ok"),
+        (phone::Request::Connect, phone::Outcome::BackHere, "Test Headphones: back on this Mac", "ok"),
+        (phone::Request::Release, phone::Outcome::BackHere, "iPhone could not take Test Headphones", "failed"),
+        (phone::Request::Release, phone::Outcome::Nowhere, "iPhone could not take Test Headphones", "failed"),
+        (phone::Request::Release, phone::Outcome::Failed(Reason::NotHolder), "iPhone could not take Test Headphones", "failed"),
+        (phone::Request::Connect, phone::Outcome::Failed(Reason::NotPaired), "Test Headphones did not come back", "failed"),
+    ];
+    for (request, outcome, text, state) in ends {
+        let v = phone_view(vec![phone_record(3, request, Some(outcome))]);
+        assert_eq!((v[0].text.as_str(), v[0].state), (text, state), "{outcome:?}");
+    }
+    // What to do about it.
+    let nowhere = phone_view(vec![phone_record(3, phone::Request::Release, Some(phone::Outcome::Nowhere))]);
+    assert!(nowhere[0].detail.contains("System Settings > Bluetooth"));
+    let refused = phone_view(vec![phone_record(3, phone::Request::Connect, Some(phone::Outcome::Failed(Reason::DeviceError)))]);
+    assert!(refused[0].detail.contains("switch them off and on, then try again on iPhone"));
+    assert!(refused[0].detail.contains("did not accept the connection"));
+    let not_here = phone_view(vec![phone_record(3, phone::Request::Release, Some(phone::Outcome::Failed(Reason::NotHolder)))]);
+    assert_eq!(not_here[0].detail, "They were not connected here, so there was nothing to move.");
+}
+
+#[test]
+fn at_most_five_phone_lines_are_shown() {
+    let records = (1..=7).map(|i| phone_record(i, phone::Request::Release, Some(phone::Outcome::MovedToPeer))).collect();
+    assert_eq!(phone_view(records).len(), 5);
 }

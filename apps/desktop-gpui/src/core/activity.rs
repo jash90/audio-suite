@@ -220,6 +220,23 @@ impl ActivityFeed {
         crate::core::network::observe(self, previous, next, at);
         permission_observe(self, next, at);
         login_approval_observe(self, next, at);
+        phone_handoff_observe(self, previous, next, at);
+    }
+}
+
+/// A phone took Bluetooth headphones from this Mac or asked for them back
+/// (`suite_desktop_core::handoff`): one line when the request is over. A
+/// line is not repeated, not even when a late device call corrects the
+/// outcome.
+fn phone_handoff_observe(feed: &mut ActivityFeed, previous: Option<&Snapshot>, next: &Snapshot, at: f64) {
+    let Some(previous) = previous else { return };
+    for line in &next.peers.phone_activity {
+        let seen = previous.peers.phone_activity.iter().any(|p| p.id == line.id && p.state != "running");
+        if line.state == "running" || seen {
+            continue;
+        }
+        let status = if line.state == "ok" { Status::Ok } else { Status::Problem };
+        feed.push(draft(status, Area::Devices, line.text.clone(), line.detail.clone()), at);
     }
 }
 
@@ -429,6 +446,7 @@ fn diff(previous: Option<&Snapshot>, next: &Snapshot) -> Vec<Draft> {
 mod tests {
     use super::*;
     use crate::core::view_model::tests::rich_snapshot;
+    use suite_desktop_core::handoff::PhoneActivityView;
 
     #[test]
     fn counts_are_pluralised() {
@@ -451,6 +469,62 @@ mod tests {
         s.ui.sender.streaming_to = None;
         s.driver.state = DriverState::Current;
         s
+    }
+
+    #[test]
+    fn a_phone_taking_or_returning_headphones_gets_one_line_when_it_is_over() {
+        let line = |id: &str, state: &'static str, text: &str| PhoneActivityView {
+            id: id.into(),
+            text: text.into(),
+            detail: "Started from Test Phone.".into(),
+            state,
+        };
+        let mut feed = ActivityFeed::new();
+        let mut before = idle();
+        // Over before the window opened: not news.
+        before.peers.phone_activity.push(line("zz", "ok", "Old Headphones moved to Test Phone"));
+        feed.observe(None, &before, 0.0);
+        assert!(feed.events().is_empty());
+
+        // While the phone takes them: nothing yet.
+        let mut during = before.clone();
+        during.peers.phone_activity.push(line("aa", "running", "Test Headphones to Test Phone: moving"));
+        feed.observe(Some(&before), &during, 1.0);
+        assert!(feed.events().is_empty());
+
+        // Over: one line.
+        let mut after = during.clone();
+        after.peers.phone_activity[1] = line("aa", "ok", "Test Headphones moved to Test Phone");
+        feed.observe(Some(&during), &after, 2.0);
+        assert_eq!(feed.events().len(), 1);
+        assert_eq!(
+            (feed.events()[0].status, feed.events()[0].title.as_str(), feed.events()[0].detail.as_str()),
+            (Status::Ok, "Test Headphones moved to Test Phone", "Started from Test Phone.")
+        );
+        assert_eq!(feed.events()[0].area, Area::Devices);
+
+        // Polling again, or a corrected outcome, adds nothing.
+        let ok = after;
+        feed.observe(Some(&ok), &ok, 3.0);
+        let mut after = ok.clone();
+        after.peers.phone_activity[1] = line("aa", "failed", "Test Phone could not take Test Headphones");
+        feed.observe(Some(&ok), &after, 4.0);
+        assert_eq!(feed.events().len(), 1);
+
+        // Back on this Mac, and one that did not work.
+        let mut later = after.clone();
+        later.peers.phone_activity.insert(0, line("bb", "ok", "Test Headphones: back on this Mac"));
+        later.peers.phone_activity.insert(0, line("cc", "failed", "Test Headphones did not come back"));
+        feed.observe(Some(&after), &later, 5.0);
+        let mut statuses: Vec<Status> = feed.events().iter().map(|e| e.status).collect();
+        statuses.sort();
+        // `Status` orders Problem first, as the feed does.
+        assert_eq!(statuses, [Status::Problem, Status::Ok, Status::Ok]);
+        assert!(feed.events().iter().any(|e| e.status == Status::Problem && e.title == "Test Headphones did not come back"));
+        assert!(feed.events().iter().any(|e| e.title == "Test Headphones: back on this Mac" && e.status == Status::Ok));
+        let phone_lines: Vec<&ActivityEvent> = feed.events().iter().filter(|e| e.area == Area::Devices).collect();
+        assert_eq!(phone_lines.len(), 3);
+        assert!(phone_lines.iter().all(|e| e.key.is_none() && !e.done), "phone lines are one-off and start open");
     }
 
     #[test]

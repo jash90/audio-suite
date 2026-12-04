@@ -94,6 +94,16 @@ fn negotiate(local: &LocalPeer, min: u8, max: u8) -> Option<u8> {
     (version >= local.min_version.max(min) && min <= max).then_some(version)
 }
 
+/// The message set is fixed per version (`docs/m8-spec.md`, section 4.5):
+/// a message from a newer version than the session's is a protocol error,
+/// in both directions. An old peer that got one would not know the code.
+fn check_version(session: u8, message: &Message) -> Result<(), Error> {
+    if message.since_version() > session {
+        return Err(Error::Protocol("the message needs a newer protocol version than this session's"));
+    }
+    Ok(())
+}
+
 impl Connection {
     /// Creates the connection; an initiator's `Hello` is in the output.
     pub fn new(local: LocalPeer, mode: Mode, entropy: &mut dyn Entropy) -> (Self, Output) {
@@ -165,8 +175,12 @@ impl Connection {
 
     /// Seals a message for an established session.
     pub fn send(&mut self, message: &Message) -> Result<Vec<u8>, Error> {
+        let version = self.version;
         match (&self.state, self.cipher.as_mut()) {
-            (State::Open(_), Some(cipher)) => cipher.seal(&message.encode()),
+            (State::Open(_), Some(cipher)) => {
+                check_version(version, message)?;
+                cipher.seal(&message.encode())
+            }
             (State::Closed, _) => Err(Error::Closed),
             _ => Err(Error::Protocol("session not established")),
         }
@@ -213,6 +227,7 @@ impl Connection {
                 let cipher = self.cipher.as_mut().ok_or(Error::Protocol("sealed record before keys exist"))?;
                 let bytes = cipher.open(record)?;
                 let message = Message::decode(&bytes)?;
+                check_version(self.version, &message)?;
                 self.on_sealed(message, out)
             }
             _ => Err(Error::Malformed("unknown record type")),
@@ -336,6 +351,7 @@ impl Connection {
 mod tests {
     use super::*;
     use crate::entropy::TestEntropy;
+    use crate::message::PHONE_HANDOFF_VERSION;
     use crate::pairing::CODE_LIFETIME_MS;
 
     const A: PeerId = PeerId([0xa0; 16]);
@@ -424,11 +440,47 @@ mod tests {
         assert_eq!((a_seen_by_b.id, a_seen_by_b.name.as_str()), (A, "Laptop"));
         assert_eq!(b_seen_by_a.key, a_seen_by_b.key);
         assert!(ends.i_close.is_none() && ends.r_close.is_none());
-        assert_eq!(ends.i.version(), 1);
+        assert_eq!(ends.i.version(), PROTOCOL_VERSION);
         // Messages flow after pairing.
         let rec = ends.i.send(&Message::Ping { token: 5 }).unwrap();
         let out = ends.r.receive(&rec, 11, &mut ends.e);
         assert_eq!(out.events, vec![Event::Message(Message::Ping { token: 5 })]);
+    }
+
+    #[test]
+    fn a_version_1_session_carries_no_version_2_messages() {
+        let (b_rec, a_rec) = paired_records();
+        // The initiator is an old build: it speaks version 1 only.
+        let mut e = TestEntropy::new(19);
+        let mut old = LocalPeer::new(A, "Old");
+        old.max_version = 1;
+        let (i, first) = Connection::new(old, Mode::SessionInitiator { expected: b_rec }, &mut e);
+        let (r, _) = Connection::new(LocalPeer::new(B, "Desk"), Mode::Responder { window: None, known: vec![a_rec] }, &mut e);
+        let mut ends = Ends { i, r, e, i_events: vec![], r_events: vec![], i_close: None, r_close: None, wire: vec![] };
+        ends.pump(first.records, 0, |_, rec| Some(rec));
+        assert!(established(&ends.i_events).is_some() && established(&ends.r_events).is_some());
+        assert_eq!((ends.i.version(), ends.r.version()), (1, 1));
+        // The new build refuses to send one into the old session ...
+        assert!(matches!(ends.r.send(&Message::DeviceList), Err(Error::Protocol(_))));
+        // ... and treats one from the peer as a protocol error.
+        let device = crate::device::DeviceId([1; 16]);
+        let smuggled = ends.r.cipher.as_mut().unwrap().seal(&Message::ConnectThere { id: crate::HandoffId([2; 16]), device }.encode()).unwrap();
+        let out = ends.i.receive(&smuggled, 0, &mut ends.e);
+        assert!(matches!(out.close, Some(Error::Protocol(_))));
+        assert!(ends.i.is_closed());
+    }
+
+    #[test]
+    fn a_version_2_session_carries_the_device_messages() {
+        let (b_rec, a_rec) = paired_records();
+        let (mut ends, first) = Ends::new(Mode::SessionInitiator { expected: b_rec }, Mode::Responder { window: None, known: vec![a_rec] }, 21);
+        ends.pump(first, 0, |_, rec| Some(rec));
+        assert_eq!((ends.i.version(), ends.r.version()), (PROTOCOL_VERSION, PROTOCOL_VERSION));
+        let device = crate::device::DeviceId([1; 16]);
+        let rec = ends.i.send(&Message::ReleaseToMe { id: crate::HandoffId([3; 16]), device }).unwrap();
+        let out = ends.r.receive(&rec, 0, &mut ends.e);
+        assert_eq!(out.events, vec![Event::Message(Message::ReleaseToMe { id: crate::HandoffId([3; 16]), device })]);
+        assert!(out.close.is_none());
     }
 
     #[test]
@@ -584,8 +636,8 @@ mod tests {
         let (b_rec, a_rec) = paired_records();
         let mut e = TestEntropy::new(16);
         let mut future = LocalPeer::new(A, "Future");
-        future.min_version = 2;
-        future.max_version = 3;
+        future.min_version = PROTOCOL_VERSION + 1;
+        future.max_version = PROTOCOL_VERSION + 2;
         let (_, out) = Connection::new(future, Mode::SessionInitiator { expected: b_rec }, &mut e);
         let (mut r, _) = Connection::new(LocalPeer::new(B, "Desk"), Mode::Responder { window: None, known: vec![a_rec] }, &mut e);
         let reply = r.receive(&out.records[0], 0, &mut e);
@@ -598,7 +650,8 @@ mod tests {
         let mut newer = LocalPeer::new(A, "Newer");
         newer.max_version = 4;
         assert_eq!(negotiate(&newer, 1, 1), Some(1));
-        assert_eq!(negotiate(&LocalPeer::new(A, "x"), 2, 4), None);
+        assert_eq!(negotiate(&LocalPeer::new(A, "x"), 2, 4), Some(PHONE_HANDOFF_VERSION));
+        assert_eq!(negotiate(&LocalPeer::new(A, "x"), 3, 4), None);
         assert_eq!(negotiate(&LocalPeer::new(A, "x"), 1, 0), None);
     }
 

@@ -188,6 +188,7 @@ mod macos {
                 let discovery = MdnsDiscovery::new().map_err(|e| e.to_string())?;
                 let _ad = discovery.advertise(advertisement(&ctx.local.name, ctx.local.id, port, true)).map_err(|e| e.to_string())?;
                 let code = OneTimeCode::generate(&mut OsEntropy);
+                println!("listening on port {port}");
                 println!("pairing code: {}  (valid {} s, one attempt)", code.display(), CODE_LIFETIME_MS / 1000);
                 println!("on the other computer run: suite peer pair --code {}", code.as_str());
                 let peer = core::pair_show(&ctx, &listener, code, CODE_LIFETIME_MS)?;

@@ -3,13 +3,15 @@
 //! against fakes over loopback TCP in tests.
 
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use super::claims::HoldOffs;
 use super::link::Link;
 use super::runner::{describe, Finished, Plan, Runner, RunnerEvent};
 use super::EntropyFactory;
 use crate::connection::LocalPeer;
+use crate::handoff::phone;
 use crate::handoff::{HandoffManager, Outcome, Timeouts};
 use crate::pairing::{OneTimeCode, PairingWindow};
 use crate::{DeviceControl, DeviceInfo, DeviceKind, HandoffId, KeyStore, Message, Mode, PeerRecord, Reason};
@@ -64,14 +66,22 @@ pub fn pair_join(ctx: &Ctx, addresses: &[SocketAddr], code: OneTimeCode) -> Resu
     Ok(peer)
 }
 
+/// The hold-offs of this process, shared by the sessions [`serve`] runs.
+fn hold_offs() -> HoldOffs {
+    static HOLD_OFFS: OnceLock<HoldOffs> = OnceLock::new();
+    HOLD_OFFS.get_or_init(HoldOffs::new).clone()
+}
+
 /// Serves one incoming session until the peer leaves and every handoff
-/// has ended. `report` sees each finished handoff.
+/// has ended. `report` sees each finished handoff. A peer of protocol
+/// version 2 or later can also use the phone handoff: list this
+/// computer's devices, release one to it, ask for one back.
 pub fn serve(ctx: &Ctx, stream: TcpStream, mut report: impl FnMut(&PeerRecord, &Finished)) -> Result<(), String> {
     let known = ctx.store.peers().map_err(|e| e.to_string())?;
     let mut link = Link::start(Box::new(stream), ctx.local.clone(), Mode::Responder { window: None, known }, (ctx.entropy)())?;
     let (peer, _) = link.establish(HANDSHAKE)?;
     let manager = HandoffManager::new(ctx.local.id, peer.id, ctx.timeouts);
-    let mut runner = Runner::new(link, manager, Arc::clone(&ctx.devices));
+    let mut runner = Runner::new(link, manager, Arc::clone(&ctx.devices)).phone_handoff(hold_offs(), ctx.timeouts, phone::Timings::default());
     loop {
         for event in runner.step(Duration::from_millis(100)) {
             if let RunnerEvent::Finished(f) = event {
@@ -311,6 +321,78 @@ mod tests {
         let report = handoff(&a, &[addr], &peer, &kb(true), Plan::Give, false).unwrap();
         assert!(report.success, "{:?}", report.lines);
         assert!(!a_dev.is_connected(KB) && b_dev.is_connected(KB));
+    }
+
+    /// A "phone" over TCP: a raw session that speaks the version 2
+    /// messages (`docs/phone-handoff.md`), as the iPhone app will.
+    fn phone_session(mac: &Ctx, phone: &Ctx, addr: SocketAddr) -> Link {
+        let record = phone.store.peer(mac.local.id).unwrap().unwrap();
+        let mut link = Link::connect(&[addr], phone.local.clone(), Mode::SessionInitiator { expected: record }, (phone.entropy)()).unwrap();
+        link.establish(Duration::from_secs(10)).unwrap();
+        link
+    }
+
+    /// Sends `message` and reads until `done` (answering what the Mac asks
+    /// on the way).
+    fn round(link: &mut Link, message: &Message, mut done: impl FnMut(&Message) -> bool) -> Vec<Message> {
+        link.send(message).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut read = Vec::new();
+        loop {
+            let Some(got) = link.recv(Duration::from_millis(200)).unwrap() else {
+                assert!(Instant::now() < deadline, "no answer to {message:?}; read {read:?}");
+                continue;
+            };
+            match got {
+                Message::DeviceQuery { address } => {
+                    let _ = link.send(&Message::DeviceState { address, paired: false, connected: false });
+                    continue;
+                }
+                Message::Ping { token } => {
+                    let _ = link.send(&Message::Pong { token });
+                    continue;
+                }
+                got => {
+                    let hit = done(&got);
+                    read.push(got);
+                    if hit {
+                        return read;
+                    }
+                }
+            }
+            assert!(Instant::now() < deadline, "no answer to {message:?}; read {read:?}");
+        }
+    }
+
+    #[test]
+    fn a_phone_lists_takes_and_gives_back_over_loopback() {
+        let (mac, mac_dev) = ctx(0x10, "Laptop", true, 21);
+        let (phone, _) = ctx(0x30, "iPhone", false, 22);
+        pair(&phone, &mac);
+        let (addr, _) = listen(&mac);
+        let mut link = phone_session(&mac, &phone, addr);
+        let ids = crate::DeviceIds::new(&phone.store.peer(mac.local.id).unwrap().unwrap().key);
+        let device = ids.id(KB);
+
+        let read = round(&mut link, &Message::DeviceList, |m| matches!(m, Message::Devices { .. }));
+        let Message::Devices { problem, devices } = &read[0] else { panic!("{read:?}") };
+        assert_eq!(*problem, None);
+        assert_eq!((devices[0].name.as_str(), devices[0].connected), ("Magic Keyboard", true));
+        assert_eq!(devices[0].id, device);
+
+        // Take it: released, then the phone has it.
+        let id = crate::HandoffId([0x51; 16]);
+        let read = round(&mut link, &Message::ReleaseToMe { id, device }, |m| matches!(m, Message::DeviceEvent { event: crate::DeviceEvent::Released, .. }));
+        assert_eq!(read.len(), 1, "{read:?}");
+        assert!(!mac_dev.is_connected(KB));
+        assert_eq!(mac_dev.calls(), vec![format!("disconnect {KB}")]);
+        link.send(&Message::ReleaseReport { id, device, got: true }).unwrap();
+
+        // Give it back: connected on the Mac.
+        let back = crate::HandoffId([0x52; 16]);
+        let read = round(&mut link, &Message::ConnectThere { id: back, device }, |m| matches!(m, Message::DeviceEvent { event: crate::DeviceEvent::Connected, .. }));
+        assert_eq!(read.len(), 1, "{read:?}");
+        assert!(mac_dev.is_connected(KB));
     }
 
     #[test]

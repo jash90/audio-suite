@@ -9,6 +9,8 @@
 
 use std::collections::BTreeMap;
 
+pub mod phone;
+
 use crate::device::{DeviceAddress, DeviceError, DeviceKind};
 use crate::message::{HandoffId, Message, Reason};
 use crate::PeerId;
