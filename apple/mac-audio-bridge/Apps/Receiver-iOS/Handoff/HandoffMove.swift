@@ -190,6 +190,13 @@ struct MoveCoordinator {
 
     var busy: Bool { active != nil }
 
+    /// Whether `request` is the one in progress (events of any other are
+    /// not this coordinator's: an older move, or one that has not started
+    /// yet because the call that sends it has not returned).
+    func has(request: String) -> Bool {
+        active?.request == request
+    }
+
     /// "Move to iPhone": the request was sent under `request`.
     mutating func startMove(request: String, deviceID: String, deviceName: String) -> [MoveEffect] {
         guard active == nil else { return [] }

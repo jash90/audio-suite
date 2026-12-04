@@ -616,7 +616,17 @@ The steps and expected results of the live test are in
   request is sent once the Mac answered the last one's first answer
   (`Devices`, or the first `DeviceEvent`); a report never waits. The calls
   return once the request was written to a session, so the app knows
-  whether it left.
+  whether it left. A list asked again while one waits is answered with
+  that one's. A call that waits longer than its patience (53 s: a session
+  to come up, and the requests ahead of it to be answered or to time out)
+  takes its request back and fails with `TimedOut`: nothing is sent for
+  it, so the app never reports a failure for a request that goes out
+  after all.
+- **Silence is not "heard".** [Derived] As on the Mac's node, only a
+  message refreshes the link's liveness: the phone pings after 5 s of
+  silence and drops the link after 15 s, then dials again. A dial that
+  finishes after another session came up meanwhile (a pairing, or a
+  session the app connected) is the older one and is closed.
 - **An unanswered request is reported.** [Derived] The Mac gives no reply
   to a list it cannot serve (section 5.4), and a device call has its
   budget. The client waits 20 s for the first answer and then tells the
@@ -655,3 +665,8 @@ The steps and expected results of the live test are in
   hold-off may have ended, which the Mac cannot tell a new session).
 - **One move at a time** in the app, and only while it is in the
   foreground: there is no background mode for the link.
+- **An answer before the request.** [Derived] The Mac can refuse a request
+  at once, and its event reaches the app on its own hop, possibly before
+  the call that sent the request returns with the request's id. The model
+  keeps such an answer until the operation exists, then applies it; the
+  move does not stay "asking".

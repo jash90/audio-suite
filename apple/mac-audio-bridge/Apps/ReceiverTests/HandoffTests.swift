@@ -15,6 +15,8 @@ final class FakeHandoffClient: HandoffClientProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var calls: [String] = []
     private var requestCount = 0
+    /// The Mac answers the next release at once, before the call returns.
+    private var failsAtOnce = false
     private var state: HandoffLink
     private var devices: [HandoffDevice]
 
@@ -39,6 +41,10 @@ final class FakeHandoffClient: HandoffClientProtocol, @unchecked Sendable {
 
     func setLink(_ link: HandoffLink) {
         lock.withLock { state = link }
+    }
+
+    func failNextReleaseAtOnce() {
+        lock.withLock { failsAtOnce = true }
     }
 
     func setDevices(_ devices: [HandoffDevice]) {
@@ -90,7 +96,12 @@ final class FakeHandoffClient: HandoffClientProtocol, @unchecked Sendable {
     func release(_ device: String) throws -> String {
         try check()
         record("release \(device)")
-        return "request\(next())"
+        let request = "request\(next())"
+        if lock.withLock({ failsAtOnce }) {
+            lock.withLock { failsAtOnce = false }
+            onEvent?(.deviceEvent(request: request, device: device, event: .failed, reason: .busy))
+        }
+        return request
     }
 
     func report(request: String, device: String, got: Bool) throws {
@@ -419,6 +430,8 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
         #expect(coordinator.deviceEvent(request: "old", event: .backOnMac, reason: nil) == [])
         #expect(phase(coordinator) == .asking)
         #expect(coordinator.busy)
+        #expect(coordinator.has(request: "r1"))
+        #expect(coordinator.has(request: "old") == false)
         coordinator.clearOutcome(deviceID: headphones.id)
         #expect(coordinator.lastOutcome[headphones.id] == nil)
     }
@@ -511,7 +524,7 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
         #expect(model.route == [], "nothing plays through anything yet")
 
         model.move(headphones)
-        await eventually("the release sent") { client.recorded.contains { $0 == "release \(headphones.id)" } }
+        await eventually("the move") { model.operation != nil && client.recorded.contains { $0 == "release \(headphones.id)" } }
         #expect(routes.recorded == ["start"], "watched from the request")
         #expect(linking.recorded.isEmpty, "layer 2 waits for the Mac")
         client.emit(.deviceEvent(request: "request1", device: headphones.id, event: .released, reason: nil))
@@ -535,6 +548,31 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
             Issue.record("no outcome")
         }
         #expect(model.operation == nil)
+    }
+
+    @Test func anAnswerThatArrivesBeforeTheCallReturnsStillEndsTheMove() async {
+        let (model, client, _, routes) = make()
+        client.failNextReleaseAtOnce()
+        model.move(headphones)
+        // The Mac refused at once: the event hops to the main actor before
+        // the call that sent the request returns with its id.
+        await eventually("the refusal counted") { model.outcomes[headphones.id] != nil }
+        if let outcome = model.outcomes[headphones.id] {
+            #expect(model.statusText(outcome) == "The Mac could not move “Test Headphones”: the Mac is busy with another move; try again in a moment.")
+        } else {
+            Issue.record("no outcome")
+        }
+        #expect(model.operation == nil, "not stuck asking")
+        #expect(model.sending == false)
+        #expect(routes.recorded == ["start", "stop"], "watched from the request, and no longer")
+        // The screen is free again: the next move is not refused.
+        model.move(headphones)
+        await eventually("a second move") { model.operation != nil }
+        client.emit(.deviceEvent(request: "request2", device: headphones.id, event: .released, reason: nil))
+        await eventually("waiting") {
+            if case .move(let move)? = model.operation { return move.phase == .waiting }
+            return false
+        }
     }
 
     @Test func theHintAppearsAndTheUserGivesUp() async {

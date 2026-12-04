@@ -233,9 +233,9 @@ sources in [clean-room.md](../clean-room.md), section "Phone handoff, T3B".
 
 ### Gates (this branch)
 
-- `cargo test --workspace`: 1233 passed, 0 failed, 6 ignored (5 that were
+- `cargo test --workspace`: 1237 passed, 0 failed, 6 ignored (5 that were
   ignored before, and the phone simulator, which needs a running node). Of
-  `peer-link`'s 204 tests, 23 are new here (the client 21, a link's
+  `peer-link`'s 208 tests, 27 are new here (the client 25, a link's
   structured error, request ids as text); `suite-ffi` has 9 new (3 unit,
   6 through the bindings' API).
 - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings.
@@ -250,8 +250,8 @@ sources in [clean-room.md](../clean-room.md), section "Phone handoff, T3B".
   for both slices.
 - `xcodegen generate` and the unsigned `xcodebuild` build of `Receiver`
   for the iOS Simulator: ok.
-- The `Receiver` tests on an iOS Simulator (hostless, no audio out): 36
-  passed, 26 of them the handoff's.
+- The `Receiver` tests on an iOS Simulator (hostless, no audio out): 37
+  passed, 27 of them the handoff's.
 - `scripts/test-ios.sh`: both SuiteCore variants built, the SuiteCore
   XCTests passed on the simulator (6 tests).
 
@@ -277,10 +277,16 @@ own that holds the link to one Mac.
   `HandoffId`. `list_devices`, `release`, `report` and `take_back` return
   once the request was written to an authenticated session, or why not
   (`ClientError`: not paired, not reachable in time, a Mac that speaks
-  version 1, a queue that is full). The Mac's answers arrive as events on
-  a `ClientListener`: `Devices`, `DeviceEvent`, the link's state, and
-  `Unanswered` when the Mac did not answer in time (20 s) or the link
-  went down before its answer.
+  version 1, a queue that is full, or a call that waited longer than its
+  patience, in which case the request is taken back and never sent). The
+  Mac's answers arrive as events on a `ClientListener`: `Devices`,
+  `DeviceEvent`, the link's state, and `Unanswered` when the Mac did not
+  answer in time (20 s) or the link went down before its answer. A list
+  asked again while one waits is answered with that one's.
+- Only a message counts as "heard": like the Mac's node, the phone pings a
+  quiet link and drops a dead one (`ReconnectPolicy`: 5 s and 15 s), then
+  dials again. A dial that finishes after another session came up (a
+  pairing) is the older one: its link is closed, the live one stays.
 - A Mac that forgot this phone is told apart from another host at its old
   address: a responder now sends its `Hello` before it refuses a session
   (two lines in `connection.rs`, shared by both sides; the Mac side needed
@@ -390,20 +396,25 @@ live test.
 
 ### Tests (no hardware)
 
-Rust, `peer-link` (`net/client/tests.rs`, 21 tests): pairing with the code
+Rust, `peer-link` (`net/client/tests.rs`, 25 tests): pairing with the code
 (and a wrong code, a missing window, an unreachable address); a session to
 a paired Mac and the list by opaque id; release, progress and the `got`
 report; headphones that snap back (`KeptAway`); a release never reported
 (`HoldOffEnded`); a give-up report (`BackOnMac`); a take-back (connected,
 an unknown id); the phone answers the Mac's pings and its questions (a
-Mac-to-Mac handoff toward it is refused before anything leaves); requests
-one at a time with fresh ids, and a report ahead of a waiting request; an
-unanswered request and its late answer; the link dropping and the client
-dialling again; a phone the Mac forgot (until it pairs again); forget;
-pairing with another Mac replaces the first; a version 1 Mac gets no
-request; a request without a session fails once its wait is over; a full
-queue is busy; `wake` keeps a link the Mac answers and drops one it does
-not; `shutdown`; a handshake's structured error; `HandoffId` text.
+Mac-to-Mac handoff toward it is refused before anything leaves); a Mac
+that goes silent is pinged, then dropped after the dead interval, and
+dialled again; requests one at a time with fresh ids, and a report ahead
+of a waiting request; a list asked again while one waits is answered with
+that one; a request that waits longer than a call's patience is taken
+back and never sent; an unanswered request and its late answer; the link
+dropping and the client dialling again; a dial that finishes after another
+session came up is the older one; a phone the Mac forgot (until it pairs
+again); forget; pairing with another Mac replaces the first; a version 1
+Mac gets no request; a request without a session fails once its wait is
+over; a full queue is busy; `wake` keeps a link the Mac answers and drops
+one it does not; `shutdown`; a handshake's structured error; `HandoffId`
+text.
 
 Rust, `suite-ffi` (`tests/handoff.rs`, 6 tests, through the same API the
 bindings expose, against the Mac side as it is over loopback TCP): pair,
@@ -415,18 +426,19 @@ per Mac, sorted, IPv4 first, invalid records left out), events and errors
 translate, ids are checked.
 
 Swift, `ReceiverTests` (`HandoffTests.swift`, hostless on the iOS
-Simulator): the route-name match (case, blanks and punctuation; a generic
-port, a similar name and a non-Bluetooth port are not the device; the
-placeholder never matches); the coordinator's transitions (moved; the
-route before the release; `KeptAway`; the hint after the delay; give up
-after and before the release, ending back on the Mac or nowhere; the
-window ending; refusals and silence; one operation at a time; take-back;
-the list after a dropped link); the model over fakes (a move from the
-request to the report; the hint and the give-up path; a linked peripheral
-asked for once the Mac let go; a reconnect ends a move whose device is
-back on the Mac; the route catches a manual connection; failures are lines,
-not stuck moves; devices audio first and found Macs go to the client;
-pairing).
+Simulator; 27 tests): the route-name match (case, blanks and punctuation;
+a generic port, a similar name and a non-Bluetooth port are not the
+device; the placeholder never matches); the coordinator's transitions
+(moved; the route before the release; `KeptAway`; the hint after the
+delay; give up after and before the release, ending back on the Mac or
+nowhere; the window ending; refusals and silence; one operation at a
+time; take-back; the list after a dropped link); the model over fakes (a
+move from the request to the report; the hint and the give-up path; a
+linked peripheral asked for once the Mac let go; a reconnect ends a move
+whose device is back on the Mac; the route catches a manual connection;
+an answer that arrives before the call that sent the request returns
+still ends the move; failures are lines, not stuck moves; devices audio
+first and found Macs go to the client; forgetting the Mac; pairing).
 
 ### Not done, and limits
 

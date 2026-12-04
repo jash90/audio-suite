@@ -255,6 +255,9 @@ pub enum HandoffError {
     NotPaired,
     /// No session to the Mac came up in time.
     NotConnected,
+    /// The Mac did not answer the requests ahead of this one in time: it
+    /// was not sent.
+    TimedOut,
     /// Too many requests at once.
     Busy,
     /// The pairing code is not six digits.
@@ -279,6 +282,7 @@ impl std::fmt::Display for HandoffError {
             HandoffError::Stopped => f.write_str("the handoff client was stopped"),
             HandoffError::NotPaired => f.write_str("no Mac is paired with this phone"),
             HandoffError::NotConnected => f.write_str("the Mac is not reachable"),
+            HandoffError::TimedOut => f.write_str("the request was not sent in time: the Mac is slow to answer"),
             HandoffError::Busy => f.write_str("too many requests at once"),
             HandoffError::BadCodeText => f.write_str("the code is six digits"),
             HandoffError::BadId => f.write_str("not a device or request id"),
@@ -301,6 +305,7 @@ impl From<ClientError> for HandoffError {
             ClientError::Stopped | ClientError::OnEventThread => HandoffError::Stopped,
             ClientError::NotPaired => HandoffError::NotPaired,
             ClientError::NotConnected => HandoffError::NotConnected,
+            ClientError::TimedOut => HandoffError::TimedOut,
             ClientError::NeedsUpdate { version } => HandoffError::NeedsUpdate { version },
             ClientError::Busy => HandoffError::Busy,
             ClientError::BadCodeText => HandoffError::BadCodeText,
@@ -680,6 +685,8 @@ mod tests {
             HandoffError::NeedsUpdate { version: 1 }
         );
         assert!(!HandoffError::NeedsUpdate { version: 1 }.to_string().is_empty());
+        assert_eq!(HandoffError::from(ClientError::TimedOut), HandoffError::TimedOut);
+        assert!(!HandoffError::TimedOut.to_string().is_empty());
     }
 
     #[test]

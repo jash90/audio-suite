@@ -147,7 +147,7 @@ enum HandoffLinkEvent: Equatable, Sendable {
 }
 
 enum HandoffFailure: Error, Equatable, Sendable {
-    case stopped, notPaired, notConnected, busy, badCodeText, badId, unsupported
+    case stopped, notPaired, notConnected, timedOut, busy, badCodeText, badId, unsupported
     case needsUpdate(version: UInt8)
     case refused(HandoffReason)
     case unreachable(String)
@@ -159,6 +159,7 @@ enum HandoffFailure: Error, Equatable, Sendable {
         case .stopped: return "The handoff was stopped."
         case .notPaired: return "Pair the iPhone with the Mac first."
         case .notConnected: return "The Mac is not reachable. Check that it is awake and Mac Audio Bridge is open."
+        case .timedOut: return "The Mac did not answer in time; the request was not sent. Try again."
         case .busy: return "Too many requests at once; try again in a moment."
         case .badCodeText: return "The code is six digits."
         case .badId: return "That device is no longer known; read the list again."

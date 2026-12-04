@@ -230,9 +230,14 @@ struct RawMac {
 }
 
 /// A phone with a session to a Mac the test drives. The phone is patient
-/// (it does not ping or drop a link the test leaves unanswered), and gives
-/// the Mac a second to answer a request.
+/// (it does not ping or drop a link the test leaves unanswered), gives the
+/// Mac a second to answer a request, and a call a minute to wait for its
+/// answer.
 fn raw_mac() -> (Client, Arc<Recorder>, RawMac, PairingKey) {
+    raw_mac_with(60_000, 1_000)
+}
+
+fn raw_mac_with(patience_ms: u64, answer_wait_ms: u64) -> (Client, Arc<Recorder>, RawMac, PairingKey) {
     let key = PairingKey([9; 32]);
     let store = Arc::new(MemoryKeyStore::new());
     store.put_peer(&PeerRecord { id: MAC, name: "Laptop".into(), key: key.clone() }).unwrap();
@@ -244,7 +249,8 @@ fn raw_mac() -> (Client, Arc<Recorder>, RawMac, PairingKey) {
         ping_interval_ms: 100_000,
         dead_after_ms: 300_000,
     };
-    cfg.answer_wait_ms = 1_000;
+    cfg.answer_wait_ms = answer_wait_ms;
+    cfg.patience_ms = patience_ms;
     let recorder = Arc::new(Recorder::default());
     let client = Client::start(cfg, Some(recorder.clone())).unwrap();
     let (from_phone, to_mac) = memory_pair();
@@ -815,12 +821,13 @@ fn more_requests_than_the_queue_holds_are_busy() {
     let (client, _recorder, mut raw, key) = raw_mac();
     // The first request is sent and waits for its answer; the others wait
     // for their turn behind it.
-    client.list_devices().unwrap();
-    assert_eq!(raw.read(Duration::from_millis(500)), Some(Message::DeviceList));
+    client.release(id_of(&key, PHONES)).unwrap();
+    assert!(matches!(raw.read(Duration::from_millis(500)), Some(Message::ReleaseToMe { .. })));
     let mut waiting = Vec::new();
-    for _ in 0..MAX_QUEUED {
+    for n in 0..MAX_QUEUED {
         let dialer = client.clone();
-        waiting.push(std::thread::spawn(move || dialer.list_devices()));
+        let device = DeviceId([n as u8 + 1; 16]);
+        waiting.push(std::thread::spawn(move || dialer.take_back(device)));
     }
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(client.release(id_of(&key, PHONES)), Err(ClientError::Busy));
@@ -987,4 +994,120 @@ fn a_link_keeps_why_its_handshake_failed() {
     let _ = b;
     a.close();
     assert_eq!(a.close_error(), None);
+}
+
+/// A Mac the test drives, which then goes silent; the phone also knows
+/// where a real Mac listens, for the dial that follows the drop.
+#[test]
+fn a_silent_mac_is_pinged_then_dropped_and_dialled_again() {
+    let (mac, store, key) = pre_paired(vec![headphones(true)], PROTOCOL_VERSION);
+    let mut cfg = phone_config(store, 31);
+    cfg.policy = ReconnectPolicy {
+        first_retry_ms: 50,
+        max_retry_ms: 400,
+        higher_id_grace_ms: 0,
+        ping_interval_ms: 300,
+        dead_after_ms: 1_000,
+    };
+    cfg.answer_wait_ms = 1_000;
+    let recorder = Arc::new(Recorder::default());
+    let client = Client::start(cfg, Some(recorder.clone())).unwrap();
+    let (from_phone, to_mac) = memory_pair();
+    let dialer = client.clone();
+    let joining = std::thread::spawn(move || dialer.connect_over(Box::new(from_phone)));
+    let known = vec![PeerRecord { id: PHONE, name: "iPhone".into(), key: key.clone() }];
+    let mut raw = Link::start(
+        Box::new(to_mac),
+        LocalPeer::new(MAC, "Laptop"),
+        Mode::Responder { window: None, known },
+        Box::new(TestEntropy::new(32)),
+    )
+    .unwrap();
+    raw.establish(WAIT).unwrap();
+    joining.join().unwrap().unwrap();
+    let online = ConnectionState::Online { version: PROTOCOL_VERSION };
+    eventually("online over the test's link", || client.snapshot().link == online);
+    // Where the real Mac listens: the dial after the drop.
+    client.set_addresses(mac.addr());
+
+    // The Mac goes quiet (asleep, or gone without closing the socket):
+    // nothing is heard, so after the ping interval the phone pings...
+    let probe = raw.recv(Duration::from_secs(3));
+    assert!(
+        matches!(&probe, Ok(Some(Message::Ping { .. }))),
+        "the phone pings a quiet link: {probe:?} {:?}",
+        client.snapshot()
+    );
+    // ...and gets no answer: after the dead interval the link is dropped,
+    // and the Mac's address is dialled again.
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        match raw.recv(Duration::from_millis(100)) {
+            Ok(Some(Message::Bye)) | Err(_) => break,
+            Ok(Some(_)) => continue,
+            Ok(None) => {}
+        }
+        assert!(Instant::now() < deadline, "the client did not close the silent link");
+    }
+    recorder.wait("connecting", |e| is_state(e, ConnectionState::Connecting));
+    eventually("online on the Mac", || mac.online() && client.snapshot().link == online);
+    // That link is alive: the Mac's pings are answered and it stays.
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert!(client.snapshot().link == online && mac.online());
+    client.shutdown();
+    mac.node.shutdown();
+}
+
+#[test]
+fn a_list_asked_while_one_waits_is_answered_with_that_one() {
+    let (client, recorder, mut raw, _key) = raw_mac();
+    client.list_devices().unwrap();
+    assert_eq!(raw.read(Duration::from_millis(500)), Some(Message::DeviceList));
+    // The screen refreshes while the Mac has not answered: no second list.
+    client.list_devices().unwrap();
+    assert_eq!(raw.read(Duration::from_millis(500)), None, "answered with the list that waits");
+    // The Mac does not answer: the first is reported, and a later list goes out.
+    recorder.wait("unanswered", |e| *e == ClientEvent::Unanswered(Request::List));
+    client.list_devices().unwrap();
+    assert_eq!(raw.read(Duration::from_millis(2_000)), Some(Message::DeviceList));
+    client.shutdown();
+}
+
+#[test]
+fn a_request_that_waits_too_long_is_taken_back_and_never_sent() {
+    let (client, _recorder, mut raw, key) = raw_mac_with(600, 10_000);
+    let headphones_id = id_of(&key, PHONES);
+    let speaker_id = id_of(&key, SPEAKER);
+    // The first request is sent and waits: the Mac does not answer it for
+    // a long time, so the next one waits behind it.
+    let first = client.release(headphones_id).unwrap();
+    assert_eq!(raw.read(Duration::from_millis(500)), Some(Message::ReleaseToMe { id: first, device: headphones_id }));
+    // Longer than a call's patience: the call takes its request back.
+    let dialer = client.clone();
+    let second = std::thread::spawn(move || dialer.take_back(speaker_id));
+    assert_eq!(second.join().unwrap(), Err(ClientError::TimedOut));
+    // Nothing was sent for it, and nothing is later, when the Mac answers the first.
+    assert_eq!(raw.read(Duration::from_millis(800)), None);
+    raw.link
+        .send(&Message::DeviceEvent {
+            id: first,
+            device: headphones_id,
+            event: DeviceEvent::Failed,
+            reason: Some(Reason::Busy),
+        })
+        .unwrap();
+    assert_eq!(raw.read(Duration::from_millis(800)), None, "the take-back was taken back, not sent");
+    // A fresh one goes out.
+    let third = client.take_back(speaker_id).unwrap();
+    assert_eq!(raw.read(Duration::from_millis(800)), Some(Message::ConnectThere { id: third, device: speaker_id }));
+    client.shutdown();
+}
+
+#[test]
+fn a_dial_that_finishes_after_another_session_came_up_is_the_older_one() {
+    assert!(!dial_is_stale(None, None), "nothing came up: the dial's session is the one");
+    assert!(!dial_is_stale(Some(1), Some(1)), "the session of the dial's start is still the one");
+    assert!(dial_is_stale(None, Some(1)), "a session came up after the dial began");
+    assert!(dial_is_stale(Some(1), Some(2)), "a newer one replaced it meanwhile");
+    assert!(!dial_is_stale(Some(1), None), "that one ended: the dial's session is welcome");
 }

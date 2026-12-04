@@ -69,6 +69,14 @@ final class HandoffModel: ObservableObject, Sendable {
     /// tells where a moved device is.
     private var dropped = false
     private var freshListPending = false
+    /// The Mac's answer to a request reached the model before the call
+    /// that sent the request returned (the Mac can refuse at once): kept
+    /// until the operation exists. Bounded; an answer nobody claims is
+    /// dropped after a minute.
+    private var earlyEvents: [(at: Date, event: HandoffLinkEvent)] = []
+
+    /// How long an answer waits for the call it belongs to.
+    nonisolated static let earlyEventLifetime: TimeInterval = 60
 
     /// - Parameters:
     ///   - parsePeers: reads browse results (`RustHandoffClient.peers(from:)`).
@@ -324,6 +332,7 @@ final class HandoffModel: ObservableObject, Sendable {
             link = connection
             devices = []
             outcomes = [:]
+            earlyEvents = []
         case .failure(let failure):
             notice = failure.text
         }
@@ -338,8 +347,24 @@ final class HandoffModel: ObservableObject, Sendable {
                 takeBack
                     ? coordinator.startTakeBack(request: id, deviceID: device.id, deviceName: device.name)
                     : coordinator.startMove(request: id, deviceID: device.id, deviceName: device.name))
+            // The Mac may have answered before this ran: now it counts.
+            let early = earlyEvents.filter { Self.names($0.event, request: id) }
+            earlyEvents.removeAll { Self.names($0.event, request: id) }
+            for entry in early {
+                clientEvent(entry.event)
+            }
         case .failure(let failure):
             notice = failure.text
+        }
+    }
+
+    /// Whether an event is the Mac's answer to `request`.
+    nonisolated static func names(_ event: HandoffLinkEvent, request: String) -> Bool {
+        switch event {
+        case .deviceEvent(let r, _, _, _), .requestUnanswered(let r, _):
+            return r == request
+        default:
+            return false
         }
     }
 
@@ -369,6 +394,7 @@ final class HandoffModel: ObservableObject, Sendable {
             if state == .notPaired {
                 devices = []
                 devicesProblem = nil
+                earlyEvents = []
             }
             switch state {
             case .online:
@@ -390,13 +416,28 @@ final class HandoffModel: ObservableObject, Sendable {
                 freshListPending = false
                 apply(coordinator.reconnected(devices: list))
             }
-        case .deviceEvent(let request, _, let event, let reason):
+        case .deviceEvent(let request, let device, let event, let reason):
             logger.debug("handoff: \(event == .failed ? "failed" : "event", privacy: .public) for a request")
+            guard coordinator.has(request: request) else {
+                return keep(.deviceEvent(request: request, device: device, event: event, reason: reason))
+            }
             apply(coordinator.deviceEvent(request: request, event: event, reason: reason))
         case .listUnanswered:
             notice = "The Mac did not answer. It may not be able to read its Bluetooth devices; try again."
         case .requestUnanswered(let request, _):
+            guard coordinator.has(request: request) else { return keep(event) }
             apply(coordinator.requestUnanswered(request: request))
+        }
+    }
+
+    /// An answer to a request that has not started yet: the call that
+    /// sends it has not returned to the main actor.
+    private func keep(_ event: HandoffLinkEvent) {
+        let now = Date()
+        earlyEvents.removeAll { now.timeIntervalSince($0.at) > Self.earlyEventLifetime }
+        earlyEvents.append((now, event))
+        while earlyEvents.count > 32 {
+            earlyEvents.removeFirst()
         }
     }
 

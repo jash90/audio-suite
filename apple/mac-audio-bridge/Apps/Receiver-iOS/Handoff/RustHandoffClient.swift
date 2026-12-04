@@ -124,6 +124,7 @@ final class RustHandoffClient: HandoffClientProtocol, @unchecked Sendable {
         case .Stopped: return .stopped
         case .NotPaired: return .notPaired
         case .NotConnected: return .notConnected
+        case .TimedOut: return .timedOut
         case .Busy: return .busy
         case .BadCodeText: return .badCodeText
         case .BadId: return .badId

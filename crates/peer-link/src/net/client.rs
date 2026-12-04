@@ -18,8 +18,8 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
@@ -58,6 +58,10 @@ pub struct ClientConfig {
     pub probe_wait_ms: u64,
     /// Turn length of the loop (tests use a short one).
     pub tick_ms: u64,
+    /// How long a call waits for its answer before it takes its request
+    /// back ([`ClientError::TimedOut`]): long enough for a session to come
+    /// up and for the requests ahead of it to be answered or time out.
+    pub patience_ms: u64,
 }
 
 impl ClientConfig {
@@ -73,6 +77,7 @@ impl ClientConfig {
             answer_wait_ms: 20_000,
             probe_wait_ms: 2_000,
             tick_ms: 50,
+            patience_ms: 8_000 + 2 * 20_000 + 5_000,
         }
     }
 }
@@ -139,6 +144,9 @@ pub enum ClientError {
     NotPaired,
     /// No session to the Mac came up in time.
     NotConnected,
+    /// The call waited longer than [`ClientConfig::patience_ms`] for the
+    /// requests ahead of it: this one was taken back and not sent.
+    TimedOut,
     /// The session speaks a protocol version without the phone handoff.
     NeedsUpdate { version: u8 },
     /// Too many requests wait already ([`MAX_QUEUED`]).
@@ -161,6 +169,7 @@ impl fmt::Display for ClientError {
             ClientError::OnEventThread => f.write_str("called from the event callback"),
             ClientError::NotPaired => f.write_str("no Mac is paired with this phone"),
             ClientError::NotConnected => f.write_str("the Mac is not reachable"),
+            ClientError::TimedOut => f.write_str("the request was not sent in time: the Mac is slow to answer"),
             ClientError::NeedsUpdate { version } => {
                 write!(f, "the Mac speaks protocol version {version}; version {PHONE_HANDOFF_VERSION} is needed for the phone handoff")
             }
@@ -224,13 +233,21 @@ enum Command {
     },
     /// The result of a dial: the session, or the error (the structured
     /// form the link closed with, if any, and the id the other side sent in
-    /// its `Hello`, if it did).
+    /// its `Hello`, if it did). `session_at_start` is the session that
+    /// existed when the dial began ([`dial_is_stale`]).
     Dialed {
         expected: PeerId,
         outcome: Result<(PeerRecord, Link), DialFailure>,
+        session_at_start: Option<u64>,
     },
     Forget {
         reply: Sender<Result<(), ClientError>>,
+    },
+    /// A call gave up waiting: take its item out of the queue. Answered
+    /// false when the item is gone already (it was sent, or refused).
+    Cancel {
+        token: u64,
+        reply: Sender<bool>,
     },
     Wake,
 }
@@ -295,6 +312,8 @@ struct DialFailure {
 }
 
 struct Queued {
+    /// Identifies the item to the call that waits for it.
+    token: u64,
     kind: Kind,
     reply: Sender<Result<Option<HandoffId>, ClientError>>,
     /// How long the item may wait for a session.
@@ -323,6 +342,8 @@ struct Inner {
     /// The worker's inbox; `None` once the worker ended.
     tx: Mutex<Option<Sender<Command>>>,
     worker_id: OnceLock<ThreadId>,
+    /// Numbers the queued items, so a call can take its own back.
+    next_token: AtomicU64,
     listener: Mutex<Option<Arc<dyn ClientListener>>>,
     shared: Mutex<Shared>,
 }
@@ -487,6 +508,13 @@ fn dial_link(
     }
 }
 
+/// Whether a dial that just finished is stale: a session came up after the
+/// dial began (a pairing, a session the caller connected), and that one is
+/// the newer.
+fn dial_is_stale(session_at_start: Option<u64>, session_now: Option<u64>) -> bool {
+    session_now.is_some() && session_now != session_at_start
+}
+
 /// Whether the Mac forgot this phone: it said who it is (its `Hello`
 /// carries its id, as the Bonjour record does) and refused the session.
 /// A stranger at the same address refuses too, but of its own id: that is
@@ -531,6 +559,7 @@ impl Client {
             stop: AtomicBool::new(false),
             tx: Mutex::new(Some(tx)),
             worker_id: OnceLock::new(),
+            next_token: AtomicU64::new(1),
             listener: Mutex::new(listener),
             shared: Mutex::new(shared),
         });
@@ -710,13 +739,30 @@ impl Client {
         }
         let wait = Duration::from_millis(inner.cfg.connect_wait_ms);
         let (reply, done) = channel();
-        inner.send(Command::Request(Queued { kind, reply, deadline: Instant::now() + wait }))?;
+        let token = inner.next_token.fetch_add(1, Ordering::Relaxed);
+        inner.send(Command::Request(Queued { token, kind, reply, deadline: Instant::now() + wait }))?;
         // The worker answers every item: when sent, or at the latest when
         // its wait for a session is over. An item that waits for its turn
-        // behind another request is not timed out here: the worker owns
-        // that order.
-        let patience = wait + Duration::from_millis(2 * inner.cfg.answer_wait_ms + 5_000 + 10 * inner.cfg.tick_ms);
-        done.recv_timeout(patience).map_err(|_| ClientError::Stopped)?
+        // behind other requests is the worker's to order; should they take
+        // longer than the patience, the call takes its item back rather
+        // than report a failure for a request that may still go out.
+        let patience = Duration::from_millis(inner.cfg.patience_ms.max(inner.cfg.connect_wait_ms + 1_000));
+        match done.recv_timeout(patience) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => {
+                let (reply, cancelled) = channel();
+                inner.send(Command::Cancel { token, reply })?;
+                match cancelled.recv_timeout(Duration::from_secs(5)) {
+                    // Still queued: out it goes, and nothing is sent.
+                    Ok(true) => Err(ClientError::TimedOut),
+                    // It left the queue just before: its answer is already
+                    // on the way.
+                    Ok(false) => done.recv_timeout(Duration::from_secs(5)).map_err(|_| ClientError::Stopped)?,
+                    Err(_) => Err(ClientError::Stopped),
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => Err(ClientError::Stopped),
+        }
     }
 
     fn on_worker(&self) -> bool {
@@ -790,12 +836,23 @@ impl Worker {
                 }
             }
             Command::Request(item) => {
-                if self.queue.len() >= MAX_QUEUED {
+                // A list is the same question however often it is asked:
+                // while one waits for its answer, another is answered with
+                // that one's.
+                let list_waiting = self.awaiting.as_ref().is_some_and(|(r, _)| *r == Request::List)
+                    || self.queue.iter().any(|q| q.kind == Kind::List);
+                if item.kind == Kind::List && list_waiting {
+                    let _ = item.reply.send(Ok(None));
+                } else if self.queue.len() >= MAX_QUEUED {
                     let _ = item.reply.send(Err(ClientError::Busy));
                 } else {
                     self.queue.push_back(item);
                     self.flush(inner);
                 }
+            }
+            Command::Cancel { token, reply } => {
+                let waiting = self.queue.iter().position(|q| q.token == token);
+                let _ = reply.send(waiting.is_some_and(|index| self.queue.remove(index).is_some()));
             }
             Command::Paired { record, addresses, link, reply } => {
                 // A request of the Mac that was paired before is not one of
@@ -823,7 +880,7 @@ impl Worker {
                 }
                 self.sync_state(inner);
             }
-            Command::Dialed { expected, outcome } => {
+            Command::Dialed { expected, outcome, session_at_start } => {
                 // The Mac was replaced or forgotten while the dial ran.
                 if self.mac.as_ref().is_none_or(|mac| mac.id != expected) {
                     if let Ok((_, mut link)) = outcome {
@@ -834,6 +891,13 @@ impl Worker {
                 }
                 let now = inner.now_ms();
                 match outcome {
+                    // A session came up meanwhile: the dial's result is the
+                    // older one, and closing the live link for it would
+                    // cost a request its answer.
+                    Ok((_, mut link)) if dial_is_stale(session_at_start, self.session.as_ref().map(|s| s.serial)) => {
+                        let _ = link.send(&Message::Bye);
+                        link.close();
+                    }
                     Ok((peer, link)) => self.adopt(inner, peer, link, now),
                     Err(DialFailure { reason, error, answered }) => {
                         if let Some(sup) = self.sup.as_mut() {
@@ -983,6 +1047,7 @@ impl Worker {
         };
         let local = inner.cfg.local.clone();
         let entropy = (inner.cfg.entropy)();
+        let session_at_start = self.session.as_ref().map(|s| s.serial);
         let spawned = thread::Builder::new().name("peer-link dial".into()).spawn(move || {
             let outcome =
                 match Link::connect(&addresses, local, Mode::SessionInitiator { expected: record.clone() }, entropy) {
@@ -997,7 +1062,7 @@ impl Worker {
                         }
                     },
                 };
-            let _ = sender.send(Command::Dialed { expected: record.id, outcome });
+            let _ = sender.send(Command::Dialed { expected: record.id, outcome, session_at_start });
         });
         if let Err(e) = spawned {
             // No thread for the dial: it counts as a failed one.
@@ -1019,11 +1084,12 @@ impl Worker {
             Ok(Some(message)) => Some(message),
             Err(reason) => return self.link_lost(inner, reason),
         };
-        let now = inner.now_ms();
-        if let Some(sup) = self.sup.as_mut() {
-            sup.heard(serial, now);
-        }
         if let Some(message) = first {
+            // Only a message counts as heard: silence must not, or the
+            // supervisor would never ping, nor drop, a link gone quiet.
+            if let Some(sup) = self.sup.as_mut() {
+                sup.heard(serial, inner.now_ms());
+            }
             // Anything from the Mac proves the link is alive.
             self.probe = None;
             self.on_message(inner, message);

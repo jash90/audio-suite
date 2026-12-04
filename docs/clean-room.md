@@ -578,6 +578,16 @@ browse for its Macs (`SourceBrowser`, `NWBrowser`), decided for Swift.
 
 Only Apple pages in the results were opened.
 
+### Review rounds
+
+One review round followed (the client counted silence as "heard", so it
+never pinged or dropped a dead link; a call could give up on a queued
+request that was sent after all; the Mac's answer could reach the app
+before the request it answers). No source was consulted for the fixes:
+each is a decision of this repository, marked [Derived] in
+`docs/phone-handoff.md`, section 10.2, and has a test that fails without
+it.
+
 ### Statement on sources
 
 The iPhone side is built from Apple's public documentation, the SDK
