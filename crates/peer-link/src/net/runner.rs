@@ -66,8 +66,11 @@ pub type Now = Arc<dyn Fn() -> u64 + Send + Sync>;
 pub const ASK_TIMEOUT_MS: u64 = 5_000;
 
 /// Messages of the peer that may wait for one device-list read. A peer
-/// that sends more gets `Failed(busy)` at once: the queue must not grow
-/// with what a peer sends while a read is slow.
+/// that sends more gets `Failed(busy)` at once (a question is dropped and
+/// asked again): the queue must not grow with what a peer sends while a
+/// read is slow. Location questions are deduplicated, and once the
+/// session has read its list they are answered without a read at all, so
+/// a refresh that asks about every paired device does not fill the queue.
 const MAX_WAITING: usize = MAX_LISTED_DEVICES;
 
 /// A Mac-to-Mac handoff that waits for the peer's answer by id
@@ -94,9 +97,6 @@ enum Waiting {
     List,
     Release { id: HandoffId, device: DeviceId },
     Connect { id: HandoffId, device: DeviceId },
-    /// A report for a request this session does not know: it may be for a
-    /// hold-off of another session of this computer.
-    Report { id: HandoffId, device: DeviceId, got: bool },
     /// "Is this device paired with you, and connected there?"
     Where { device: DeviceId },
 }
@@ -111,6 +111,11 @@ struct Phone {
     waiting: Vec<Waiting>,
     /// A worker is reading the device list.
     reading: bool,
+    /// The devices of the last list read, by the id the peer knows them
+    /// by. An id does not change, so a location question is answered from
+    /// this, with a fresh read of the device's state, without another
+    /// list read.
+    known: BTreeMap<DeviceId, DeviceAddress>,
 }
 
 /// A device call that waits for the device claim.
@@ -203,6 +208,7 @@ impl Runner {
                     held: BTreeMap::new(),
                     waiting: Vec::new(),
                     reading: false,
+                    known: BTreeMap::new(),
                 });
             }
         }
@@ -413,6 +419,10 @@ impl Runner {
         // meanwhile must not make the queue grow. What does not fit is
         // refused at once; nothing was started for it, so it leaves no
         // record.
+        // A location question that already waits is answered with it.
+        if matches!(waiting, Waiting::Where { device } if phone.waiting.iter().any(|w| matches!(w, Waiting::Where { device: d } if *d == device))) {
+            return;
+        }
         if phone.waiting.len() >= MAX_WAITING {
             let request = match waiting {
                 Waiting::Release { id, device } => Some((id, device, phone::Request::Release)),
@@ -452,16 +462,22 @@ impl Runner {
             };
             match result {
                 Ok(list) => {
+                    phone.known = list.iter().map(|d| (ids.id(d.address), d.address)).collect();
                     for w in waiting {
                         match w {
                             Waiting::List => {
                                 let devices = DeviceEntry::list(&ids, &list);
                                 replies.push(Message::Devices { problem: None, devices });
                             }
-                            Waiting::Where { device } => replies.push(match ids.resolve(&list, device) {
-                                Some(info) => Message::DeviceThere { device, paired: info.paired, connected: info.connected },
-                                None => Message::DeviceThere { device, paired: false, connected: false },
-                            }),
+                            // A device the system does not know is "not
+                            // paired"; a known one gets its current state.
+                            Waiting::Where { device } => {
+                                let address = ids.resolve(&list, device).map(|info| info.address);
+                                replies.push(match address.map(|address| runner.devices.device(address)) {
+                                    Some(Ok(info)) => Message::DeviceThere { device, paired: info.paired, connected: info.connected },
+                                    _ => Message::DeviceThere { device, paired: false, connected: false },
+                                });
+                            }
                             Waiting::Release { id, device } => match ids.resolve(&list, device) {
                                 None => replies.push(refuse(id, device, Reason::UnknownDevice)),
                                 Some(info) => {
@@ -480,11 +496,6 @@ impl Runner {
                                     }
                                 }
                             },
-                            Waiting::Report { id, device, got } => {
-                                if let Some(info) = ids.resolve(&list, device) {
-                                    runner.phone_foreign_report(phone, id, info.address, got);
-                                }
-                            }
                         }
                     }
                 }
@@ -532,18 +543,37 @@ impl Runner {
         true
     }
 
-    /// `ReleaseReport`: the peer has the device, or gave it up.
+    /// `ReleaseReport`: the peer has the device, or gave it up. Served
+    /// on whichever session it arrives: this session's request, or the
+    /// hold-off of this peer that another session keeps. Neither needs a
+    /// device-list read, so a report is never lost to a slow one.
     fn phone_report(&mut self, id: HandoffId, device: DeviceId, got: bool) {
-        self.with_phone(|runner, phone| match phone.machine.address_of(id) {
-            Some(address) if runner.ids.as_ref().is_some_and(|ids| ids.id(address) == device) => {
-                let actions = phone.machine.report(id, got, runner.now_ms());
-                runner.apply_phone(actions);
+        self.with_phone(|runner, phone| {
+            let own = phone.machine.address_of(id);
+            let other = runner.holdoffs.request_of(phone.peer, id);
+            for address in own.into_iter().chain(other) {
+                if runner.ids.as_ref().is_some_and(|ids| ids.id(address) == device) {
+                    if own == Some(address) {
+                        let actions = phone.machine.report(id, got, runner.now_ms());
+                        runner.apply_phone(actions);
+                    } else {
+                        runner.phone_foreign_report(phone, id, address, got);
+                    }
+                    return;
+                }
             }
-            // Not this session's request: it may be the peer's hold-off on
-            // another session of this computer, which has to be found by
-            // the device.
-            _ => runner.ask(phone, Waiting::Report { id, device, got }),
         });
+    }
+
+    /// Answers `DeviceWhere` for a device this session can name: its state
+    /// is read now (as the version 1 `DeviceQuery` reads it), without a
+    /// list read.
+    fn answer_where(&mut self, device: DeviceId, address: Option<DeviceAddress>) {
+        let reply = match address.map(|address| self.devices.device(address)) {
+            Some(Ok(info)) => Message::DeviceThere { device, paired: info.paired, connected: info.connected },
+            _ => Message::DeviceThere { device, paired: false, connected: false },
+        };
+        self.send(&reply);
     }
 
     /// A report for a request this session does not know. It counts only
@@ -621,7 +651,15 @@ impl Runner {
             }
             Message::DeviceState { address, paired, connected } => self.events.push(RunnerEvent::DeviceState { address, paired, connected }),
             // The version 2 exchange, by opaque id.
-            Message::DeviceWhere { device } => self.phone_ask(Waiting::Where { device }),
+            Message::DeviceWhere { device } => {
+                // Known from a list read of this session: answered at
+                // once. Otherwise the first read of the session names it.
+                let known = self.phone.as_ref().and_then(|p| p.known.get(&device).copied());
+                match known {
+                    Some(address) => self.answer_where(device, Some(address)),
+                    None => self.phone_ask(Waiting::Where { device }),
+                }
+            }
             Message::DeviceThere { device, paired, connected } => {
                 if let Some(address) = self.asked.remove(&device) {
                     self.events.push(RunnerEvent::DeviceState { address, paired, connected });

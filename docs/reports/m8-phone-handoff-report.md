@@ -12,10 +12,10 @@ iPhone side is T3B, and the live test of the Mac side needs the user.**
 
 ## Gates (this branch)
 
-- `cargo test --workspace`: 1198 passed, 0 failed, 6 ignored (5 that were
+- `cargo test --workspace`: 1202 passed, 0 failed, 6 ignored (5 that were
   ignored before, and the phone simulator, which needs a running node). Of
-  `peer-link`'s 178 tests, 62 are new here: the machine 22, the node 22,
-  the runner driven by hand 5, the loopback flows 5, messages 2, the
+  `peer-link`'s 182 tests, 66 are new here: the machine 22, the node 23,
+  the runner driven by hand 8, the loopback flows 5, messages 2, the
   connection's version check 2, device ids, the list and address
   spellings 3, the hold-off registry 1. `suite-desktop-core` has 4 new
   tests and `suite-desktop-gpui` 2.
@@ -59,7 +59,11 @@ iPhone side is T3B, and the live test of the Mac side needs the user.**
     for them, so that a hold-off outlives a dropped link, a newer session
     can end it, a report of the phone is served by whichever session
     receives it, and forgetting the peer ends them; `net::Node` records
-    each request for the UI (`NodeSnapshot::phone_handoffs`).
+    each request for the UI (`NodeSnapshot::phone_handoffs`); forgetting
+    the peer ends them, and a forgotten peer cannot register one until it
+    is paired again. Location questions are deduplicated and, once the
+    session has read its device list, answered from it without a read; a
+    report never waits for a read.
   - Over a version 2 session a Mac-to-Mac handoff asks by opaque id
     first (`DeviceWhere`) and sends the address-bearing `GiveOffer` or
     `TakeRequest` only to a peer that says it has the device: a phone
@@ -105,14 +109,17 @@ without its fix.
   while its request stands; a rollback resumed on another session
   connects and reports; a request id is used once, and the remembered ids
   are bounded.
-- `peer-link`, the runner driven by hand (`net/runner/tests.rs`, 5 tests,
+- `peer-link`, the runner driven by hand (`net/runner/tests.rs`, 8 tests,
   with a clock the test sets): a re-keep of an ended hold-off is not
   started when the claim frees; a deferred call whose deadline passed is
   given up, not started, when the claim frees after it; peer messages
   waiting for a slow device-list read are capped; a Mac-to-Mac handoff on
   a version 2 session asks by id and sends the offer only to a peer that
   has the device; a handoff whose question is not answered is refused,
-  or lost with the link.
+  or lost with the link; location questions are deduplicated and then
+  answered without a read, with the device's current state; a report is
+  served while a list read is slow; a forgotten peer cannot register a
+  hold-off.
 - `peer-link`, messages and connection: round trips, bounds of a device
   list, what an event must carry, the version of each message, a version 1
   session carries no version 2 message in either direction, a version 2
@@ -124,7 +131,7 @@ without its fix.
 - `peer-link`, `HoldOffs`: one session at a time, any session may end
   one, forgetting a peer ends its hold-offs and only those.
 - `peer-link`, `net::node` (a node with fake devices and a raw "phone"
-  link over the in-memory transport, 22 tests): the list by opaque id
+  link over the in-memory transport, 23 tests): the list by opaque id
   without addresses; a release with two returns and a report; a hold-off
   that ends by itself; a give-up report with and without a reconnect; a
   take-back, an unknown id, a not-paired device; a release of a device
@@ -140,7 +147,8 @@ without its fix.
   moved; a re-disconnect that is running holds the device claim; a
   reconnect that waits for that claim runs once it is free, and one that
   waits past its deadline is reported `Nowhere` and never runs; forgetting
-  the phone ends its hold-off; a Mac-to-Mac handoff toward the phone is
+  the phone ends its hold-off, also when the release's disconnect was
+  still running, and pairing again lifts that; a Mac-to-Mac handoff toward the phone is
   refused by id before any address leaves; a Mac-to-Mac handoff ends a
   phone hold-off, also over a version 1 link. The phone helper counts any
   message that carries an address (`DeviceQuery`, `DeviceState`,

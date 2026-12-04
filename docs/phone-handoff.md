@@ -342,6 +342,17 @@ authenticated and encrypted either way.
   or location question beyond it is dropped: the peer asks again). A
   peer that sends faster than the read finishes cannot make the queue
   grow.
+- **Location questions are cheap.** A `DeviceWhere` about a device that
+  is already waiting for an answer is not queued twice. Once the session
+  has read its list, any `DeviceWhere` about a device of this computer is
+  answered at once from that list (which only maps ids to devices) with
+  the device's state read now, so a refresh that asks about every paired
+  device costs no read. An id this computer cannot name needs a read to
+  say so, once per batch.
+- **A report never waits for a read.** A `ReleaseReport` is matched by
+  peer and request id, against this session's requests and the hold-offs
+  of the peer, without reading the device list: it is served even while a
+  list read is slow.
 - **Nothing to close, and the peer has it.** A release whose disconnect
   finds no connection to close is `Failed(not holder)`, unless the peer
   reported `got` meanwhile: then the headphones left for the phone on
@@ -416,6 +427,9 @@ with it. So:
   protocol version that session speaks.
 - Forgetting the peer on the Mac ends its hold-offs at once (section 7):
   the session that keeps them notices and reports them as interrupted.
+  A peer that was forgotten cannot register a hold-off until it is paired
+  again, so also a release whose disconnect was still running when the
+  peer was forgotten does not start one when it returns.
 - Every session of one listener (`suite peer listen`) shares one table of
   device claims and one of hold-offs, and has its own serial in them, as
   the sessions of the app's node do. Two sessions of a listener therefore

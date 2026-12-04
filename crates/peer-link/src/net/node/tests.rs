@@ -507,6 +507,17 @@ struct PhoneLink {
     address_leaks: usize,
 }
 
+/// Pairs the phone with the Mac's node over TCP with the code it shows, as
+/// the iPhone app will; the pairing connection stays as the first session.
+fn pair_phone(mac: &Side, seed: u64) -> PhoneLink {
+    let code = mac.node.open_pairing();
+    let mut link = Link::connect(&mac.addr(), LocalPeer::new(PHONE, "iPhone"), Mode::PairInitiator { code: OneTimeCode::parse(&code).unwrap() }, Box::new(TestEntropy::new(seed))).unwrap();
+    let (_, paired) = link.establish(WAIT).unwrap();
+    assert!(paired);
+    let key = link.peer().unwrap().key.clone();
+    PhoneLink { link, key, address_leaks: 0 }
+}
+
 /// Opens a session to the Mac as the paired phone, over the in-memory
 /// transport. `max_version` 1 plays an old build.
 fn open_phone(mac: &Side, key: PairingKey, max_version: u8, seed: u64) -> PhoneLink {
@@ -1119,6 +1130,35 @@ fn forgetting_the_phone_ends_its_hold_off() {
     assert_eq!(mac.devices.calls().iter().filter(|c| c.starts_with("disconnect")).count(), 1);
     eventually("interrupted", || phone_done(&mac, release) == Some(phone::Outcome::Interrupted));
     assert_eq!(phone.address_leaks, 0);
+}
+
+#[test]
+fn forgetting_the_phone_during_its_release_still_ends_the_hold_off() {
+    // The disconnect of the release takes three seconds on this Mac; the
+    // phone is forgotten while it runs. The hold-off it would start must
+    // not begin: a forgotten peer may not keep devices away.
+    let (mac, key, started) = mac_with_slow_disconnect(RECLAIM_OF_TESTS);
+    let mut phone = open_phone(&mac, key, PROTOCOL_VERSION, 103);
+    let release = HandoffId([0xc9; 16]);
+    phone.send(&Message::ReleaseToMe { id: release, device: phone.id(PHONES) });
+    eventually("the disconnect started", || started.load(Ordering::SeqCst) == 1);
+    mac.node.forget(PHONE).unwrap();
+    eventually("the disconnect finished", || !mac.devices.is_connected(PHONES));
+    eventually("interrupted", || phone_done(&mac, release) == Some(phone::Outcome::Interrupted));
+    mac.devices.connect(PHONES).unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(mac.devices.is_connected(PHONES), "not kept away for a forgotten phone");
+    assert_eq!(mac.devices.calls().iter().filter(|c| c.starts_with("disconnect")).count(), 1);
+    // Paired again, the same phone may keep a device away.
+    let mut phone = pair_phone(&mac, 104);
+    let again = HandoffId([0xca; 16]);
+    phone.release(again);
+    assert!(!mac.devices.is_connected(PHONES));
+    mac.devices.connect(PHONES).unwrap();
+    phone.until("kept away", |m| event_is(m, DeviceEvent::KeptAway));
+    assert!(!mac.devices.is_connected(PHONES));
+    eventually("released, not interrupted", || phone_done(&mac, again).is_none());
+    mac.node.shutdown();
 }
 
 #[test]

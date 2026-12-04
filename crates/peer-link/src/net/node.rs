@@ -556,6 +556,9 @@ impl Inner {
         if let Some((window, _)) = state.pairing.take() {
             window.close();
         }
+        // A peer paired again may keep devices away again (it was forgotten
+        // before, maybe while a release of its was running).
+        self.holdoffs.paired_again(peer.id);
         let slot = state.peers.entry(peer.id).or_insert_with(|| new_slot(&self.cfg, peer.clone()));
         slot.record = peer.clone();
         if !addresses.is_empty() {

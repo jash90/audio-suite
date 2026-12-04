@@ -134,6 +134,21 @@ impl Rig {
         read
     }
 
+    /// What the phone received, until `count` messages or `limit`.
+    fn read_phone_until(&mut self, count: usize, limit: Duration) -> Vec<Message> {
+        let deadline = Instant::now() + limit;
+        let mut read = Vec::new();
+        while read.len() < count {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else { break };
+            match self.phone.recv(left) {
+                Ok(Some(message)) => read.push(message),
+                Ok(None) => {}
+                Err(e) => panic!("the phone's link: {e}"),
+            }
+        }
+        read
+    }
+
     /// What the phone received since the last read.
     fn read_phone(&mut self, how_long: Duration) -> Vec<Message> {
         let deadline = Instant::now() + how_long;
@@ -260,15 +275,17 @@ fn a_deferred_call_whose_deadline_passed_is_not_started() {
 }
 
 /// A device control whose first device-list read blocks until the test
-/// opens the gate.
+/// opens the gate, counting its reads.
 struct SlowList {
     inner: Arc<FakeDevices>,
     once: AtomicBool,
     gate: Mutex<Option<Receiver<()>>>,
+    reads: Arc<AtomicU64>,
 }
 
 impl DeviceControl for SlowList {
     fn paired_devices(&self) -> Result<Vec<DeviceInfo>, DeviceError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
         if self.once.swap(false, Ordering::SeqCst) {
             if let Some(open) = self.gate.lock().unwrap().take() {
                 let _ = open.recv_timeout(Duration::from_secs(20));
@@ -293,7 +310,7 @@ fn peer_messages_waiting_for_a_slow_read_are_capped() {
     let clock = Clock::default();
     let fake = Arc::new(FakeDevices::new([headphones(true)]));
     let (open, rx) = channel();
-    let slow = Arc::new(SlowList { inner: fake.clone(), once: AtomicBool::new(true), gate: Mutex::new(Some(rx)) });
+    let slow = Arc::new(SlowList { inner: fake.clone(), once: AtomicBool::new(true), gate: Mutex::new(Some(rx)), reads: Arc::new(AtomicU64::new(0)) });
     let mut mac = rig(21, 1, slow, fake.clone(), &claims, &holdoffs, &clock);
     // More requests than fit in the queue, all before the read answers.
     for n in 1..=(MAX_WAITING as u8 + 8) {
@@ -373,4 +390,128 @@ fn a_handoff_whose_question_is_not_answered_is_refused_or_lost_with_the_link() {
     let events = mac.step_until("link lost", Duration::from_secs(5), |r| r.runner.link_lost());
     assert!(events.iter().any(|e| matches!(e, RunnerEvent::Finished(Finished { outcome: Outcome::LinkLost, .. }))), "{events:?}");
     assert!(mac.runner.asks.is_empty() && mac.runner.is_quiet());
+}
+
+fn slow_list() -> (Arc<SlowList>, Arc<FakeDevices>, Sender<()>, Arc<AtomicU64>) {
+    slow_list_over(Arc::new(FakeDevices::new([headphones(true)])))
+}
+
+/// A slow first list read over `fake`, which other rigs may share.
+fn slow_list_over(fake: Arc<FakeDevices>) -> (Arc<SlowList>, Arc<FakeDevices>, Sender<()>, Arc<AtomicU64>) {
+    let (open, rx) = channel();
+    let reads = Arc::new(AtomicU64::new(0));
+    let slow = Arc::new(SlowList { inner: fake.clone(), once: AtomicBool::new(true), gate: Mutex::new(Some(rx)), reads: Arc::clone(&reads) });
+    (slow, fake, open, reads)
+}
+
+fn where_answer(device: DeviceId, paired: bool, connected: bool) -> Message {
+    Message::DeviceThere { device, paired, connected }
+}
+
+fn unknown_id(n: u8) -> DeviceId {
+    DeviceId([n; 16])
+}
+
+#[test]
+fn location_questions_are_deduplicated_and_then_answered_without_a_read() {
+    let (claims, holdoffs) = shared_tables();
+    let clock = Clock::default();
+    let (slow, fake, open, reads) = slow_list();
+    let mut mac = rig(61, 1, slow, fake.clone(), &claims, &holdoffs, &clock);
+    let known = mac.device_id();
+    // The first question starts the session's first list read, which is
+    // slow. What waits is deduplicated, and capped.
+    mac.phone.send(&Message::DeviceWhere { device: known }).unwrap();
+    for _ in 0..20 {
+        mac.phone.send(&Message::DeviceWhere { device: known }).unwrap();
+    }
+    for n in 1..=(MAX_WAITING as u8 + 8) {
+        mac.phone.send(&Message::DeviceWhere { device: unknown_id(n) }).unwrap();
+    }
+    // The in-memory link delivers one message per step: step past them all.
+    for _ in 0..(21 + MAX_WAITING + 8 + 5) {
+        mac.runner.step(Duration::from_millis(2));
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    let early = mac.read_phone(Duration::from_millis(200));
+    assert!(early.is_empty(), "nothing is answered before the read: {early:?}");
+    assert_eq!(mac.runner.phone.as_ref().unwrap().waiting.len(), MAX_WAITING, "one entry per device: the repeated question is not queued twice: {:?}", mac.runner.phone.as_ref().unwrap().waiting);
+    let _ = open.send(());
+    let answered = mac.settle(Duration::from_millis(500));
+    // The known device (paired, connected) and the unknown ones that fit.
+    assert!(answered.contains(&where_answer(known, true, true)), "{answered:?}");
+    let unknown: Vec<&Message> = answered.iter().filter(|m| matches!(m, Message::DeviceThere { device, paired: false, connected: false } if *device != known)).collect();
+    assert_eq!(unknown.len(), MAX_WAITING - 1, "{answered:?}");
+    assert_eq!(answered.len(), MAX_WAITING, "the rest was dropped, to be asked again: {answered:?}");
+    // Once the list is known, any number of questions about a device of
+    // this computer is answered at once, with the device's current state
+    // and no further list read. (An id this computer cannot name still
+    // needs a read to say so; the phone has none to ask about.)
+    fake.disconnect(X).unwrap();
+    for _ in 0..200 {
+        mac.phone.send(&Message::DeviceWhere { device: known }).unwrap();
+    }
+    for _ in 0..205 {
+        mac.runner.step(Duration::from_millis(2));
+    }
+    let answered = mac.read_phone_until(200, Duration::from_secs(5));
+    assert!(answered.iter().all(|m| *m == where_answer(known, true, false)), "{answered:?}");
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "the state comes from reading the device, not the list");
+}
+
+#[test]
+fn a_report_is_served_while_a_list_read_is_slow() {
+    // Session 1 holds the device off; session 2 gets the phone's give-up
+    // while its own device-list read is blocked: the report is matched
+    // by peer and request id, so it is served at once.
+    let (claims, holdoffs) = shared_tables();
+    let clock = Clock::default();
+    let fake = Arc::new(FakeDevices::new([headphones(true)]));
+    let mut first = rig(71, 1, fake.clone(), fake.clone(), &claims, &holdoffs, &clock);
+    let release = request(0xe1);
+    first.phone.send(&Message::ReleaseToMe { id: release, device: first.device_id() }).unwrap();
+    let _ = first.step_until("released", Duration::from_secs(5), |r| !r.devices.is_connected(X));
+    let _ = first.settle(Duration::from_millis(50));
+    assert!(holdoffs.is_held_off(X));
+
+    let (slow, fake2, open, reads) = slow_list_over(fake.clone());
+    let mut second = rig(72, 2, slow, fake2.clone(), &claims, &holdoffs, &clock);
+    // Session 2's first list read is slow and still pending.
+    second.phone.send(&Message::DeviceList).unwrap();
+    let _ = second.step_until("the read is pending", Duration::from_secs(5), |_| reads.load(Ordering::SeqCst) == 1);
+    second.phone.send(&Message::ReleaseReport { id: release, device: second.device_id(), got: false }).unwrap();
+    let _ = second.step_until("the rollback runs", Duration::from_secs(5), |_| fake2.is_connected(X));
+    assert!(!holdoffs.is_held_off(X));
+    // The connect's result reaches the phone on a later step; the blocked
+    // list read is still pending meanwhile.
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    let told = second.settle(Duration::from_millis(300));
+    assert_eq!(told, vec![Message::DeviceEvent { id: release, device: second.device_id(), event: DeviceEvent::BackOnMac, reason: None }]);
+    // The blocked read answers when it can.
+    let _ = open.send(());
+    let _ = second.settle(Duration::from_millis(300));
+}
+
+#[test]
+fn a_forgotten_peer_cannot_register_a_hold_off() {
+    let (claims, holdoffs) = shared_tables();
+    let clock = Clock::default();
+    let fake = Arc::new(FakeDevices::new([headphones(true)]));
+    let mut mac = rig(81, 1, fake.clone(), fake.clone(), &claims, &holdoffs, &clock);
+    holdoffs.forget_peer(PHONE);
+    let release = request(0xf1);
+    mac.phone.send(&Message::ReleaseToMe { id: release, device: mac.device_id() }).unwrap();
+    let mut events = Vec::new();
+    while mac.runner.phone.as_ref().is_some_and(|p| p.machine.is_idle()) {
+        events.extend(mac.runner.step(Duration::from_millis(5)));
+    }
+    events.extend(mac.step_until("released", Duration::from_secs(5), |r| r.runner.phone.as_ref().is_some_and(|p| p.machine.is_idle())));
+    // The disconnect ran (the request had been accepted), but the device
+    // is not kept away for a peer that was forgotten.
+    assert!(events.iter().any(|e| matches!(e, RunnerEvent::Phone(PhoneEvent::Finished { outcome: phone::Outcome::Interrupted, .. }))), "{events:?}");
+    assert!(!holdoffs.is_held_off(X));
+    mac.devices.connect(X).unwrap();
+    let _ = mac.settle(Duration::from_millis(300));
+    assert!(mac.devices.is_connected(X));
+    assert_eq!(disconnects_of(&fake), 1);
 }
