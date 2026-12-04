@@ -209,7 +209,7 @@ fn replay(scenario: &ScenarioJson) {
     }
 
     let expected: Vec<f32> = base64_decode(&scenario.output)
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
         .collect();
     assert_eq!(expected.len(), scenario.output_samples, "{name}: fixture length");

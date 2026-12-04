@@ -16,9 +16,9 @@ fn limiter(threshold_db: f64) -> Limiter {
 fn overshoot_signal() -> Vec<f32> {
     let mut x = vec![0.0f32; 2 * 2_000];
     x.extend_from_slice(&[4.0, -0.5]);
-    x.extend(std::iter::repeat(0.0).take(2 * 3_000));
+    x.extend(std::iter::repeat_n(0.0, 2 * 3_000));
     x.extend(stereo_sine(1000.0, 1000.0, 2.0, FS, 4_800));
-    x.extend(std::iter::repeat(0.0).take(2 * 500));
+    x.extend(std::iter::repeat_n(0.0, 2 * 500));
     for n in 0..2_000 {
         x.extend_from_slice(&[if n % 2 == 0 { 1.5 } else { -1.5 }, 0.1]);
     }
@@ -27,7 +27,7 @@ fn overshoot_signal() -> Vec<f32> {
         x.push((3.16 * rng.next_bipolar()) as f32);
         x.push((3.16 * rng.next_bipolar()) as f32);
     }
-    x.extend(std::iter::repeat(0.0).take(2 * 12_000));
+    x.extend(std::iter::repeat_n(0.0, 2 * 12_000));
     x
 }
 
@@ -70,7 +70,7 @@ fn gain_is_smooth_stereo_linked_and_reaches_the_needed_value_on_time() {
     let signal = overshoot_signal();
     let mut gains = Vec::with_capacity(signal.len() / 2);
     let mut out = Vec::with_capacity(signal.len());
-    for frame in signal.chunks_exact(2) {
+    for frame in signal.as_chunks::<2>().0 {
         let mut f = [frame[0], frame[1]];
         lim.process(&mut f);
         gains.push(lim.last_gain());
@@ -86,9 +86,9 @@ fn gain_is_smooth_stereo_linked_and_reaches_the_needed_value_on_time() {
     assert_eq!(out[2 * at], 1.0);
     assert!(gains[at - w + 1..=at].windows(2).all(|g| g[1] < g[0]));
     // Stereo-linked: both channels get the same gain (the image does not shift).
-    for (n, (x, y)) in signal.chunks_exact(2).zip(out.chunks_exact(2).skip(lim.latency_frames())).enumerate() {
+    for (n, (x, y)) in signal.as_chunks::<2>().0.iter().zip(out.as_chunks::<2>().0.iter().skip(lim.latency_frames())).enumerate() {
         let g = gains[n + lim.latency_frames()];
-        assert_eq!(y, [(f64::from(x[0]) * g) as f32, (f64::from(x[1]) * g) as f32], "frame {n}");
+        assert_eq!(*y, [(f64::from(x[0]) * g) as f32, (f64::from(x[1]) * g) as f32], "frame {n}");
     }
 }
 

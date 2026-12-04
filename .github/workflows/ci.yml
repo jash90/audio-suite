@@ -6,7 +6,11 @@
 # (compat, apple-bridge) stay GitHub-hosted. The Swift tree under apple/ is
 # not part of the Cargo workspace, so the Linux and Windows jobs ignore it.
 # The self-hosted runner has the Linux build dependencies, rustup (stable +
-# nightly) and cargo-fuzz preinstalled and has no sudo.
+# nightly) and cargo-fuzz preinstalled and has no sudo. The fuzz and msrv
+# jobs are the exceptions to the self-hosted rule (see both): fuzz needs
+# ptrace, so on GitHub-hosted it restores cargo-fuzz from the cache instead
+# of using the preinstalled one; msrv installs its own old toolchains with
+# rustup, which the self-hosted runner keeps off the job's PATH.
 name: ci
 
 on:
@@ -177,10 +181,43 @@ jobs:
         run: echo "ANDROID_NDK_HOME=${{ steps.ndk.outputs.ndk-path }}" >> "$GITHUB_ENV"
       - run: scripts/check-targets.sh android
 
+  msrv:
+    # The declared rust-version floors are true (policy: docs/msrv.md).
+    # scripts/check-msrv.sh reads the floors from the manifests and runs cargo
+    # check with exactly those toolchains, so a bump there is what changes the
+    # toolchains used here. One leg per desktop OS, because each has
+    # platform-only code that compiles there alone; the macOS leg adds the two
+    # macOS-only desktop crates at their own floors.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux audio dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/check-msrv.sh core
+        shell: bash
+      - name: suite-desktop and suite-desktop-gpui at their floors (macOS only)
+        if: runner.os == 'macOS'
+        run: scripts/check-msrv.sh desktop
+
   fuzz:
     # GitHub-hosted on purpose: LeakSanitizer needs ptrace, which the
     # unprivileged self-hosted container lacks; leak detection stays on.
+    # So the runner's preinstalled cargo-fuzz is not available here: it is
+    # restored from the cache and only installed on a cache miss. A preinstalled
+    # one is used when it is the pinned release, for the day the job runs where
+    # there is one.
     runs-on: ubuntu-24.04
+    env:
+      # The release to install on a cache miss (the latest one when this was
+      # written); it is also what keys the cache.
+      CARGO_FUZZ_VERSION: 0.13.2
     steps:
       - uses: actions/checkout@v4
       - name: Linux audio dependencies
@@ -190,7 +227,27 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates/bridge-proto/fuzz
-      - run: cargo install cargo-fuzz --locked
+          cache-bin: false
+      - name: Preinstalled cargo-fuzz of the pinned release, if any
+        id: preinstalled
+        run: |
+          installed="$(cargo-fuzz --version 2>/dev/null | awk '{print $2}' || true)"
+          if [[ "$installed" == "$CARGO_FUZZ_VERSION" ]]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "preinstalled cargo-fuzz: ${installed:-none}; pinned: $CARGO_FUZZ_VERSION"
+          fi
+      - name: Restore cargo-fuzz
+        id: cargo-fuzz-cache
+        if: steps.preinstalled.outputs.found != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ env.CARGO_FUZZ_VERSION }}
+      - name: Install cargo-fuzz
+        if: steps.preinstalled.outputs.found != 'true' && steps.cargo-fuzz-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
       - name: control frame decoder
         working-directory: crates/bridge-proto
         # 60 s on every push, 10 min on the weekly schedule.

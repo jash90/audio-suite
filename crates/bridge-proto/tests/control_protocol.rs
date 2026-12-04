@@ -693,7 +693,7 @@ fn constants() {
     // The largest legal frame passes, one byte more is fatal.
     let mut decoder = ControlFrameDecoder::new();
     let mut frame = vec![0, 1, 0, 0];
-    frame.extend(std::iter::repeat(b'x').take(65_536));
+    frame.extend(std::iter::repeat_n(b'x', 65_536));
     assert_eq!(decoder.append(&frame).unwrap().len(), 1);
     assert_eq!(
         decoder.append(&[0, 1, 0, 1]),

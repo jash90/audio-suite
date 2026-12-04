@@ -117,7 +117,7 @@ fn watched<'a>(outputs: &'a [BtOutput], connected: &[BtDeviceInfo], filter: &Exc
     outputs
         .iter()
         .filter(|o| !filter.is_excluded(&o.name))
-        .filter(|o| o.address.as_ref().map_or(true, |a| connected.iter().any(|d| &d.address == a)))
+        .filter(|o| o.address.as_ref().is_none_or(|a| connected.iter().any(|d| &d.address == a)))
         .collect()
 }
 
@@ -178,7 +178,7 @@ fn drive<B: BtBackend>(backend: B, options: &HostOptions, sink: &Arc<dyn HostSin
                 }
             }
         }
-        if tick_count % RESCAN_EVERY_TICKS == 0 {
+        if tick_count.is_multiple_of(RESCAN_EVERY_TICKS) {
             rescan = true;
         }
         if rescan {

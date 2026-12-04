@@ -297,7 +297,7 @@ impl Rig {
                 let frames = (480 * self.device.state().rate / 48_000) as usize;
                 self.device.render(frames);
             }
-            if self.tick % 50 == 0 {
+            if self.tick.is_multiple_of(50) {
                 let stats = self.buffer.stats();
                 if let Some(reason) = self.supervisor.evaluate(now, stats.received, stats.played, Some(default(now))) {
                     self.restarts.push((now, reason));

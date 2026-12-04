@@ -192,7 +192,7 @@ fn threshold_from_db(threshold_db: f64) -> Result<f32, DspError> {
 impl StereoProcessor for Limiter {
     fn process(&mut self, interleaved: &mut [f32]) {
         let w = self.window;
-        for frame in interleaved.chunks_exact_mut(CHANNELS) {
+        for frame in interleaved.as_chunks_mut::<CHANNELS>().0 {
             let peak = frame[0].abs().max(frame[1].abs());
             let required = self.required_gain(peak);
             let released = 1.0 - (1.0 - self.envelope) * self.release_coeff;

@@ -197,7 +197,7 @@ impl AudioSink for ThreadedSink {
                 render_stereo(&mut out, 2, source.as_mut(), &mut scratch, &counters, |x| x);
                 counters.record_timing(started.elapsed(), None);
                 let mut peak = meter.peak();
-                for pair in out.chunks_exact(2) {
+                for pair in out.as_chunks::<2>().0 {
                     let level = f64::from(pair[0].abs().max(pair[1].abs()));
                     peak = peak.max(level);
                     if level > 0.05 {

@@ -434,7 +434,7 @@ impl ReceiverService {
     /// Whether a discovered receiver speaks our protocol. A missing version
     /// is accepted: the TXT record can arrive after the service itself.
     pub fn is_compatible(version: Option<&str>) -> bool {
-        version.map_or(true, |version| version == Self::PROTOCOL_VERSION)
+        version.is_none_or(|version| version == Self::PROTOCOL_VERSION)
     }
 
     /// A random suffix, generated once per install and persisted by the app.

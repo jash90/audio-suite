@@ -229,10 +229,10 @@ pub fn build_view(enabled: bool, snapshot: Option<&NodeSnapshot>, joinable: Vec<
                     if d.connected {
                         // Only to a computer that is paired with it, or
                         // has not said yet.
-                        if there.map_or(true, |r| r.paired) {
+                        if there.is_none_or(|r| r.paired) {
                             actions.push(ActionView { label: format!("Move to {}", p.name), computer: p.id.to_hex(), plan: "give" });
                         }
-                    } else if there.map_or(true, |r| r.connected) {
+                    } else if there.is_none_or(|r| r.connected) {
                         actions.push(ActionView { label: format!("Bring here from {}", p.name), computer: p.id.to_hex(), plan: "take" });
                     }
                 }
@@ -558,7 +558,7 @@ impl PeerPanel {
         let open: Vec<PeerAnnouncement> = {
             let panel = self.lock();
             let found: Vec<PeerAnnouncement> = panel.directory.as_ref().map(|d| d.found.values().cloned().collect()).unwrap_or_default();
-            found.into_iter().filter(|a| a.pairing && a.id != node.id()).filter(|a| computer.map_or(true, |c| a.id.to_hex() == c)).collect()
+            found.into_iter().filter(|a| a.pairing && a.id != node.id()).filter(|a| computer.is_none_or(|c| a.id.to_hex() == c)).collect()
         };
         let target = match open.as_slice() {
             [one] => one.clone(),

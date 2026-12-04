@@ -101,7 +101,7 @@ impl GlobalSettings {
 
     /// A device with no stored entry is monitored.
     pub fn is_monitored(&self, address: &str) -> bool {
-        self.device_settings(address).map_or(true, |d| d.enabled)
+        self.device_settings(address).is_none_or(|d| d.enabled)
     }
 }
 

@@ -16,8 +16,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$(pwd)
-# The Swift sources the fixtures come from (in this repository).
-swift_paths=(apple/mac-audio-bridge/Packages/BridgeCore apple/mac-audio-bridge/ThirdParty)
+# The Swift sources the fixtures come from (in this repository). libopus is
+# part of them: the Swift package builds third_party/opus (the Swift tree's
+# ThirdParty/opus/Sources/COpus is a symlink to it).
+swift_paths=(apple/mac-audio-bridge/Packages/BridgeCore apple/mac-audio-bridge/ThirdParty
+  third_party/opus)
 fixture="$root/crates/bridge-core/tests/fixtures/swift_golden.json"
 sender_fixture="$root/crates/bridge-engine/tests/fixtures/swift_sender_golden.json"
 work=$(mktemp -d)

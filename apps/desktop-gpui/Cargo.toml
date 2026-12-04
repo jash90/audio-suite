@@ -4,10 +4,12 @@ version = "0.1.0"
 description = "Audio Suite tray app with a native GPUI window (looks: P3 command centre, plain list)."
 edition = "2021"
 # GPUI (the gpui-pre snapshot that gpui-component pins) needs a newer
-# toolchain than the core crates: it is edition 2024 and its macros use
-# `str::trim_prefix` (stable from 1.97). tray-icon 0.27 asks for 1.92.
-# The workspace MSRV stays as it is; this crate builds on macOS only in CI.
-rust-version = "1.97"
+# toolchain than the core crates: it is edition 2024, and gpui-pre-macros
+# calls `str::trim_prefix`, an API of the library feature `trim_prefix_suffix`
+# (rust-lang/rust#142312) that is unstable until Rust 1.100 (1.99.0: E0658).
+# tray-icon 0.27 asks for 1.92. This crate builds on macOS only in CI; the
+# floor is checked by scripts/check-msrv.sh (docs/msrv.md).
+rust-version = "1.100"
 license.workspace = true
 publish.workspace = true
 

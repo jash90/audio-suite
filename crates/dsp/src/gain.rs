@@ -103,7 +103,7 @@ fn gain_from_db(gain_db: f64) -> Result<f64, DspError> {
 
 impl StereoProcessor for GainStage {
     fn process(&mut self, interleaved: &mut [f32]) {
-        for frame in interleaved.chunks_exact_mut(CHANNELS) {
+        for frame in interleaved.as_chunks_mut::<CHANNELS>().0 {
             let gain = self.next_gain();
             for sample in frame {
                 *sample = (f64::from(*sample) * gain) as f32;

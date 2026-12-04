@@ -134,10 +134,10 @@ fn c_render_and_uniffi_scalar_calls_do_not_allocate() {
         if tick == 600 {
             renderer.begin_fade_out();
         }
-        let interleaved = tick % 5 == 0;
+        let interleaved = tick.is_multiple_of(5);
         // Every 7th callback finds the jitter buffer locked (an `insert` on a
         // preempted network thread): the give-up path must not allocate either.
-        let held = (tick % 7 == 0).then(|| buffer.hold_playout_lock_for_test());
+        let held = tick.is_multiple_of(7).then(|| buffer.hold_playout_lock_for_test());
         COUNTING.store(true, Ordering::SeqCst);
         let written = unsafe {
             if interleaved {

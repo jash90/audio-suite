@@ -118,8 +118,8 @@ if [ "$SHELL_KIND" = tauri ]; then
     ditto "$BUILT" "$APP"
 else
     # GPUI needs a newer toolchain than the workspace MSRV (apps/desktop-gpui/Cargo.toml).
-    if ! rustc --version | awk '{split($2, v, "."); exit !(v[1] > 1 || v[2] >= 97)}'; then
-        echo "suite-desktop-gpui needs Rust 1.97 or newer; rustc is $(rustc --version | awk '{print $2}')." >&2
+    if ! rustc --version | awk '{split($2, v, "."); exit !(v[1] > 1 || v[2] >= 100)}'; then
+        echo "suite-desktop-gpui needs Rust 1.100 or newer; rustc is $(rustc --version | awk '{print $2}')." >&2
         exit 1
     fi
     log "Building the GPUI app (release, paths remapped)..."

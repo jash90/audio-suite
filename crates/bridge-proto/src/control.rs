@@ -583,7 +583,7 @@ pub(crate) mod swift_json {
             let integer_digits = exponent as usize + 1;
             if digits.len() <= integer_digits {
                 out.push_str(&digits);
-                out.extend(std::iter::repeat('0').take(integer_digits - digits.len()));
+                out.extend(std::iter::repeat_n('0', integer_digits - digits.len()));
             } else {
                 out.push_str(&digits[..integer_digits]);
                 out.push('.');
@@ -591,7 +591,7 @@ pub(crate) mod swift_json {
             }
         } else {
             out.push_str("0.");
-            out.extend(std::iter::repeat('0').take((-exponent - 1) as usize));
+            out.extend(std::iter::repeat_n('0', (-exponent - 1) as usize));
             out.push_str(&digits);
         }
         out
@@ -603,11 +603,11 @@ pub(crate) mod swift_json {
     pub fn keyed_shapes_ok(envelope: &Map<String, Value>) -> bool {
         let object_or_null = |key: &str, map: &Map<String, Value>| {
             map.get(key)
-                .map_or(true, |value| value.is_object() || value.is_null())
+                .is_none_or(|value| value.is_object() || value.is_null())
         };
         let string_or_null = |key: &str, map: &Map<String, Value>| {
             map.get(key)
-                .map_or(true, |value| value.is_string() || value.is_null())
+                .is_none_or(|value| value.is_string() || value.is_null())
         };
         let nested_ok = ["hello", "status", "nowPlaying", "mic"]
             .iter()
@@ -727,7 +727,7 @@ pub(crate) mod swift_json {
 
         pub fn decode(text: &str) -> Option<Vec<u8>> {
             let bytes = text.as_bytes();
-            if bytes.len() % 4 != 0 {
+            if !bytes.len().is_multiple_of(4) {
                 return None;
             }
             let mut out = Vec::with_capacity(bytes.len() / 4 * 3);

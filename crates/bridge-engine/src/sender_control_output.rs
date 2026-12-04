@@ -61,7 +61,7 @@ impl SenderController {
     }
 
     pub(super) fn output_allows_streaming(&self) -> bool {
-        self.output.as_ref().map_or(true, OutputPort::allows_streaming)
+        self.output.as_ref().is_none_or(OutputPort::allows_streaming)
     }
 
     /// Swift `outputDeviceName` while following the default output (the
