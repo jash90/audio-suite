@@ -1,10 +1,11 @@
 # Minimum supported Rust version (MSRV)
 
-The floor is declared per crate in `rust-version` and is enforced in CI: the `msrv` and `msrv-desktop`
-jobs run `scripts/check-msrv.sh`, which reads the floors from the manifests and runs
-`cargo +<floor> check --locked --all-targets` with exactly that toolchain. `--locked` matters: the
-floor is true for the committed `Cargo.lock`, and a dependency bump that raises it fails the job.
-Everything else in CI uses the latest stable.
+The floor is declared per crate in `rust-version` and is enforced in CI: the `msrv` job runs
+`scripts/check-msrv.sh core` on Linux, macOS and Windows (each OS has platform-only code that
+compiles there alone) and `desktop` on macOS. The script reads the floors from the manifests and
+runs `cargo +<floor> check --locked --all-targets` with exactly that toolchain. `--locked` matters:
+the floor is true for the committed `Cargo.lock`, and a dependency bump that raises it fails the
+job. Everything else in CI uses the latest stable.
 
 | Floor | Crates | Why |
 | --- | --- | --- |

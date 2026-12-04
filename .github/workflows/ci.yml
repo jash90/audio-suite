@@ -6,9 +6,11 @@
 # (compat, apple-bridge) stay GitHub-hosted. The Swift tree under apple/ is
 # not part of the Cargo workspace, so the Linux and Windows jobs ignore it.
 # The self-hosted runner has the Linux build dependencies, rustup (stable +
-# nightly) and cargo-fuzz preinstalled and has no sudo. The fuzz job is the
-# exception to the self-hosted rule (it needs ptrace, see below), so on
-# GitHub-hosted it restores cargo-fuzz from the cache instead.
+# nightly) and cargo-fuzz preinstalled and has no sudo. The fuzz and msrv
+# jobs are the exceptions to the self-hosted rule (see both): fuzz needs
+# ptrace, so on GitHub-hosted it restores cargo-fuzz from the cache instead
+# of using the preinstalled one; msrv installs its own old toolchains with
+# rustup, which the self-hosted runner keeps off the job's PATH.
 name: ci
 
 on:
@@ -180,27 +182,29 @@ jobs:
       - run: scripts/check-targets.sh android
 
   msrv:
-    # The declared rust-version floors are true (policy: docs/msrv.md). The core
-    # crates and suite-ffi build on Linux; the macOS-only desktop crates have
-    # their own job below. scripts/check-msrv.sh reads the floors from the
-    # manifests, so a bump there is what changes the toolchain used here.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || fromJSON('["self-hosted","linux","audio-suite"]') }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Linux audio dependencies
-        if: runner.environment == 'github-hosted'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
-      - uses: Swatinem/rust-cache@v2
-      - run: scripts/check-msrv.sh core
-
-  msrv-desktop:
-    # suite-desktop (Tauri) and suite-desktop-gpui at their floors; both are macOS-only.
-    runs-on: macos-15
+    # The declared rust-version floors are true (policy: docs/msrv.md).
+    # scripts/check-msrv.sh reads the floors from the manifests and runs cargo
+    # check with exactly those toolchains, so a bump there is what changes the
+    # toolchains used here. One leg per desktop OS, because each has
+    # platform-only code that compiles there alone; the macOS leg adds the two
+    # macOS-only desktop crates at their own floors.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Linux audio dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
       - uses: Swatinem/rust-cache@v2
-      - run: scripts/check-msrv.sh desktop
+      - run: scripts/check-msrv.sh core
+        shell: bash
+      - name: suite-desktop and suite-desktop-gpui at their floors (macOS only)
+        if: runner.os == 'macOS'
+        run: scripts/check-msrv.sh desktop
 
   fuzz:
     # GitHub-hosted on purpose: LeakSanitizer needs ptrace, which the

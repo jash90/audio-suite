@@ -5,7 +5,7 @@
 #
 # Usage: check-msrv.sh [core|desktop]   (default: core)
 #   core     the workspace floor (root Cargo.toml) for every crate that builds on all desktop
-#            platforms, then suite-ffi at its own floor. Runs on Linux or macOS.
+#            platforms, then suite-ffi at its own floor. Runs on Linux, macOS or Windows.
 #   desktop  suite-desktop (Tauri) and suite-desktop-gpui at their floors. macOS only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
