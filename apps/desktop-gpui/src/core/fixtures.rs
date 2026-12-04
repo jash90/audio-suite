@@ -69,6 +69,7 @@ pub fn peers_view() -> PeersView {
         }],
         devices_error: None,
         activity: vec![ActivityView { text: "Test Keyboard from Test Mac (2): it did not come over".into(), state: "failed" }],
+        phone_activity: vec![],
         notice: None,
         error: None,
     }

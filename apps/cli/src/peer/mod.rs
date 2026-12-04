@@ -188,6 +188,7 @@ mod macos {
                 let discovery = MdnsDiscovery::new().map_err(|e| e.to_string())?;
                 let _ad = discovery.advertise(advertisement(&ctx.local.name, ctx.local.id, port, true)).map_err(|e| e.to_string())?;
                 let code = OneTimeCode::generate(&mut OsEntropy);
+                println!("listening on port {port}");
                 println!("pairing code: {}  (valid {} s, one attempt)", code.display(), CODE_LIFETIME_MS / 1000);
                 println!("on the other computer run: suite peer pair --code {}", code.as_str());
                 let peer = core::pair_show(&ctx, &listener, code, CODE_LIFETIME_MS)?;
@@ -250,6 +251,9 @@ mod macos {
                 let discovery = MdnsDiscovery::new().map_err(|e| e.to_string())?;
                 let _ad = discovery.advertise(advertisement(&ctx.local.name, ctx.local.id, port, false)).map_err(|e| e.to_string())?;
                 println!("listening on port {port} as \"{}\"{}", ctx.local.name, if dry_run { " (dry run)" } else { "" });
+                // One shared table of claims and hold-offs for every session
+                // this listener serves.
+                let shared = core::Shared::new();
                 for stream in listener.incoming() {
                     let stream = match stream {
                         Ok(s) => s,
@@ -259,8 +263,9 @@ mod macos {
                         }
                     };
                     let ctx = ctx.clone();
+                    let shared = shared.clone();
                     std::thread::spawn(move || {
-                        let result = core::serve(&ctx, stream, |peer, f| {
+                        let result = core::serve(shared, &ctx, stream, |peer, f| {
                             println!("{} {}: {}", peer.name, f.address, describe(f.outcome, f.role));
                         });
                         if let Err(e) = result {

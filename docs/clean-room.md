@@ -272,3 +272,161 @@ Branch `m8-2-peer-link`, from `main` at `254de7a`.
    `std::sync::mpsc`, `std::sync::Mutex`), recalled. [Likely]
 3. Apple Information Property List keys `NSBluetoothAlwaysUsageDescription`
    and `NSBonjourServices`, recalled, not reopened. [Likely]
+
+## Phone handoff: peer-link version 2 and the Mac side (T3A)
+
+Branch `m8-phone-handoff`, started from `main` at `cdb41bd` and rebased
+onto `8235607` without conflicts.
+
+### Rules followed
+
+- Not opened, read, grepped or searched: `docs/feature-matrix.md`; any
+  source, app or documentation of other device-switching tools (by name or
+  description, on GitHub or local); no search for such a tool.
+- Incidental contact, recorded for completeness: `ls docs` printed the file
+  name `feature-matrix.md`, and `wc -l docs/*.md` printed its line count
+  (154). `docs/architecture.md`, which was read, links to that file; the
+  link was not followed. Searches under `docs/` named the files.
+- Web: only Apple's own material was opened (developer documentation, one
+  WWDC transcript, the SDK headers on this machine). Four searches were run
+  to find those pages (queries below). Their result lists showed titles and
+  snippets of pages that are not Apple's (Stack Overflow questions about
+  classic Bluetooth on iOS, a blog note, a magazine article, a forum tag
+  page, Android documentation, a video). None of them was opened, and none
+  of the titles named another device-switching tool.
+
+### What was implemented and on what basis
+
+| Item | Where | Basis |
+|---|---|---|
+| macOS can list, disconnect and connect paired devices | `crates/peer-link/src/macos/bluetooth.rs` (unchanged), `docs/phone-handoff.md` section 2.1 | Apple `IOBluetoothDevice` documentation and header comments [Certain] |
+| iOS has no API to connect or disconnect a classic audio accessory | `docs/phone-handoff.md` section 2.2 | AVFAudio headers of the iPhoneOS SDK: no such call found [Certain for the headers read]; the automatic switching is macOS-only and limited to Apple and Beats headsets (`AVAudioRoutingArbiter.h`) [Certain] |
+| LE transport bridging: what it does and when | `docs/phone-handoff.md` sections 2.3 and 3 (layer 2) | Apple documentation of `CBConnectPeripheralOptionEnableTransportBridgingKey` and `connect(_:options:)`; WWDC 2019 session 901 transcript [Certain] |
+| Route watching and the hint (layer 3) | `docs/phone-handoff.md` section 3 | Apple `AVAudioSession.routeChangeNotification`, `RouteChangeReason`, *Responding to audio route changes*, `AVRoutePickerView` [Certain]; whether that picker lists Bluetooth headphones is not documented there and is a live-test item |
+| Three-layer strategy, the hold-off window and its cap, what counts as success on the phone | `docs/phone-handoff.md` section 3, `crates/peer-link/src/handoff/phone.rs` | [Derived] from the facts above; the user's requirement that it work for any headphones and without a stream |
+| Protocol version 2: messages `0x40`–`0x45`, reason 12, fixed message set per version in both directions | `crates/peer-link/src/message.rs`, `connection.rs`, `docs/phone-handoff.md` section 5 | this repo's `docs/m8-spec.md` sections 4.4 and 4.5 (how versions are added) [Certain]; message design [Derived] |
+| Opaque device ids | `crates/peer-link/src/device.rs` (`DeviceId`, `DeviceIds`) | HKDF-SHA256 as already used in `session.rs` [Certain]; per-pair derivation and resolution by enumeration [Derived] |
+| The Mac-side state machine (release, hold-off, late results, give-up rollback, take-back) | `crates/peer-link/src/handoff/phone.rs` | [Derived]; budgets and the late-result pattern follow `handoff.rs` [Certain] |
+| Hold-offs across sessions | `crates/peer-link/src/net/claims.rs` (`HoldOffs`), `net/runner.rs` | [Derived]; modelled on the device claims of M8.2 |
+| Activity line for a phone handoff | `apps/desktop-core/src/handoff.rs`, `apps/desktop-gpui/src/core/activity.rs` | this repo (the feed derives its lines from consecutive snapshots) [Certain] |
+| "Phone simulator" for the live test | `crates/peer-link/tests/phone_simulator.rs` | this repo's `Link` and messages [Certain] |
+
+### Sources
+
+1. Apple Developer Documentation, Core Bluetooth, fetched on 2026-12-04
+   through the JSON data endpoint of each page. [Certain]
+   - `CBConnectPeripheralOptionEnableTransportBridgingKey`
+     (<https://developer.apple.com/documentation/corebluetooth/cbconnectperipheraloptionenabletransportbridgingkey>):
+     "An option to bridge classic Bluetooth technology profiles, if already
+     connected over Bluetooth Low Energy." Discussion: "This option tells
+     the system to connect non-GATT profiles on classic Bluetooth devices,
+     if there is a low energy GATT connection to the same device. ... A YES
+     value instructs the system to bring up classic transport profiles when
+     a low energy transport peripheral connects." Available from iOS 13.0
+     (page metadata; the SDK header says `NS_AVAILABLE_IOS(13_0)`).
+   - `CBCentralManager.connect(_:options:)`
+     (<https://developer.apple.com/documentation/corebluetooth/cbcentralmanager/connect(_:options:)>):
+     "Establishes a local connection to a peripheral." "Attempts to connect
+     to a peripheral don't time out."
+   - `CBPeripheral`, `CBCentralManager`: overview text only, for the
+     vocabulary (peripherals identified by UUID; central manager state).
+   - *Using Core Bluetooth Classic*
+     (<https://developer.apple.com/documentation/corebluetooth/using-core-bluetooth-classic>):
+     sample code "associated with WWDC 2019 session 901"; the sample itself
+     was not downloaded. The Core Bluetooth collection page says the
+     framework covers "Bluetooth low energy and BR/EDR ("Classic")
+     Devices".
+2. Apple Developer Documentation, IOBluetooth, fetched the same way. [Certain]
+   - `closeConnection()`
+     (<https://developer.apple.com/documentation/iobluetooth/iobluetoothdevice/closeconnection()>):
+     "Close down the baseband connection to the device." "This method is
+     synchronous and will not return until the connection has been closed
+     (or the command failed)."
+   - `openConnection()`
+     (<https://developer.apple.com/documentation/iobluetooth/iobluetoothdevice/openconnection()>):
+     "Create a baseband connection to the device." Synchronous; "will
+     proceed without authentication required, and using the default page
+     timeout value"; since OS X 10.7 an existing baseband connection is
+     reported as an error.
+   - `pairedDevices()`
+     (<https://developer.apple.com/documentation/iobluetooth/iobluetoothdevice/paireddevices()>):
+     "Gets an array of all of the paired devices on the system."
+   - The page of `isConnected` was not found at the address tried; its
+     header comment was read in the bindings instead (source 4).
+3. WWDC 2019, session 901, *What's New in Core Bluetooth*, transcript
+   (<https://developer.apple.com/videos/play/wwdc2019/901>). [Certain]
+   Used for: Core Bluetooth over BR/EDR means GATT over BR/EDR; CTKD gives
+   one peripheral identifier for both transports; "Bridging works by taking
+   advantage of low energy proximity to bring up BR/EDR profiles such as
+   A2DP, HFP, AVRCP. This will work on all devices that support CTKD";
+   a `connect` to a BR/EDR device pages it when the app is in the
+   foreground.
+4. Apple Developer Documentation, AVFAudio and AVKit. [Certain]
+   - `AVAudioSession.routeChangeNotification`
+     (<https://developer.apple.com/documentation/avfaudio/avaudiosession/routechangenotification>):
+     "A notification the system posts when its audio route changes." "The
+     system posts this notification on a secondary thread."
+   - `AVAudioSession.RouteChangeReason` with `newDeviceAvailable` ("a user
+     action, such as plugging in a headset, has made a preferred audio
+     route available") and `oldDeviceUnavailable` ("the previous audio
+     output path is no longer available").
+   - `AVAudioSession.currentRoute`: "A description of the current audio
+     route's input and output ports."
+   - *Responding to audio route changes*
+     (<https://developer.apple.com/documentation/avfaudio/responding-to-audio-route-changes>).
+   - `AVRoutePickerView` (<https://developer.apple.com/documentation/avkit/avroutepickerview>):
+     a button that "presents a popover that displays all of the nearby
+     AirPlay devices that can receive and play back media".
+5. iPhoneOS 27.2 SDK headers, read locally in Xcode. [Certain]
+   - `CoreBluetooth.framework/Headers/CBCentralManagerConstants.h`:
+     `CBConnectPeripheralOptionEnableTransportBridgingKey`, "An NSNumber
+     (Boolean) indicating that the system will bring up classic transport
+     profiles when low energy transport for peripheral is connected."
+   - `CoreBluetooth.framework/Headers/CBCentralManager.h`: `connectPeripheral:options:`.
+   - `AVFAudio.framework/Headers/AVAudioRoutingArbiter.h`: audio routing
+     arbitration, macOS 11+, unavailable on iOS; "limited to select Apple
+     and Beats wireless headsets".
+   - `AVFAudio.framework/Headers/AVAudioSessionTypes.h`: the Bluetooth
+     port types and category options. A search for "Bluetooth" in the
+     AVFAudio and AVKit headers found no call that connects or
+     disconnects a Bluetooth audio device.
+   - `MediaPlayer.framework/Headers/MPVolumeView.h`: the route button is
+     deprecated in favour of `AVRoutePickerView`.
+6. `objc2-io-bluetooth` 0.3.2, `src/generated/objc2/IOBluetoothDevice.rs`
+   (local cargo registry): header comment of `isConnected`, "Indicates
+   whether a baseband connection to the device exists." [Certain]
+7. Bluetooth SIG material, recalled and not reopened: the A2DP, AVRCP and
+   HFP profiles; dual-mode controllers; Cross Transport Key Derivation
+   (Bluetooth 4.2); LE address types. [Likely]
+8. This repository: `docs/m8-spec.md`, `docs/architecture.md`,
+   `docs/protocol.md` (section 5, why the receiver's control protocol is
+   not used), `docs/clean-room.md`, `docs/reports/m8-2-report.md` (report
+   format); `crates/peer-link`, `crates/bridge-proto/src/framing.rs`,
+   `crates/bt-idle`, `apps/desktop-core`, `apps/desktop-gpui/src/core`,
+   `apps/cli/src/peer`, `apple/mac-audio-bridge/docs/rust-engine.md`,
+   `.github/workflows/ci.yml`, `scripts/check-targets.sh`. [Certain]
+
+### Searches run (to find the Apple pages)
+
+1. "developer.apple.com documentation avfaudiosession
+   routechangenotification"
+2. "developer.apple.com documentation avaudiosessionroutechangereason
+   newdeviceavailable"
+3. "Apple developer forums Core Bluetooth no API to connect classic
+   Bluetooth audio device A2DP app iOS"
+4. "CBConnectPeripheralOptionEnableTransportBridgingKey A2DP headphones
+   connect app Core Bluetooth classic transport bridging discussion"
+
+Only Apple pages in the results were opened.
+
+### Review rounds
+
+Two review rounds followed. No source was consulted for them: every fix
+is a design decision of this repository, marked [Derived] in
+`docs/phone-handoff.md`, and each has a test that fails without it.
+
+### Statement on sources
+
+The feature is designed from Apple's public documentation and from this
+repository's own protocol. No code, design or text of a device-switching
+product was consulted.

@@ -15,12 +15,13 @@ use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use super::claims::DeviceClaims;
+use super::claims::{DeviceClaims, HoldOffs};
 use super::link::Link;
-use super::runner::{Finished, Plan, Runner, RunnerEvent};
+use super::runner::{Finished, Plan, PhoneEvent, Runner, RunnerEvent};
 use super::transport::Transport;
 use super::EntropyFactory;
 use crate::connection::LocalPeer;
+use crate::handoff::phone;
 use crate::handoff::{HandoffManager, Outcome, Role, Timeouts};
 use crate::pairing::{OneTimeCode, PairingWindow};
 use crate::supervisor::{Adopt, Decision, LinkStatus, ReconnectPolicy, SessionKey, Supervisor};
@@ -28,8 +29,9 @@ use crate::{DeviceAddress, DeviceControl, DeviceInfo, DeviceKind, HandoffId, Key
 
 /// The handshake must finish within this.
 const HANDSHAKE: Duration = Duration::from_secs(10);
-/// Finished handoffs kept for the UI.
-const HISTORY: usize = 20;
+/// Finished handoffs kept for the UI. The views show as many, so that
+/// nothing is lost between two reads.
+pub const HISTORY: usize = 20;
 
 /// What a node runs with.
 #[derive(Clone)]
@@ -47,6 +49,9 @@ pub struct NodeConfig {
     pub refresh_ms: u64,
     /// Turn length of the internal loops (tests use a short one).
     pub tick_ms: u64,
+    /// The hold-off after a phone handoff released a device
+    /// (`docs/phone-handoff.md`, section 6.2).
+    pub phone_timings: phone::Timings,
 }
 
 impl NodeConfig {
@@ -62,6 +67,7 @@ impl NodeConfig {
             connect_wait_ms: 8_000,
             refresh_ms: 10_000,
             tick_ms: 100,
+            phone_timings: phone::Timings::default(),
         }
     }
 }
@@ -115,6 +121,20 @@ pub struct HandoffRecord {
     pub state: HandoffState,
 }
 
+/// A request a peer made with the phone handoff (release to it, or
+/// take-back), as this computer served it. Newest last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhoneHandoffRecord {
+    pub id: HandoffId,
+    pub peer: PeerId,
+    pub peer_name: String,
+    /// The device's name as this computer shows it (never its address).
+    pub device_name: String,
+    pub request: phone::Request,
+    /// `None` while the request runs.
+    pub outcome: Option<phone::Outcome>,
+}
+
 /// An open pairing window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairingStatus {
@@ -136,6 +156,8 @@ pub struct NodeSnapshot {
     pub devices_error: Option<String>,
     /// Newest first.
     pub handoffs: Vec<HandoffRecord>,
+    /// The phone handoffs of all peers, newest first.
+    pub phone_handoffs: Vec<PhoneHandoffRecord>,
     /// The last thing worth telling the user (a pairing, a failure).
     pub notice: Option<String>,
 }
@@ -175,6 +197,7 @@ struct State {
     pairing: Option<(PairingWindow, String)>,
     next_serial: u64,
     handoffs: VecDeque<HandoffRecord>,
+    phone_handoffs: VecDeque<PhoneHandoffRecord>,
     devices: Vec<DeviceInfo>,
     devices_error: Option<String>,
     devices_read_at: Option<u64>,
@@ -187,6 +210,7 @@ struct Inner {
     started: Instant,
     stop: AtomicBool,
     claims: DeviceClaims,
+    holdoffs: HoldOffs,
     state: Mutex<State>,
 }
 
@@ -212,12 +236,13 @@ impl Node {
             pairing: None,
             next_serial: 1,
             handoffs: VecDeque::new(),
+            phone_handoffs: VecDeque::new(),
             devices: Vec::new(),
             devices_error: None,
             devices_read_at: None,
             notice: None,
         };
-        let inner = Arc::new(Inner { cfg, port, started: Instant::now(), stop: AtomicBool::new(false), claims: DeviceClaims::new(), state: Mutex::new(state) });
+        let inner = Arc::new(Inner { cfg, port, started: Instant::now(), stop: AtomicBool::new(false), claims: DeviceClaims::new(), holdoffs: HoldOffs::new(), state: Mutex::new(state) });
         let accept = Arc::clone(&inner);
         std::thread::Builder::new().name("peer-link accept".into()).spawn(move || accept_loop(accept, listener)).map_err(|e| e.to_string())?;
         let supervise = Arc::clone(&inner);
@@ -307,6 +332,11 @@ impl Node {
                 let _ = session.tx.send(Command::Close);
             }
         }
+        // Forgetting a peer is withdrawing its consent: it must not keep
+        // a device away from this computer either. Its hold-offs end; the
+        // session that keeps them notices and reports them as
+        // interrupted.
+        self.inner.holdoffs.forget_peer(peer);
         // Queued moves never reach a session now; running ones still
         // report their real end through the closing session.
         for h in state.handoffs.iter_mut().filter(|h| h.peer == peer && !h.state.is_over()) {
@@ -420,6 +450,7 @@ impl Node {
             devices: state.devices.clone(),
             devices_error: state.devices_error.clone(),
             handoffs: state.handoffs.iter().rev().cloned().collect(),
+            phone_handoffs: state.phone_handoffs.iter().rev().cloned().collect(),
             notice: state.notice.clone(),
         }
     }
@@ -471,6 +502,21 @@ impl State {
     fn device_name(&self, address: DeviceAddress) -> String {
         self.devices.iter().find(|d| d.address == address).map(|d| d.name.clone()).unwrap_or_else(|| address.to_string())
     }
+
+    /// The name a peer's request may be shown with: the device's name
+    /// (`suggested` as read for the request, else the node's list), never
+    /// its address.
+    fn shown_device_name(&self, address: DeviceAddress, suggested: &str) -> String {
+        let name = match suggested.trim() {
+            "" => self.devices.iter().find(|d| d.address == address).map(|d| d.name.as_str()).unwrap_or_default(),
+            _ => suggested,
+        };
+        crate::device::shown_name(name).to_owned()
+    }
+
+    fn peer_name(&self, peer: PeerId) -> String {
+        self.peers.get(&peer).map(|s| s.record.name.clone()).unwrap_or_default()
+    }
 }
 
 impl Inner {
@@ -510,6 +556,9 @@ impl Inner {
         if let Some((window, _)) = state.pairing.take() {
             window.close();
         }
+        // A peer paired again may keep devices away again (it was forgotten
+        // before, maybe while a release of its was running).
+        self.holdoffs.paired_again(peer.id);
         let slot = state.peers.entry(peer.id).or_insert_with(|| new_slot(&self.cfg, peer.clone()));
         slot.record = peer.clone();
         if !addresses.is_empty() {
@@ -633,6 +682,57 @@ impl Inner {
                 if let Some(slot) = state.peers.get_mut(&peer) {
                     slot.remote.insert(address, RemoteDevice { paired, connected });
                 }
+            }
+            RunnerEvent::Phone(PhoneEvent::Started { id, address, request, device_name }) => {
+                if !state.phone_handoffs.iter().any(|h| h.id == id) {
+                    let record = PhoneHandoffRecord {
+                        id,
+                        peer,
+                        peer_name: state.peer_name(peer),
+                        device_name: state.shown_device_name(address, &device_name),
+                        request,
+                        outcome: None,
+                    };
+                    state.phone_handoffs.push_back(record);
+                    while state.phone_handoffs.len() > HISTORY {
+                        state.phone_handoffs.remove(0);
+                    }
+                }
+            }
+            RunnerEvent::Phone(PhoneEvent::Finished { id, address, request, outcome }) => {
+                // A late device call may correct an outcome that was
+                // already reported: the record follows.
+                // A late device call corrects an outcome that was already
+                // reported; a hold-off that another request ended does not
+                // undo that.
+                let correction = matches!(outcome, phone::Outcome::MovedToPeer | phone::Outcome::BackHere | phone::Outcome::Nowhere);
+                match state.phone_handoffs.iter_mut().find(|h| h.id == id) {
+                    // A request sent twice under the same id is refused as
+                    // busy the second time: the first one still runs, and
+                    // its record is not touched by the refusal.
+                    Some(_) if outcome == phone::Outcome::Failed(Reason::Busy) => {}
+                    Some(h) if h.outcome.is_some() && (!correction || h.outcome == Some(outcome)) => {}
+                    Some(h) => {
+                        h.request = request;
+                        h.outcome = Some(outcome);
+                    }
+                    None => {
+                        let record = PhoneHandoffRecord {
+                            id,
+                            peer,
+                            peer_name: state.peer_name(peer),
+                            device_name: state.shown_device_name(address, ""),
+                            request,
+                            outcome: Some(outcome),
+                        };
+                        state.phone_handoffs.push_back(record);
+                    }
+                }
+                while state.phone_handoffs.len() > HISTORY {
+                    state.phone_handoffs.remove(0);
+                }
+                // The device changed sides: read the list again soon.
+                state.devices_read_at = None;
             }
         }
     }
@@ -780,7 +880,8 @@ fn supervisor_loop(inner: Arc<Inner>) {
 
 fn session_loop(inner: Arc<Inner>, peer: PeerId, serial: u64, link: Link, rx: Receiver<Command>) {
     let manager = HandoffManager::new(inner.cfg.local.id, peer, inner.cfg.timeouts);
-    let mut runner = Runner::with_claims(link, manager, Arc::clone(&inner.cfg.devices), inner.claims.clone(), serial);
+    let mut runner =
+        Runner::with_claims(link, manager, Arc::clone(&inner.cfg.devices), inner.claims.clone(), serial).phone_handoff(inner.holdoffs.clone(), inner.cfg.timeouts, inner.cfg.phone_timings);
     let wait = Duration::from_millis(inner.cfg.tick_ms.clamp(5, 50));
     let mut seen = 0;
     loop {
@@ -792,11 +893,7 @@ fn session_loop(inner: Arc<Inner>, peer: PeerId, serial: u64, link: Link, rx: Re
                     let result = runner.start(id, address, kind, plan);
                     inner.set_running(id, result);
                 }
-                Ok(Command::Query(addresses)) => {
-                    for address in addresses {
-                        runner.send(&Message::DeviceQuery { address });
-                    }
-                }
+                Ok(Command::Query(addresses)) => runner.query_devices(&addresses),
                 Ok(Command::Ping(token)) => runner.send(&Message::Ping { token }),
                 Ok(Command::Close) => runner.close(),
                 Err(TryRecvError::Empty) => break,
@@ -812,7 +909,7 @@ fn session_loop(inner: Arc<Inner>, peer: PeerId, serial: u64, link: Link, rx: Re
         for event in runner.step(wait) {
             if let RunnerEvent::Finished(f) = &event {
                 // The device moved: ask the peer where it is now.
-                runner.send(&Message::DeviceQuery { address: f.address });
+                runner.query_devices(&[f.address]);
             }
             inner.on_event(peer, event);
         }

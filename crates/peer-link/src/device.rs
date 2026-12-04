@@ -6,7 +6,12 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::Mutex;
 
+use hkdf::Hkdf;
+use sha2::Sha256;
+
 use crate::Error;
+use crate::message::MAX_LISTED_DEVICES;
+use crate::store::PairingKey;
 
 /// A 48-bit Bluetooth device address, most significant byte first (the
 /// order of the `aa:bb:cc:dd:ee:ff` text form).
@@ -91,6 +96,129 @@ impl fmt::Display for DeviceKind {
             DeviceKind::Hid => "hid",
             DeviceKind::Other => "other",
         })
+    }
+}
+
+/// A device as the other side of a session may name it: an opaque id that
+/// is stable for one pair of peers and reveals no address
+/// (`docs/phone-handoff.md`, section 5.2). Safe to log and to show.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DeviceId(pub [u8; 16]);
+
+impl DeviceId {
+    /// The id of `address` for a pair of peers: HKDF-SHA256 over the
+    /// pairing key, so that another pair gets other ids and nobody without
+    /// the key can tell ids apart from random ones.
+    pub fn derive(key: &PairingKey, address: DeviceAddress) -> Self {
+        let hk = Hkdf::<Sha256>::new(None, &key.0);
+        let mut id = [0u8; 16];
+        hk.expand(&[b"peer-link 2 device id".as_slice(), &address.0].concat(), &mut id).expect("16 bytes is a valid HKDF length");
+        DeviceId(id)
+    }
+
+    pub fn to_hex(&self) -> String {
+        self.0.iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+impl fmt::Display for DeviceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.to_hex())
+    }
+}
+
+impl fmt::Debug for DeviceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "DeviceId({self})")
+    }
+}
+
+impl FromStr for DeviceId {
+    type Err = Error;
+
+    /// 32 hex digits.
+    fn from_str(s: &str) -> Result<Self, Error> {
+        if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::Malformed("device id needs 32 hex digits"));
+        }
+        let mut out = [0u8; 16];
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).map_err(|_| Error::Malformed("device id is not hex"))?;
+        }
+        Ok(DeviceId(out))
+    }
+}
+
+/// One device of a list sent to a peer ([`DeviceEntry::list`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceEntry {
+    pub id: DeviceId,
+    pub name: String,
+    pub kind: DeviceKind,
+    pub connected: bool,
+}
+
+impl DeviceEntry {
+    /// The paired devices of `devices` for a peer: sorted by name (so two
+    /// reads compare equal when nothing changed), at most
+    /// [`MAX_LISTED_DEVICES`]. A device without a name, or one whose "name"
+    /// is its address, is listed as "Bluetooth device": the address never
+    /// leaves this computer.
+    pub fn list(ids: &DeviceIds, devices: &[DeviceInfo]) -> Vec<DeviceEntry> {
+        let mut list: Vec<DeviceEntry> = devices
+            .iter()
+            .filter(|d| d.paired)
+            .map(|d| DeviceEntry { id: ids.id(d.address), name: shown_name(&d.name).to_owned(), kind: d.kind, connected: d.connected })
+            .collect();
+        list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
+        list.truncate(MAX_LISTED_DEVICES);
+        list
+    }
+}
+
+/// Whether a device's "name" is its Bluetooth address, in any of the
+/// usual spellings: `aa:bb:cc:dd:ee:ff`, `aa-bb-cc-dd-ee-ff`,
+/// `aa.bb.cc.dd.ee.ff` or bare hex, ignoring case and blanks. A device
+/// without a name is known to the system under such a string.
+pub fn is_address(name: &str) -> bool {
+    let digits: Vec<char> = name.chars().filter(|c| !matches!(c, ':' | '-' | '.' | ' ' | '\t')).map(|c| c.to_ascii_lowercase()).collect();
+    digits.len() == 12 && digits.iter().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The name a peer or the user may see: never empty, never an address.
+pub fn shown_name(name: &str) -> &str {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || is_address(trimmed) {
+        "Bluetooth device"
+    } else {
+        trimmed
+    }
+}
+
+/// Device ids of one pair of peers, derived from their pairing key.
+#[derive(Clone)]
+pub struct DeviceIds {
+    key: PairingKey,
+}
+
+impl DeviceIds {
+    pub fn new(key: &PairingKey) -> Self {
+        Self { key: key.clone() }
+    }
+
+    pub fn id(&self, address: DeviceAddress) -> DeviceId {
+        DeviceId::derive(&self.key, address)
+    }
+
+    /// The paired device with `id`, if it is among `devices`.
+    pub fn resolve(&self, devices: &[DeviceInfo], id: DeviceId) -> Option<DeviceInfo> {
+        devices.iter().find(|d| d.paired && self.id(d.address) == id).cloned()
+    }
+}
+
+impl fmt::Debug for DeviceIds {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DeviceIds(..)")
     }
 }
 
@@ -314,6 +442,61 @@ mod tests {
     }
 
     #[test]
+    fn device_ids_are_stable_per_pair_and_resolve_by_enumeration() {
+        let key = PairingKey([7; 32]);
+        let ids = DeviceIds::new(&key);
+        let again = DeviceIds::new(&PairingKey([7; 32]));
+        let a: DeviceAddress = "00:00:00:00:00:01".parse().unwrap();
+        let b: DeviceAddress = "00:00:00:00:00:02".parse().unwrap();
+        assert_eq!(ids.id(a), again.id(a), "the same pair always gets the same id");
+        assert_ne!(ids.id(a), ids.id(b));
+        assert_ne!(ids.id(a), DeviceIds::new(&PairingKey([8; 32])).id(a), "another pair gets other ids");
+        assert_ne!(ids.id(a), DeviceId([0; 16]));
+        // Round trip through text; the text is hex, never an address.
+        let text = ids.id(a).to_string();
+        assert_eq!(text.len(), 32);
+        assert_eq!(text.parse::<DeviceId>().unwrap(), ids.id(a));
+        assert!(!text.contains(':'));
+        assert!("00:00:00:00:00:01".parse::<DeviceId>().is_err());
+        let list = vec![info("00:00:00:00:00:01", "K", false), info("00:00:00:00:00:02", "M", true)];
+        assert_eq!(ids.resolve(&list, ids.id(b)).unwrap().name, "M");
+        assert_eq!(ids.resolve(&list, DeviceId([9; 16])), None);
+        let mut unpaired = info("00:00:00:00:00:03", "U", false);
+        unpaired.paired = false;
+        assert_eq!(ids.resolve(&[unpaired], ids.id("00:00:00:00:00:03".parse().unwrap())), None, "an unpaired device is nobody's");
+    }
+
+    #[test]
+    fn a_list_is_sorted_bounded_and_never_shows_an_address() {
+        let ids = DeviceIds::new(&PairingKey([7; 32]));
+        let mut devices: Vec<DeviceInfo> = (1..=40).map(|i| info(&format!("00:00:00:00:00:{i:02x}"), &format!("Dev {i:02}"), false)).collect();
+        devices.push(info("00:00:00:00:00:41", "", false));
+        devices.push(info("00:00:00:00:00:42", "00:00:00:00:00:42", true));
+        devices.push(info("00:00:00:00:00:43", "alpha", false));
+        // An address as the name, in other spellings: bare hex, dotted,
+        // dashed, upper case, padded.
+        devices.push(info("00:00:00:00:00:44", "000000000044", false));
+        devices.push(info("00:00:00:00:00:45", "00.00.00.00.00.45", false));
+        devices.push(info("00:00:00:00:00:46", "00-00-00-00-00-46", false));
+        devices.push(info("00:00:00:00:00:47", " 00:00:00:00:00:47 ", false));
+        devices.push(info("00:00:00:00:00:48", "00:00:00:00:00:AB", false));
+        devices.push(info("00:00:00:00:00:49", "DE AD BE EF 00 49", false));
+        let list = DeviceEntry::list(&ids, &devices);
+        assert_eq!(list.len(), MAX_LISTED_DEVICES);
+        let names: Vec<&str> = list.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(&names[..8], ["alpha", "Bluetooth device", "Bluetooth device", "Bluetooth device", "Bluetooth device", "Bluetooth device", "Bluetooth device", "Bluetooth device"]);
+        assert!(names.iter().all(|n| !n.contains(':') && !n.contains('.')), "no spelling of an address is a name: {names:?}");
+        assert!(list.iter().any(|d| d.name == "alpha"));
+        assert!(list.windows(2).all(|w| w[0].name.to_lowercase() <= w[1].name.to_lowercase()));
+        for entry in &list {
+            assert!(entry.name.parse::<DeviceAddress>().is_err());
+            assert_eq!(ids.resolve(&devices, entry.id).map(|d| shown_name(&d.name).to_owned()), Some(entry.name.clone()));
+        }
+        // Reading again gives the same list, so a peer can compare.
+        assert_eq!(DeviceEntry::list(&ids, &devices), list);
+    }
+
+    #[test]
     fn find_by_address_exact_name_and_part() {
         let list = vec![info("00:00:00:00:00:01", "Magic Keyboard", true), info("00:00:00:00:00:02", "Magic Keyboard with Touch ID", false), info("00:00:00:00:00:03", "Magic Trackpad", false)];
         assert_eq!(find_device(&list, "00:00:00:00:00:03").unwrap().name, "Magic Trackpad");
@@ -357,4 +540,17 @@ mod tests {
         assert_eq!(dry.connect("00:00:00:00:00:09".parse().unwrap()), Err(DeviceError::Unknown));
         assert!(dry.log().is_empty());
     }
+}
+
+#[test]
+fn an_address_is_recognized_in_every_spelling() {
+    for spelled in ["04:43:1a:1b:2c:3f", "04-43-1a-1b-2c-3f", "04.43.1a.1b.2c.3f", "04431a1b2c3f", "04431A1B2C3F", " 04:43:1a:1b:2c:3f ", "04 43 1a 1b 2c 3f", "04.43.1A.1b.2C.3f"] {
+        assert!(is_address(spelled), "{spelled}");
+        assert_eq!(shown_name(spelled), "Bluetooth device");
+    }
+    for named in ["WH-1000XM5", "Magic Keyboard", "Dev 01", "Jabra Link 370", "04431a1b2c", "04431a1b2c3fa", "04:43:1a:1b:2c:3g", "", "  "] {
+        assert!(!is_address(named), "{named}");
+    }
+    assert_eq!(shown_name("  WH-1000XM5 "), "WH-1000XM5");
+    assert_eq!(shown_name(""), "Bluetooth device");
 }

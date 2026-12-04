@@ -2,8 +2,9 @@
 
 Status: M8.1 (protocol, pairing, state machine, macOS adapters, CLI) and
 M8.2 (long-lived node with reconnecting sessions, the tray app's "Devices"
-tab; sections 6.1, 6.2 and 9). macOS first; Windows and Linux are paused. Clean-room: every source is listed in
-[clean-room.md](clean-room.md), section M8.
+tab; sections 6.1, 6.2 and 9). Protocol version 2 adds the phone handoff
+([phone-handoff.md](phone-handoff.md), section 5). macOS first; Windows and Linux are paused. Clean-room: every source is listed in
+[clean-room.md](clean-room.md), sections M8 and "Phone handoff".
 
 Tags follow [architecture.md](architecture.md): **[Certain]** read or run
 during M8.1, **[Likely]** general knowledge not re-checked, **[Guessing]** an
@@ -146,7 +147,8 @@ gate runs never call the real adapter.
 - Service type `_audiosuite-peer._tcp`. The service name `audiosuite-peer`
   is 15 characters, the maximum RFC 6335 allows. [Certain, counted]
 - Instance name: the Mac's host name. TXT keys:
-  - `v`: highest protocol version (`1`);
+  - `v`: highest protocol version this build speaks (`2` since the phone
+    handoff, `1` before);
   - `id`: the peer id, 32 hex digits;
   - `pair=1` only while a pairing window is open.
 - Advertising and browsing reuse the `discovery` crate (`Discovery` trait;
@@ -224,7 +226,11 @@ Sealed (after keys exist):
 
 Reasons: 1 not holder, 2 busy, 3 device error, 4 timeout, 5 conflict,
 6 not paired, 7 cancelled by user, 8 version mismatch, 9 bad code,
-10 not pairing, 11 protocol error.
+10 not pairing, 11 protocol error, 12 unknown device (version 2 only).
+
+Version 2 adds `0x40` to `0x47`: the device list, release and take-back of
+the phone handoff, and the device-location exchange by opaque id
+([phone-handoff.md](phone-handoff.md), section 5.3).
 
 ### 4.5 Versioning
 
@@ -235,6 +241,20 @@ responder answers `Abort(version mismatch)` and closes. The message set is
 fixed per version: an unknown code is a protocol error. A later version
 adds codes and raises `max_version`; it keeps version 1 while any paired
 peer still advertises `v=1`. [Derived]
+
+Version 2 (the phone handoff) is the first such addition: this build
+speaks 1 and 2, and a connection refuses a version 2 message in both
+directions of a version 1 session, so an old peer never receives a code it
+does not know. Its codes are `0x40` to `0x47`.
+
+Over a version 2 session a Mac-to-Mac handoff starts with a by-id
+question: the initiator sends `DeviceWhere` for the device and sends the
+address-bearing `TakeRequest` or `GiveOffer` only once the responder said
+(`DeviceThere`) that it has the device: paired for a push, connected for a
+pull. A peer without devices, a phone, is refused (`not paired`, `not
+holder`) and never receives the address. A responder that does not answer
+within 5 s is refused `timed out`. Over version 1 the messages go out as
+before. [Derived]
 
 ## 5. Security
 
@@ -404,9 +424,12 @@ device is, and a move starts without a handshake:
 - **Pairing window across connections.** All connections accepted while a
   window is open share it: the first pairing `Hello` burns the code, a
   session `Hello` from an already paired peer does not touch it.
-- **No new messages.** The device list a peer shows is built from this
-  Mac's paired devices and `DeviceQuery`/`DeviceState` for each, sent when
-  a session opens, every 10 s, and after each handoff.
+- **No new messages in version 1.** The device list a peer shows is built
+  from this Mac's paired devices and `DeviceQuery`/`DeviceState` for each,
+  sent when a session opens, every 10 s, and after each handoff. Over a
+  version 2 session the same exchange goes by opaque device id
+  (`DeviceWhere`/`DeviceThere`, [phone-handoff.md](phone-handoff.md),
+  section 5.3), so that no address crosses it.
 
 ### 6.2 One handoff per device per computer [Derived]
 

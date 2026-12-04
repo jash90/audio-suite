@@ -112,6 +112,16 @@ impl Link {
         self.conn.took_pairing_code()
     }
 
+    /// The negotiated protocol version (0 before `Hello`).
+    pub fn version(&self) -> u8 {
+        self.conn.version()
+    }
+
+    /// The authenticated peer, once the handshake finished.
+    pub fn peer(&self) -> Option<&PeerRecord> {
+        self.conn.peer()
+    }
+
     pub fn is_closed(&self) -> bool {
         self.closed.is_some()
     }

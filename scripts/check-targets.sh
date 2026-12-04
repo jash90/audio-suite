@@ -46,6 +46,10 @@ fi
 # the target: the host here, Android below (in the workspace line), iOS with
 # Xcode below. Windows and Linux are not checked (no cross C toolchain).
 run cargo check -p suite-ffi --all-targets
+# The phone handoff's Mac side and its simulator (an ignored live test,
+# crates/peer-link/tests/phone_simulator.rs) are behind features; make sure
+# they compile.
+run cargo check -p peer-link --tests --features net,os-rng
 
 ndk="${ANDROID_NDK_HOME:-$(ls -d "$HOME"/Library/Android/sdk/ndk/* 2>/dev/null | sort -V | tail -1)}"
 case "$(uname -s)" in Linux) ndk_host=linux-x86_64 ;; *) ndk_host=darwin-x86_64 ;; esac

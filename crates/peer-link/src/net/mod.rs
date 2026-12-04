@@ -20,7 +20,8 @@ pub mod node;
 pub mod runner;
 pub mod transport;
 
-pub use claims::DeviceClaims;
+pub use claims::{DeviceClaims, HeldOff, HoldOffs};
+pub use flows::Shared;
 pub use link::Link;
 pub use node::{Node, NodeConfig, NodeSnapshot};
 pub use runner::{Finished, Plan, Runner, RunnerEvent};
