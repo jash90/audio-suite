@@ -16,8 +16,12 @@ os-rng = ["dep:getrandom"]
 net = []
 # Deterministic `TestEntropy` for tests in other crates.
 test-support = []
+# Pairing keys in the keychain (Security.framework only): macOS and iOS.
+# `macos` includes it; an iOS build enables it on its own, since `macos`
+# also pulls IOBluetooth, which iOS does not have.
+keychain = ["dep:security-framework"]
 # macOS adapters: keychain (Security.framework) and IOBluetooth device control.
-macos = ["os-rng", "dep:security-framework", "dep:objc2", "dep:objc2-foundation", "dep:objc2-io-bluetooth"]
+macos = ["os-rng", "keychain", "dep:objc2", "dep:objc2-foundation", "dep:objc2-io-bluetooth"]
 
 [dependencies]
 bridge-proto = { path = "../bridge-proto" }
@@ -31,8 +35,10 @@ getrandom = { workspace = true, optional = true }
 rand_core.workspace = true
 zeroize.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 security-framework = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true, optional = true }
 objc2-foundation = { workspace = true, optional = true }
 objc2-io-bluetooth = { workspace = true, optional = true }

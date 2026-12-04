@@ -9,7 +9,7 @@ use super::transport::Transport;
 use super::BoxedEntropy;
 use crate::connection::LocalPeer;
 use crate::frame::{frame, FrameDecoder};
-use crate::{Connection, Event, Message, Mode, PeerRecord};
+use crate::{Connection, Error, Event, Message, Mode, PeerRecord};
 
 pub struct Link {
     transport: Box<dyn Transport>,
@@ -19,6 +19,9 @@ pub struct Link {
     entropy: BoxedEntropy,
     started: Instant,
     closed: Option<String>,
+    /// The error the connection closed with, when it was a handshake or
+    /// protocol error (a transport failure has none; see `closed`).
+    error: Option<Error>,
 }
 
 impl Link {
@@ -41,7 +44,7 @@ impl Link {
     /// goes out now.
     pub fn start(transport: Box<dyn Transport>, local: LocalPeer, mode: Mode, mut entropy: BoxedEntropy) -> Result<Link, String> {
         let (conn, out) = Connection::new(local, mode, entropy.as_mut());
-        let mut link = Link { transport, decoder: FrameDecoder::new(), conn, inbox: VecDeque::new(), entropy, started: Instant::now(), closed: None };
+        let mut link = Link { transport, decoder: FrameDecoder::new(), conn, inbox: VecDeque::new(), entropy, started: Instant::now(), closed: None, error: None };
         link.write_records(out.records)?;
         Ok(link)
     }
@@ -83,11 +86,20 @@ impl Link {
             let written = self.write_records(out.records);
             self.inbox.extend(out.events);
             if let Some(error) = out.close {
-                return self.fail(error.to_string());
+                return self.fail_with(error);
             }
             written?;
         }
         Ok(())
+    }
+
+    /// The connection ended with this error (a refusal, a failed pairing):
+    /// keeps the structured form for the caller, besides the text.
+    fn fail_with(&mut self, error: Error) -> Result<(), String> {
+        if self.error.is_none() {
+            self.error = Some(error.clone());
+        }
+        self.fail(error.to_string())
     }
 
     fn mark_closed(&mut self, reason: String) {
@@ -107,6 +119,14 @@ impl Link {
         self.mark_closed("closed here".into());
     }
 
+    /// Why the connection ended, when the peer or the protocol ended it:
+    /// the peer's `Abort` reason, a failed pairing confirmation, a version
+    /// mismatch. `None` while open and after a transport failure or a close
+    /// here (those are text only; see the `Err` of [`Link::establish`]).
+    pub fn close_error(&self) -> Option<&Error> {
+        self.error.as_ref()
+    }
+
     /// See [`Connection::took_pairing_code`].
     pub fn took_pairing_code(&self) -> bool {
         self.conn.took_pairing_code()
@@ -115,6 +135,11 @@ impl Link {
     /// The negotiated protocol version (0 before `Hello`).
     pub fn version(&self) -> u8 {
         self.conn.version()
+    }
+
+    /// The id the peer sent in its `Hello`, once it did ([`Connection::peer_id`]).
+    pub fn peer_id(&self) -> Option<crate::PeerId> {
+        self.conn.peer_id()
     }
 
     /// The authenticated peer, once the handshake finished.

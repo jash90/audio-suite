@@ -5,7 +5,9 @@
 //! reads, no OS randomness. Time comes in as milliseconds, randomness
 //! through [`Entropy`]. Platform adapters (keychain, IOBluetooth) live in
 //! [`macos`] behind the `macos` feature; the blocking TCP shell (sessions,
-//! the long-lived [`net::Node`]) is in `net` behind the `net` feature.
+//! the long-lived [`net::Node`], and the phone's [`net::Client`]) is in
+//! `net` behind the `net` feature. The keychain store alone is in
+//! [`keychain`] behind the `keychain` feature, which compiles on iOS too.
 
 mod codec;
 pub mod connection;
@@ -14,6 +16,8 @@ pub mod discovery;
 pub mod entropy;
 pub mod frame;
 pub mod handoff;
+#[cfg(all(feature = "keychain", any(target_os = "macos", target_os = "ios")))]
+pub mod keychain;
 pub mod message;
 pub mod pairing;
 pub mod session;

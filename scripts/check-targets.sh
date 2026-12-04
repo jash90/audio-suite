@@ -30,6 +30,16 @@ done
 # peer-link's macOS adapters (keychain, IOBluetooth).
 if want ios; then
   run cargo check -p peer-link --features macos,net --target aarch64-apple-darwin
+  # The phone handoff's client half on the iPhone itself: the keychain store
+  # it keeps its pairing in (Security.framework only), the client, and the
+  # tests of both, which the simulator does not run but which must compile.
+  run cargo check -p peer-link --features net,os-rng,keychain --target aarch64-apple-ios
+  run cargo check -p peer-link --tests --features net,os-rng --target aarch64-apple-ios
+  if rustup target list --installed 2>/dev/null | grep -qx aarch64-apple-ios-sim; then
+    run cargo check -p peer-link --tests --features net,os-rng,keychain --target aarch64-apple-ios-sim
+  else
+    echo "== Rust target aarch64-apple-ios-sim not installed; skipping peer-link for the simulator"
+  fi
 fi
 
 # Desktop backends. Linux cpal needs ALSA headers (alsa-sys via pkg-config), so it is

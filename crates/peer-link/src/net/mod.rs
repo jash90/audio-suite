@@ -3,8 +3,9 @@
 //! over one transport, the [`runner::Runner`] that drives a
 //! [`HandoffManager`](crate::handoff::HandoffManager) with real device
 //! calls on worker threads, the one-shot [`flows`] of the `suite peer`
-//! CLI, and the long-lived [`node::Node`] of the tray app (listener,
-//! pairing window, one reconnecting session per paired peer).
+//! CLI, the long-lived [`node::Node`] of the tray app (listener, pairing
+//! window, one reconnecting session per paired peer), and the phone's
+//! [`client::Client`]: the other end of a session, kept up the same way.
 //!
 //! Unlike the core, this module reads the monotonic clock and spawns
 //! threads. Devices, keys and randomness are still injected.
@@ -14,6 +15,7 @@ use std::sync::Arc;
 use crate::Entropy;
 
 pub mod claims;
+pub mod client;
 pub mod flows;
 pub mod link;
 pub mod node;
@@ -21,6 +23,7 @@ pub mod runner;
 pub mod transport;
 
 pub use claims::{DeviceClaims, HeldOff, HoldOffs};
+pub use client::{Client, ClientConfig, ClientError, ClientEvent, ClientListener, ClientSnapshot, ConnectionState, Request};
 pub use flows::Shared;
 pub use link::Link;
 pub use node::{Node, NodeConfig, NodeSnapshot};

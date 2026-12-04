@@ -1,6 +1,7 @@
 //! Paired peers and their keys behind the [`KeyStore`] trait
 //! (`docs/m8-spec.md`, section 5.3). macOS keeps them in the keychain
-//! (`macos::keychain`); tests use [`MemoryKeyStore`].
+//! ([`crate::keychain`], feature `keychain`, on macOS and iOS; re-exported
+//! as `macos::keychain` types); tests use [`MemoryKeyStore`].
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
