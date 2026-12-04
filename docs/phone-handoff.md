@@ -305,7 +305,9 @@ authenticated and encrypted either way.
   with a running device call is answered `Failed(busy)`, and so is a
   release for a device that is held off, whichever of the Mac's sessions
   holds it off. The first request runs on.
-- **A request id is used once.** A report must name the request and the
+- **A request id is used once.** A request repeated under its own id is
+  refused `Failed(busy)`; the first one runs on, and its line on the Mac
+  is not touched by the refusal. A report must name the request and the
   device. The Mac serves it on whichever session it arrives: the one that
   started the release, or, when that session is gone, the one that
   receives it (section 6.2). A report for a request the Mac does not

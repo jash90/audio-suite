@@ -12,9 +12,9 @@ iPhone side is T3B, and the live test of the Mac side needs the user.**
 
 ## Gates (this branch)
 
-- `cargo test --workspace`: 1176 passed, 0 failed, 6 ignored (5 that were
+- `cargo test --workspace`: 1177 passed, 0 failed, 6 ignored (5 that were
   ignored before, and the phone simulator, which needs a running node). Of
-  `peer-link`'s 158 tests, 42 are new here: the machine 17, the node 17,
+  `peer-link`'s 159 tests, 43 are new here: the machine 17, the node 18,
   the loopback flow 1, messages 2, the connection's version check 2,
   device ids and the list 2, the hold-off registry 1. `suite-desktop-core`
   has 3 new tests and `suite-desktop-gpui` 1.
@@ -92,13 +92,15 @@ the hold-off window is a `NodeConfig` field, not a user setting.
   resolution by enumeration, text form; the list is sorted, bounded and
   never shows an address.
 - `peer-link`, `net::node` (a node with fake devices and a raw "phone"
-  link over the in-memory transport, 17 tests): the list by opaque id
+  link over the in-memory transport, 18 tests): the list by opaque id
   without addresses; a release with two returns and a report; a hold-off
   that ends by itself; a give-up report with and without a reconnect; a
   take-back, an unknown id, a not-paired device; a release of a device that
   is not here; only a paired phone gets to ask (a stranger gets no session,
   a version 1 phone cannot send the message); a report must name its
-  request and its device; a second release during a hold-off is busy,
+  request and its device; a request sent twice under the same id is busy
+  and the first one's record is untouched; a second release during a
+  hold-off is busy,
   whichever session asks; a hold-off outlives its
   session and a new request supersedes it; a give-up report on the new
   session reconnects the device and a got report ends the hold-off as

@@ -702,8 +702,10 @@ impl Inner {
                 // undo that.
                 let correction = matches!(outcome, phone::Outcome::MovedToPeer | phone::Outcome::BackHere | phone::Outcome::Nowhere);
                 match state.phone_handoffs.iter_mut().find(|h| h.id == id) {
-                    // A request sent twice is refused as busy the second
-                    // time; the first one still runs.
+                    // A request sent twice under the same id is refused as
+                    // busy the second time: the first one still runs, and
+                    // its record is not touched by the refusal.
+                    Some(_) if outcome == phone::Outcome::Failed(Reason::Busy) => {}
                     Some(h) if h.outcome.is_some() && (!correction || h.outcome == Some(outcome)) => {}
                     Some(h) => {
                         h.request = request;

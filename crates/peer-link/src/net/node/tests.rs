@@ -1064,6 +1064,30 @@ fn a_rollback_that_waits_too_long_is_reported_nowhere_and_never_runs() {
 }
 
 #[test]
+fn a_request_sent_twice_under_the_same_id_is_busy_and_the_first_one_runs_on() {
+    let (mac, key) = mac_with_phone(true, HOLD_OFF_MS, vec![], vec![]);
+    let mut phone = open_phone(&mac, key, PROTOCOL_VERSION, 98);
+    let id = HandoffId([0xc3; 16]);
+    phone.release(id);
+    eventually("the Mac records the request", || mac.node.snapshot().phone_handoffs.iter().any(|h| h.id == id));
+    // Sent again while the device is held off: refused, and the first
+    // request's record stays as it is.
+    phone.send(&Message::ReleaseToMe { id, device: phone.id(PHONES) });
+    let read = phone.until("busy", |m| event_is(m, DeviceEvent::Failed));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::Failed, Some(Reason::Busy))]);
+    std::thread::sleep(Duration::from_millis(300));
+    let snapshot = mac.node.snapshot();
+    let records: Vec<&PhoneHandoffRecord> = snapshot.phone_handoffs.iter().filter(|h| h.id == id).collect();
+    assert_eq!(records.len(), 1, "one record for the id");
+    assert_eq!(records[0].outcome, None, "still running: the refusal did not end it");
+    // The first request ends as it really did.
+    phone.send(&Message::ReleaseReport { id, device: phone.id(PHONES), got: true });
+    eventually("moved to the phone", || phone_done(&mac, id) == Some(phone::Outcome::MovedToPeer));
+    assert_eq!(mac.node.snapshot().phone_handoffs.len(), 1, "the repeated request left no record of its own");
+    mac.node.shutdown();
+}
+
+#[test]
 fn a_mac_to_mac_handoff_over_a_version_1_link_ends_a_phone_hold_off() {
     let (mac, key) = mac_with_phone(true, 6_000, vec![], vec![PeerRecord { id: HIGH, name: "Desk".into(), key: PairingKey(PHONE_KEY) }]);
     // A Desk Mac that still speaks version 1.
