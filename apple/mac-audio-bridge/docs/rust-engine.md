@@ -58,6 +58,30 @@ Swift `UDPReceiver` gave `SourcesModel`:
 `bridge-engine`'s `UdpReceiver` gained `send_to_source` for the mic. The gate
 itself (`bridge_proto::arbiter::SourceGate`) is unchanged.
 
+### The phone handoff client
+
+SuiteCore also carries the iPhone's side of the phone handoff
+(`docs/phone-handoff.md`): `HandoffClient`, the `peer-link` client
+(`crates/peer-link/src/net/client.rs`) that keeps the link to the paired
+Mac, with its pairing keys in the keychain. Only
+`Handoff/RustHandoffClient.swift` imports it, like the receiver.
+
+- The browse for the Mac stays in Swift (`PeerBrowser`: `NWBrowser`, then
+  `DNSServiceResolve` and `DNSServiceGetAddrInfo` for the addresses); the
+  results go in as `HandoffFoundMac`s and come back as `HandoffPeer`s
+  (`handoffPeers`). The service type `_audiosuite-peer._tcp` is listed
+  under `NSBonjourServices`.
+- The calls that send a request (`pair`, `list`, `release`, `report`,
+  `takeBack`) block until it was written to the session: the model calls
+  them off the main actor. Events arrive on the client's thread.
+- Core Bluetooth (the one-time LE link) and the audio session (the route
+  watch) are Swift's: `CoreBluetoothHeadphoneLink` and
+  `AudioSessionRouteWatcher`, behind protocols so `HandoffModel` and
+  `MoveCoordinator` are tested with fakes in `ReceiverTests`
+  (`HandoffTests.swift`).
+- The app links the `keychain` feature of `peer-link`; on targets without
+  a keychain the client reports `Unsupported`.
+
 ### A dead socket is rebound
 
 iOS can reclaim the sockets of a suspended app, for example after the receiver

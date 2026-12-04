@@ -6,7 +6,10 @@ repository root); the Swift macOS Sender app that used to live here was
 retired in M5 ([parity report](../../docs/reports/m5-sender-parity.md)).
 
 - `Apps/Receiver-iOS`: the iPhone app. It plays a Mac's stream to the
-  headphones paired with the phone.
+  headphones paired with the phone, and moves Bluetooth headphones between
+  the Mac and the phone (Settings › Devices › Bluetooth Devices; the
+  phone handoff of [docs/phone-handoff.md](../../docs/phone-handoff.md),
+  its Rust client behind `Handoff/RustHandoffClient.swift`).
 - `Driver`: the HAL driver (C++ on libASPL). It publishes "iPhone (Mac Audio
   Bridge)" as a null output sink (the sender captures what plays there), and
   the "iPhone Mic (Mac Audio Bridge)" input with its hidden feeder device.
