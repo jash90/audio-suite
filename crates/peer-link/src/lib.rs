@@ -28,6 +28,7 @@ pub mod macos;
 
 pub use connection::{Connection, Event, Mode, Output};
 pub use device::{DeviceAddress, DeviceControl, DeviceEntry, DeviceError, DeviceId, DeviceIds, DeviceInfo, DeviceKind};
+pub use device::{is_address, shown_name};
 pub use entropy::Entropy;
 #[cfg(feature = "os-rng")]
 pub use entropy::OsEntropy;

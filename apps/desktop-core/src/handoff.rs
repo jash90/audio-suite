@@ -323,7 +323,9 @@ pub fn build_view(enabled: bool, snapshot: Option<&NodeSnapshot>, joinable: Vec<
         devices,
         devices_error: s.devices_error.clone(),
         activity,
-        phone_activity: s.phone_handoffs.iter().take(5).map(phone_activity).collect(),
+        // As many as the node keeps: a feed that learns of requests only
+        // through the view must not miss one that ended between two reads.
+        phone_activity: s.phone_handoffs.iter().take(peer_link::net::node::HISTORY).map(phone_activity).collect(),
         notice: s.notice.clone(),
         error,
     }

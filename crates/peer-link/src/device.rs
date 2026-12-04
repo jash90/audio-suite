@@ -168,7 +168,7 @@ impl DeviceEntry {
         let mut list: Vec<DeviceEntry> = devices
             .iter()
             .filter(|d| d.paired)
-            .map(|d| DeviceEntry { id: ids.id(d.address), name: shown_name(&d.name), kind: d.kind, connected: d.connected })
+            .map(|d| DeviceEntry { id: ids.id(d.address), name: shown_name(&d.name).to_owned(), kind: d.kind, connected: d.connected })
             .collect();
         list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
         list.truncate(MAX_LISTED_DEVICES);
@@ -176,13 +176,22 @@ impl DeviceEntry {
     }
 }
 
-/// A name a peer may see: never empty, never an address.
-fn shown_name(name: &str) -> String {
+/// Whether a device's "name" is its Bluetooth address, in any of the
+/// usual spellings: `aa:bb:cc:dd:ee:ff`, `aa-bb-cc-dd-ee-ff`,
+/// `aa.bb.cc.dd.ee.ff` or bare hex, ignoring case and blanks. A device
+/// without a name is known to the system under such a string.
+pub fn is_address(name: &str) -> bool {
+    let digits: Vec<char> = name.chars().filter(|c| !matches!(c, ':' | '-' | '.' | ' ' | '\t')).map(|c| c.to_ascii_lowercase()).collect();
+    digits.len() == 12 && digits.iter().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The name a peer or the user may see: never empty, never an address.
+pub fn shown_name(name: &str) -> &str {
     let trimmed = name.trim();
-    if trimmed.is_empty() || trimmed.parse::<DeviceAddress>().is_ok() {
-        "Bluetooth device".to_owned()
+    if trimmed.is_empty() || is_address(trimmed) {
+        "Bluetooth device"
     } else {
-        trimmed.to_owned()
+        trimmed
     }
 }
 
@@ -464,14 +473,24 @@ mod tests {
         devices.push(info("00:00:00:00:00:41", "", false));
         devices.push(info("00:00:00:00:00:42", "00:00:00:00:00:42", true));
         devices.push(info("00:00:00:00:00:43", "alpha", false));
+        // An address as the name, in other spellings: bare hex, dotted,
+        // dashed, upper case, padded.
+        devices.push(info("00:00:00:00:00:44", "000000000044", false));
+        devices.push(info("00:00:00:00:00:45", "00.00.00.00.00.45", false));
+        devices.push(info("00:00:00:00:00:46", "00-00-00-00-00-46", false));
+        devices.push(info("00:00:00:00:00:47", " 00:00:00:00:00:47 ", false));
+        devices.push(info("00:00:00:00:00:48", "00:00:00:00:00:AB", false));
+        devices.push(info("00:00:00:00:00:49", "DE AD BE EF 00 49", false));
         let list = DeviceEntry::list(&ids, &devices);
         assert_eq!(list.len(), MAX_LISTED_DEVICES);
         let names: Vec<&str> = list.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(&names[..4], ["alpha", "Bluetooth device", "Bluetooth device", "Dev 01"]);
+        assert_eq!(&names[..8], ["alpha", "Bluetooth device", "Bluetooth device", "Bluetooth device", "Bluetooth device", "Bluetooth device", "Bluetooth device", "Bluetooth device"]);
+        assert!(names.iter().all(|n| !n.contains(':') && !n.contains('.')), "no spelling of an address is a name: {names:?}");
+        assert!(list.iter().any(|d| d.name == "alpha"));
         assert!(list.windows(2).all(|w| w[0].name.to_lowercase() <= w[1].name.to_lowercase()));
         for entry in &list {
             assert!(entry.name.parse::<DeviceAddress>().is_err());
-            assert_eq!(ids.resolve(&devices, entry.id).map(|d| shown_name(&d.name)), Some(entry.name.clone()));
+            assert_eq!(ids.resolve(&devices, entry.id).map(|d| shown_name(&d.name).to_owned()), Some(entry.name.clone()));
         }
         // Reading again gives the same list, so a peer can compare.
         assert_eq!(DeviceEntry::list(&ids, &devices), list);
@@ -521,4 +540,17 @@ mod tests {
         assert_eq!(dry.connect("00:00:00:00:00:09".parse().unwrap()), Err(DeviceError::Unknown));
         assert!(dry.log().is_empty());
     }
+}
+
+#[test]
+fn an_address_is_recognized_in_every_spelling() {
+    for spelled in ["04:43:1a:1b:2c:3f", "04-43-1a-1b-2c-3f", "04.43.1a.1b.2c.3f", "04431a1b2c3f", "04431A1B2C3F", " 04:43:1a:1b:2c:3f ", "04 43 1a 1b 2c 3f", "04.43.1A.1b.2C.3f"] {
+        assert!(is_address(spelled), "{spelled}");
+        assert_eq!(shown_name(spelled), "Bluetooth device");
+    }
+    for named in ["WH-1000XM5", "Magic Keyboard", "Dev 01", "Jabra Link 370", "04431a1b2c", "04431a1b2c3fa", "04:43:1a:1b:2c:3g", "", "  "] {
+        assert!(!is_address(named), "{named}");
+    }
+    assert_eq!(shown_name("  WH-1000XM5 "), "WH-1000XM5");
+    assert_eq!(shown_name(""), "Bluetooth device");
 }

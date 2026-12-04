@@ -261,7 +261,10 @@ A device is a 16-byte **device id**, not its Bluetooth address:
   are: over a version 1 session it is `DeviceQuery`/`DeviceState` by
   address; over a version 2 session it is `DeviceWhere`/`DeviceThere` by
   the same opaque id. A device without a name, or one whose "name" is its
-  address, is listed as "Bluetooth device".
+  address in any spelling (`aa:bb:cc:dd:ee:ff`, dashed, dotted or bare
+  hex: whatever is left after dropping `:`, `-`, `.` and blanks is 12 hex
+  digits), is listed as "Bluetooth device". The same rule names it in the
+  Mac's own records.
 
 [Derived] This is privacy hygiene, not a security boundary: the session is
 authenticated and encrypted either way.
@@ -298,6 +301,15 @@ authenticated and encrypted either way.
   two peers of version 2, whoever they are, so that a phone never
   receives an address, not even in a question. A phone answers "not
   paired, not connected": it has no devices.
+- A Mac-to-Mac handoff over a version 2 session starts with that
+  question too. Only a peer that says it has the device (paired, for a
+  push; connected, for a pull) is sent the address-bearing `GiveOffer` or
+  `TakeRequest`. A phone answers "not paired": the handoff is refused
+  with `not paired` (push) or `not holder` (pull), nothing changed, and
+  no address left the Mac. This holds for the app's "Move to" and "Bring
+  here from" actions and for `suite peer handoff`, in a dry run and for
+  real. A peer that does not answer within 5 s is refused `timed out`;
+  one whose link drops is `LinkLost`.
 
 ### 5.4 Rules [Derived]
 
@@ -306,11 +318,12 @@ authenticated and encrypted either way.
   release for a device that is held off, whichever of the Mac's sessions
   holds it off. The first request runs on.
 - **A request id is used once.** A request repeated under its own id is
-  refused `Failed(busy)`; the first one runs on, and its line on the Mac
-  is not touched by the refusal. A report must name the request and the
-  device. The Mac serves it on whichever session it arrives: the one that
-  started the release, or, when that session is gone, the one that
-  receives it (section 6.2). A report for a request the Mac does not
+  refused `Failed(busy)`, whether the first one still runs or ended
+  earlier (the Mac remembers the last 128 ended ids per session): nothing
+  is started for it, and the first one's line on the Mac keeps its real
+  end. A report must name the request and the device. The Mac serves it
+  on whichever session it arrives: the one that started the release, or,
+  when that session is gone, the one that receives it (section 6.2). A report for a request the Mac does not
   know, or for another device, is ignored.
 - **The requester owns the outcome on its side.** The Mac's events tell
   what happened on the Mac; whether the headphones are on the phone is
@@ -320,6 +333,19 @@ authenticated and encrypted either way.
   `HoldOffEnded` for the old request) and connects the device.
 - **No answer to a failed list read.** A `DeviceList` the Mac cannot
   serve gets no reply; the phone asks again.
+- **Every refusal ends the request.** A `Failed(busy)` from the Mac, for
+  whatever reason, also ends the request on the Mac: its record there is
+  `Failed(busy)`, never "running" for good.
+- **A bounded queue.** The Mac answers the peer's messages after reading
+  its device list, one read at a time. At most 32 messages wait for a
+  read; a request beyond that is refused `Failed(busy)` at once (a list
+  or location question beyond it is dropped: the peer asks again). A
+  peer that sends faster than the read finishes cannot make the queue
+  grow.
+- **Nothing to close, and the peer has it.** A release whose disconnect
+  finds no connection to close is `Failed(not holder)`, unless the peer
+  reported `got` meanwhile: then the headphones left for the phone on
+  their own, and the request ends as moved.
 
 ## 6. The Mac side (T3A)
 
@@ -388,6 +414,13 @@ with it. So:
   line on the Mac ends as it would have.
 - A Mac-to-Mac handoff that takes the device ends the hold-off whatever
   protocol version that session speaks.
+- Forgetting the peer on the Mac ends its hold-offs at once (section 7):
+  the session that keeps them notices and reports them as interrupted.
+- Every session of one listener (`suite peer listen`) shares one table of
+  device claims and one of hold-offs, and has its own serial in them, as
+  the sessions of the app's node do. Two sessions of a listener therefore
+  never run calls on one device at once, and one cannot end the other's
+  hold-off.
 
 ### 6.3 Together with the Mac-to-Mac handoff
 
@@ -396,9 +429,13 @@ with it. So:
   device that came back, and the reconnect after a give-up. A handoff
   that wants the device meanwhile is refused `busy`. If another session
   holds the claim when the phone handoff needs a call, the call waits
-  until the claim is free; if the call's deadline passes while it waits,
+  until the claim is free. It is started only if, at that moment, its
+  request still stands: a re-keep whose hold-off was ended meanwhile (the
+  phone took the device back, another handoff took it) is never started,
+  however the claim frees. If the call's deadline passes while it waits,
   the request ends as it would after a timed-out call, and the call is
-  not run after all.
+  not run after all. The machine's deadlines are checked before such a
+  retry, so a deadline that passed during the wait counts.
 - A hold-off alone holds no claim. A Mac-to-Mac handoff that takes the
   device ends it: the hold-off is dropped from the registry and the phone
   is told `HoldOffEnded` (the request ends as `Interrupted`).
@@ -425,7 +462,7 @@ audio, and it is not authenticated.
 | Serving it in a session: list reads, resolution, polling, the registry | `crates/peer-link/src/net/runner.rs` (`Phone`) |
 | Hold-offs across sessions | `crates/peer-link/src/net/claims.rs` (`HoldOffs`) |
 | The node: `NodeConfig::phone_timings`, `PhoneHandoffRecord`, `NodeSnapshot::phone_handoffs` | `crates/peer-link/src/net/node.rs` |
-| The CLI listener (`suite peer listen`) serves it too | `crates/peer-link/src/net/flows.rs` (`serve`) |
+| The CLI listener (`suite peer listen`) serves it too; its sessions share `Shared` (claims, hold-offs, session serials) | `crates/peer-link/src/net/flows.rs` (`serve`) |
 | The tab's view: `PhoneActivityView`, `PeersView::phone_activity` | `apps/desktop-core/src/handoff.rs` |
 | The Activity line | `apps/desktop-gpui/src/core/activity.rs` |
 
@@ -453,7 +490,12 @@ hardware.
   anything. There is no unauthenticated command.
 - **Pairing is the consent.** A paired phone may list this Mac's paired
   Bluetooth devices and disconnect or connect them, as a paired Mac
-  already may. "Forget" on the Mac ends that.
+  already may. "Forget" on the Mac ends that, including any hold-off the
+  phone still has on a device.
+- **A phone never receives an address.** Not in the device list, not in
+  a question, and not through a Mac-to-Mac handoff started toward it: the
+  handoff asks by id first and is refused when the phone answers that it
+  has no devices.
 - **What a paired phone could do.** It can disconnect any paired device,
   a keyboard included, for as long as a hold-off lasts (at most four
   windows). [Derived] The Mac does not restrict requests to audio
@@ -477,7 +519,11 @@ hardware.
 | Unknown device id | `Failed(unknown device)`; nothing changes | the list is out of date: read it again |
 | Device call in flight | any request: `Failed(busy)` | "try again in a moment" |
 | Device held off (on any session of the Mac) | a release: `Failed(busy)`; a take-back ends it and goes on | "try again in a moment" |
-| Disconnect fails | `Failed(Bluetooth error)` | "the Mac could not let go" |
+| Disconnect fails | `Failed(Bluetooth error)`; if the phone reported `got` meanwhile and the Mac found nothing to close, the request counts as moved | "the Mac could not let go" |
+| Request id reused (while the first runs, or after it ended) | `Failed(busy)`; nothing is started; the first request's record keeps its end | "try again with a fresh request" |
+| More requests than the Mac queues while it reads its devices | `Failed(busy)` at once for the rest | "try again in a moment" |
+| The Mac forgot the phone | its hold-offs end (`Interrupted`); a new pairing starts clean | the old session is closed |
+| A Mac-to-Mac handoff is started toward a phone | refused before any address is sent: `not paired` (push) or `not holder` (pull) | nothing arrives |
 | Disconnect does not return in 8 s | `Failed(timed out)`; if it lands later, the device is reconnected and `BackOnMac` follows | failed, then corrected |
 | Device comes back to the Mac | disconnected again, `KeptAway` (up to the cap) | nothing to do |
 | Phone silent, link gone | the hold-off runs its window, then `HoldOffEnded` (lost with the link) | on return: the device's state from a fresh list |

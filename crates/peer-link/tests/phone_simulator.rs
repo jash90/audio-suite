@@ -18,7 +18,8 @@
 //! files (mode 0600): use a private directory and delete it afterwards.
 //! With `PHONE_SIM_CODE` the simulator pairs (the Mac shows the code) and
 //! stops. Otherwise it opens a session as the paired phone, lists the
-//! devices and does what these say: `PHONE_SIM_RELEASE` or
+//! devices and does what these say (with none of them it only lists and
+//! listens): `PHONE_SIM_RELEASE` or
 //! `PHONE_SIM_CONNECT` (a device id from the list), `PHONE_SIM_REPORT=got`
 //! or `gave-up` (`PHONE_SIM_REPORT_AFTER_MS`, default 5000) after a
 //! release, `PHONE_SIM_PEER` (a computer's id) when several are paired,
@@ -183,7 +184,10 @@ fn phone_simulator() {
     let after_ms: u64 = variable("PHONE_SIM_REPORT_AFTER_MS").and_then(|v| v.parse().ok()).unwrap_or(5_000);
     let seconds: u64 = variable("PHONE_SIM_SECONDS").and_then(|v| v.parse().ok()).unwrap_or(40);
     assert!(release.is_none() || connect.is_none(), "one request at a time");
-    let Some(device) = release.or(connect) else { panic!("nothing to do: set PHONE_SIM_RELEASE or PHONE_SIM_CONNECT (or PHONE_SIM_CODE to pair)") };
+    // Without a request the simulator lists the devices and listens: a
+    // peer for the Mac app to show, and for a handoff started on the Mac
+    // toward the phone to be refused.
+    let device = release.or(connect);
 
     let mut raw = [0u8; 16];
     OsEntropy.fill(&mut raw);
@@ -194,6 +198,7 @@ fn phone_simulator() {
         // of its own: the Mac routes it to the hold-off.
         Some(hex) => {
             id = request_id(&hex);
+            let device = device.expect("PHONE_SIM_RELEASE=<device id> names the device together with PHONE_SIM_REPORT_FOR");
             let got = report.expect("PHONE_SIM_REPORT=got or gave-up is needed with PHONE_SIM_REPORT_FOR");
             link.send(&Message::ReleaseReport { id, device, got }).unwrap();
             println!("reported on a new session: {}", if got { "the phone has the device" } else { "gave up" });
@@ -201,7 +206,9 @@ fn phone_simulator() {
         }
         None => {
             link.send(&Message::DeviceList).unwrap();
-            link.send(&if release.is_some() { Message::ReleaseToMe { id, device } } else { Message::ConnectThere { id, device } }).unwrap();
+            if let Some(device) = device {
+                link.send(&if release.is_some() { Message::ReleaseToMe { id, device } } else { Message::ConnectThere { id, device } }).unwrap();
+            }
         }
     }
 
@@ -221,7 +228,7 @@ fn phone_simulator() {
                 // A release is answered once the Mac has let go.
                 let released = matches!(message, Message::DeviceEvent { event: DeviceEvent::Released | DeviceEvent::KeptAway, .. });
                 if release.is_some() && !reported && released {
-                    if let Some(got) = report {
+                    if let (Some(got), Some(device)) = (report, device) {
                         std::thread::sleep(Duration::from_millis(after_ms));
                         link.send(&Message::ReleaseReport { id, device, got }).unwrap();
                         println!("reported: {}", if got { "the phone has the device" } else { "gave up" });

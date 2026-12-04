@@ -119,6 +119,16 @@ impl HoldOffs {
         self.map().remove(&address)
     }
 
+    /// Ends every hold-off that `peer` asked for: the peer was
+    /// forgotten, and must not keep devices away from this computer. How
+    /// many ended.
+    pub fn forget_peer(&self, peer: PeerId) -> usize {
+        let mut map = self.map();
+        let before = map.len();
+        map.retain(|_, held| held.peer != peer);
+        before - map.len()
+    }
+
     /// Ends the hold-off of `address` if `owner` holds it.
     pub fn release(&self, address: DeviceAddress, owner: u64) {
         let mut map = self.map();
@@ -172,5 +182,14 @@ mod tests {
         shared.release(a, 2);
         assert!(!holds.is_ours(a, 2));
         assert!(!holds.is_held_off(a));
+        // Forgetting the peer ends its hold-offs, and only theirs.
+        let b = DeviceAddress([0x00, 0x00, 0x5e, 0x00, 0x53, 0x02]);
+        let mac = PeerId([0x10; 16]);
+        assert!(holds.set(a, by(1, 0xb1)));
+        assert!(holds.set(b, HeldOff { owner: 3, peer: mac, request: HandoffId([0xb2; 16]) }));
+        assert_eq!(holds.forget_peer(phone), 1);
+        assert!(!holds.is_held_off(a));
+        assert!(holds.is_ours(b, 3), "another peer's hold-off stays");
+        assert_eq!(holds.forget_peer(phone), 0);
     }
 }

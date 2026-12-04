@@ -419,6 +419,12 @@ onto `8235607` without conflicts.
 
 Only Apple pages in the results were opened.
 
+### Review rounds
+
+Two review rounds followed. No source was consulted for them: every fix
+is a design decision of this repository, marked [Derived] in
+`docs/phone-handoff.md`, and each has a test that fails without it.
+
 ### Statement on sources
 
 The feature is designed from Apple's public documentation and from this

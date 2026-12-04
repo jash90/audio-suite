@@ -247,6 +247,15 @@ speaks 1 and 2, and a connection refuses a version 2 message in both
 directions of a version 1 session, so an old peer never receives a code it
 does not know. Its codes are `0x40` to `0x47`.
 
+Over a version 2 session a Mac-to-Mac handoff starts with a by-id
+question: the initiator sends `DeviceWhere` for the device and sends the
+address-bearing `TakeRequest` or `GiveOffer` only once the responder said
+(`DeviceThere`) that it has the device: paired for a push, connected for a
+pull. A peer without devices, a phone, is refused (`not paired`, `not
+holder`) and never receives the address. A responder that does not answer
+within 5 s is refused `timed out`. Over version 1 the messages go out as
+before. [Derived]
+
 ## 5. Security
 
 ### 5.1 Pairing with a one-time code

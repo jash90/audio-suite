@@ -63,7 +63,13 @@ fn the_peer_is_told_by_opaque_id() {
     // A refusal is a message with the same device id, so the peer can
     // match it to its request.
     let again = m.release(id(2), HP, 1);
-    assert_eq!(again, vec![Action::Send(Message::DeviceEvent { id: id(2), device: ids.id(HP), event: DeviceEvent::Failed, reason: Some(Reason::Busy) })]);
+    assert_eq!(
+        again,
+        vec![
+            Action::Send(Message::DeviceEvent { id: id(2), device: ids.id(HP), event: DeviceEvent::Failed, reason: Some(Reason::Busy) }),
+            Action::Finished { id: id(2), address: HP, request: Request::Release, outcome: Outcome::Failed(Reason::Busy) }
+        ]
+    );
     let shown = ids.id(HP).to_string();
     assert_eq!(shown.len(), 32);
     assert!(!shown.contains(':'), "the address stays here: {shown}");
@@ -400,4 +406,117 @@ fn another_handoff_or_session_ends_a_hold_off() {
     assert!(m.is_busy(HP) && !m.is_held_off(HP));
     assert!(m.on_device_result(id(1), HP, DeviceOp::Disconnect, Ok(()), 600).is_empty());
     assert!(m.is_idle());
+}
+#[test]
+fn a_machine_refusal_ends_the_refused_request() {
+    // While the first disconnect runs, a second request under a new id
+    // for the same device is refused on this session, which owns the
+    // claim: the refusal must end the second request, or its record on
+    // this computer would run forever.
+    let mut m = machine(30_000, 500);
+    m.release(id(1), HP, 0);
+    let refused = m.release(id(2), HP, 1);
+    assert_eq!(told(&refused), vec![(DeviceEvent::Failed, Some(Reason::Busy))]);
+    assert_eq!(endings(&refused), vec![(Request::Release, Outcome::Failed(Reason::Busy))]);
+    assert!(calls(&refused).is_empty());
+    assert_eq!(endings(&m.connect(id(3), HP, 2)), vec![(Request::Connect, Outcome::Failed(Reason::Busy))]);
+    assert!(m.address_of(id(2)).is_none() && m.address_of(id(3)).is_none(), "nothing was started for them");
+    // The first request runs on.
+    assert_eq!(told(&m.on_device_result(id(1), HP, DeviceOp::Disconnect, Ok(()), 3)), vec![(DeviceEvent::Released, None)]);
+}
+
+#[test]
+fn a_pending_call_is_reported_only_while_its_request_stands() {
+    let mut m = machine(30_000, 500);
+    assert!(m.pending(id(1)).is_none());
+    m.release(id(1), HP, 0);
+    assert_eq!(m.pending(id(1)), Some(Pending { address: HP, op: DeviceOp::Disconnect, deadline: RELEASE_MS, abandoned: false }));
+    let actions = m.on_device_result(id(1), HP, DeviceOp::Disconnect, Ok(()), 0);
+    assert_eq!(told(&actions), vec![(DeviceEvent::Released, None)]);
+    assert!(m.pending(id(1)).is_none(), "the hold-off waits for no call");
+    m.observed(HP, true, 500);
+    // The re-keep belongs to the hold-off: it stands while the hold-off does.
+    let rekeep = Pending { address: HP, op: DeviceOp::Disconnect, deadline: 500 + RELEASE_MS, abandoned: false };
+    assert_eq!(m.pending(id(1)), Some(rekeep));
+    // Another request ended the hold-off meanwhile: the re-keep may still
+    // be running, but it is no longer a call to start.
+    let ended = m.supersede(HP);
+    assert_eq!(endings(&ended), vec![(Request::Release, Outcome::Interrupted)]);
+    assert!(m.is_busy(HP), "the call itself is still outstanding");
+    assert!(m.pending(id(1)).is_none(), "and must not be started now");
+    // A late result of it just ends the entry.
+    assert!(m.on_device_result(id(1), HP, DeviceOp::Disconnect, Ok(()), 600).is_empty());
+    assert!(m.is_idle());
+}
+
+#[test]
+fn a_failed_disconnect_counts_as_moved_when_the_peer_has_the_device() {
+    // The headphones left for the phone by themselves, and the phone said
+    // so while the Mac was still trying to disconnect them.
+    let mut m = machine(30_000, 500);
+    m.release(id(1), HP, 0);
+    assert!(m.report(id(1), true, 100).is_empty());
+    let out = m.on_device_result(id(1), HP, DeviceOp::Disconnect, Err(DeviceError::NotConnected), 200);
+    assert!(told(&out).is_empty(), "the peer knows it has them");
+    assert_eq!(endings(&out), vec![(Request::Release, Outcome::MovedToPeer)]);
+    assert!(m.is_idle());
+    // Without the report it is what it is: the device was not here.
+    let mut m = machine(30_000, 500);
+    m.release(id(1), HP, 0);
+    let out = m.on_device_result(id(1), HP, DeviceOp::Disconnect, Err(DeviceError::NotConnected), 200);
+    assert_eq!(endings(&out), vec![(Request::Release, Outcome::Failed(Reason::NotHolder))]);
+    // A real error is still a failure, report or not.
+    let mut m = machine(30_000, 500);
+    m.release(id(1), HP, 0);
+    m.report(id(1), true, 100);
+    let out = m.on_device_result(id(1), HP, DeviceOp::Disconnect, Err(DeviceError::Os(-1)), 200);
+    assert_eq!(endings(&out), vec![(Request::Release, Outcome::Failed(Reason::DeviceError))]);
+    // After a timeout the correction still counts.
+    let mut m = machine(30_000, 500);
+    m.release(id(1), HP, 0);
+    m.tick(RELEASE_MS);
+    m.report(id(1), true, RELEASE_MS + 1);
+    let out = m.on_device_result(id(1), HP, DeviceOp::Disconnect, Err(DeviceError::NotConnected), RELEASE_MS + 2);
+    assert_eq!(endings(&out), vec![(Request::Release, Outcome::MovedToPeer)]);
+}
+
+#[test]
+fn a_request_id_is_used_once() {
+    let mut m = machine(30_000, 500);
+    released(&mut m, id(1), 0);
+    m.report(id(1), true, 100);
+    assert!(m.is_done(id(1)) && !m.is_done(id(2)));
+    // The same id again, for another release: refused, and nothing runs.
+    let again = m.release(id(1), HP, 200);
+    assert_eq!(told(&again), vec![(DeviceEvent::Failed, Some(Reason::Busy))]);
+    assert_eq!(endings(&again), vec![(Request::Release, Outcome::Failed(Reason::Busy))]);
+    assert!(calls(&again).is_empty() && m.is_idle(), "no second disconnect for an id that is over");
+    // Also for a take-back, and for a rollback resumed on another session.
+    assert_eq!(endings(&m.connect(id(1), HP, 201)), vec![(Request::Connect, Outcome::Failed(Reason::Busy))]);
+    assert!(m.resume_rollback(id(1), HP, 202).is_empty());
+    assert!(m.is_idle());
+    // A refused id counts as used as well.
+    m.release(id(5), HP, 300);
+    let refused = m.release(id(6), HP, 301);
+    assert_eq!(endings(&refused), vec![(Request::Release, Outcome::Failed(Reason::Busy))]);
+    assert!(m.is_done(id(6)));
+    m.on_device_result(id(5), HP, DeviceOp::Disconnect, Ok(()), 302);
+    let again = m.release(id(6), HP, 303);
+    assert_eq!(told(&again), vec![(DeviceEvent::Failed, Some(Reason::Busy))]);
+    assert!(calls(&again).is_empty());
+}
+
+#[test]
+fn remembered_ids_are_bounded() {
+    let mut m = machine(30_000, 500);
+    let mut n = 0u8;
+    for _ in 0..REMEMBERED_REQUESTS + 5 {
+        let request = HandoffId([n; 16]);
+        n += 1;
+        m.release(request, HP, 0);
+        let out = m.on_device_result(request, HP, DeviceOp::Disconnect, Err(DeviceError::NotConnected), 0);
+        assert_eq!(endings(&out).len(), 1);
+    }
+    assert!(!m.is_done(HandoffId([0; 16])), "the oldest ids are forgotten");
+    assert!(m.is_done(HandoffId([n - 1; 16])));
 }

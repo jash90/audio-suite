@@ -29,8 +29,9 @@ use crate::{DeviceAddress, DeviceControl, DeviceInfo, DeviceKind, HandoffId, Key
 
 /// The handshake must finish within this.
 const HANDSHAKE: Duration = Duration::from_secs(10);
-/// Finished handoffs kept for the UI.
-const HISTORY: usize = 20;
+/// Finished handoffs kept for the UI. The views show as many, so that
+/// nothing is lost between two reads.
+pub const HISTORY: usize = 20;
 
 /// What a node runs with.
 #[derive(Clone)]
@@ -331,6 +332,11 @@ impl Node {
                 let _ = session.tx.send(Command::Close);
             }
         }
+        // Forgetting a peer is withdrawing its consent: it must not keep
+        // a device away from this computer either. Its hold-offs end; the
+        // session that keeps them notices and reports them as
+        // interrupted.
+        self.inner.holdoffs.forget_peer(peer);
         // Queued moves never reach a session now; running ones still
         // report their real end through the closing session.
         for h in state.handoffs.iter_mut().filter(|h| h.peer == peer && !h.state.is_over()) {
@@ -502,14 +508,10 @@ impl State {
     /// its address.
     fn shown_device_name(&self, address: DeviceAddress, suggested: &str) -> String {
         let name = match suggested.trim() {
-            "" => self.devices.iter().find(|d| d.address == address).map(|d| d.name.trim().to_owned()).unwrap_or_default(),
-            name => name.to_owned(),
+            "" => self.devices.iter().find(|d| d.address == address).map(|d| d.name.as_str()).unwrap_or_default(),
+            _ => suggested,
         };
-        if name.is_empty() || name.parse::<DeviceAddress>().is_ok() {
-            "Bluetooth device".into()
-        } else {
-            name
-        }
+        crate::device::shown_name(name).to_owned()
     }
 
     fn peer_name(&self, peer: PeerId) -> String {

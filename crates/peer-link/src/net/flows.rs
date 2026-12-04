@@ -3,18 +3,20 @@
 //! against fakes over loopback TCP in tests.
 
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::claims::HoldOffs;
+use super::claims::{DeviceClaims, HoldOffs};
 use super::link::Link;
 use super::runner::{describe, Finished, Plan, Runner, RunnerEvent};
 use super::EntropyFactory;
 use crate::connection::LocalPeer;
 use crate::handoff::phone;
 use crate::handoff::{HandoffManager, Outcome, Timeouts};
+use crate::message::PHONE_HANDOFF_VERSION;
 use crate::pairing::{OneTimeCode, PairingWindow};
-use crate::{DeviceControl, DeviceInfo, DeviceKind, HandoffId, KeyStore, Message, Mode, PeerRecord, Reason};
+use crate::{DeviceControl, DeviceIds, DeviceInfo, DeviceKind, HandoffId, KeyStore, Message, Mode, PeerRecord, Reason};
 
 #[derive(Clone)]
 pub struct Ctx {
@@ -66,22 +68,55 @@ pub fn pair_join(ctx: &Ctx, addresses: &[SocketAddr], code: OneTimeCode) -> Resu
     Ok(peer)
 }
 
-/// The hold-offs of this process, shared by the sessions [`serve`] runs.
-fn hold_offs() -> HoldOffs {
-    static HOLD_OFFS: OnceLock<HoldOffs> = OnceLock::new();
-    HOLD_OFFS.get_or_init(HoldOffs::new).clone()
+/// What the sessions of one listener share: the device claims, so that
+/// two sessions never run calls on one device at once; the hold-offs of
+/// the phone handoff, which outlive their session; and the serial that
+/// tells the sessions apart in both. A listener gives every session it
+/// serves the same `Shared`. (The node has its own, per node.)
+#[derive(Clone)]
+pub struct Shared {
+    claims: DeviceClaims,
+    holdoffs: HoldOffs,
+    next_owner: Arc<AtomicU64>,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Shared {
+    pub fn new() -> Self {
+        Self { claims: DeviceClaims::new(), holdoffs: HoldOffs::new(), next_owner: Arc::new(AtomicU64::new(1)) }
+    }
+
+    /// The serial of the next session: never the same twice, so that the
+    /// sessions are told apart in the shared claims and hold-offs.
+    pub fn owner(&self) -> u64 {
+        self.next_owner.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// A runner for one session of this listener: it shares the claims
+    /// and the hold-offs, and serves the phone handoff over a version 2
+    /// link.
+    pub fn runner(&self, link: Link, manager: HandoffManager, devices: Arc<dyn DeviceControl>, timeouts: Timeouts) -> Runner {
+        Runner::with_claims(link, manager, devices, self.claims.clone(), self.owner()).phone_handoff(self.holdoffs.clone(), timeouts, phone::Timings::default())
+    }
 }
 
 /// Serves one incoming session until the peer leaves and every handoff
 /// has ended. `report` sees each finished handoff. A peer of protocol
 /// version 2 or later can also use the phone handoff: list this
-/// computer's devices, release one to it, ask for one back.
-pub fn serve(ctx: &Ctx, stream: TcpStream, mut report: impl FnMut(&PeerRecord, &Finished)) -> Result<(), String> {
+/// computer's devices, release one to it, ask for one back. `shared`
+/// comes from the listener, so that concurrent sessions leave each
+/// other's devices and hold-offs alone.
+pub fn serve(shared: Shared, ctx: &Ctx, stream: TcpStream, mut report: impl FnMut(&PeerRecord, &Finished)) -> Result<(), String> {
     let known = ctx.store.peers().map_err(|e| e.to_string())?;
     let mut link = Link::start(Box::new(stream), ctx.local.clone(), Mode::Responder { window: None, known }, (ctx.entropy)())?;
     let (peer, _) = link.establish(HANDSHAKE)?;
     let manager = HandoffManager::new(ctx.local.id, peer.id, ctx.timeouts);
-    let mut runner = Runner::new(link, manager, Arc::clone(&ctx.devices)).phone_handoff(hold_offs(), ctx.timeouts, phone::Timings::default());
+    let mut runner = shared.runner(link, manager, Arc::clone(&ctx.devices), ctx.timeouts);
     loop {
         for event in runner.step(Duration::from_millis(100)) {
             if let RunnerEvent::Finished(f) = event {
@@ -111,14 +146,22 @@ pub fn handoff(ctx: &Ctx, addresses: &[SocketAddr], peer: &PeerRecord, device: &
     let mut link = Link::connect(addresses, ctx.local.clone(), Mode::SessionInitiator { expected: peer.clone() }, (ctx.entropy)())?;
     let (peer, _) = link.establish(HANDSHAKE)?;
     if dry_run {
-        link.send(&Message::DeviceQuery { address: device.address })?;
+        // Over a version 2 session the peer is asked by opaque id: no
+        // address crosses it. Over version 1 there are no ids.
+        let by_id = (link.version() >= PHONE_HANDOFF_VERSION).then(|| DeviceIds::new(&peer.key)).map(|ids| ids.id(device.address));
+        link.send(&match by_id {
+            Some(device) => Message::DeviceWhere { device },
+            None => Message::DeviceQuery { address: device.address },
+        })?;
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut there = None;
         while there.is_none() && Instant::now() < deadline {
-            if let Some(Message::DeviceState { address, paired, connected }) = link.recv(Duration::from_millis(100))? {
-                if address == device.address {
-                    there = Some((paired, connected));
-                }
+            if let Some(message) = link.recv(Duration::from_millis(100))? {
+                there = match (by_id, message) {
+                    (Some(asked), Message::DeviceThere { device, paired, connected }) if device == asked => Some((paired, connected)),
+                    (None, Message::DeviceState { address, paired, connected }) if address == device.address => Some((paired, connected)),
+                    _ => None,
+                };
             }
         }
         let _ = link.send(&Message::Bye);
@@ -188,13 +231,14 @@ pub fn hid_fallback(name: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc::RecvTimeoutError;
 
     use super::super::BoxedEntropy;
     use super::*;
     use crate::device::FakeDevices;
     use crate::entropy::TestEntropy;
     use crate::handoff::Role;
-    use crate::{DeviceAddress, MemoryKeyStore, PeerId};
+    use crate::{DeviceAddress, DeviceError, DeviceEvent, MemoryKeyStore, PeerId};
 
     const KB: DeviceAddress = DeviceAddress([0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]);
 
@@ -203,15 +247,18 @@ mod tests {
     }
 
     fn ctx(id: u8, name: &str, connected: bool, seed: u64) -> (Ctx, Arc<FakeDevices>) {
-        let counter = Arc::new(AtomicU64::new(seed * 1000));
-        let entropy: EntropyFactory = Arc::new(move || Box::new(TestEntropy::new(counter.fetch_add(1, Ordering::SeqCst))) as BoxedEntropy);
         let devices = Arc::new(FakeDevices::new([kb(connected)]));
-        // Generous: no test waits for a deadline, and the build host may be loaded.
-        let timeouts = Timeouts { ready_ms: 20_000, release_ms: 15_000, await_released_ms: 30_000, acquire_ms: 15_000, await_taken_ms: 30_000, reclaim_ms: 15_000 };
-        let c = Ctx { store: Arc::new(MemoryKeyStore::new()), devices: devices.clone(), local: LocalPeer::new(PeerId([id; 16]), name), entropy, timeouts };
-        (c, devices)
+        (ctx_with(id, name, seed, devices.clone()), devices)
     }
 
+    /// A context over `devices`. The timeouts are generous: no test waits
+    /// for a deadline, and the build host may be loaded.
+    fn ctx_with(id: u8, name: &str, seed: u64, devices: Arc<dyn DeviceControl>) -> Ctx {
+        let counter = Arc::new(AtomicU64::new(seed * 1000));
+        let entropy: EntropyFactory = Arc::new(move || Box::new(TestEntropy::new(counter.fetch_add(1, Ordering::SeqCst))) as BoxedEntropy);
+        let timeouts = Timeouts { ready_ms: 20_000, release_ms: 15_000, await_released_ms: 30_000, acquire_ms: 15_000, await_taken_ms: 30_000, reclaim_ms: 15_000 };
+        Ctx { store: Arc::new(MemoryKeyStore::new()), devices, local: LocalPeer::new(PeerId([id; 16]), name), entropy, timeouts }
+    }
     fn pair(a: &Ctx, b: &Ctx) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -228,12 +275,18 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        let b = b.clone();
+        let b = Arc::new(b.clone());
+        let shared = Shared::new();
         std::thread::spawn(move || {
+            // A thread per stream, as `suite peer listen` does: sessions
+            // overlap.
             for stream in listener.incoming().flatten() {
                 let tx = tx.clone();
-                let _ = serve(&b, stream, |_, f| {
-                    let _ = tx.send(f.clone());
+                let (shared, b) = (shared.clone(), Arc::clone(&b));
+                std::thread::spawn(move || {
+                    let _ = serve(shared, &b, stream, |_, f| {
+                        let _ = tx.send(f.clone());
+                    });
                 });
             }
         });
@@ -406,6 +459,199 @@ mod tests {
         assert!(pair_join(&a, &[addr], OneTimeCode::parse("222222").unwrap()).is_err());
         assert!(t.join().unwrap().is_err());
         assert!(a.store.peers().unwrap().is_empty() && b.store.peers().unwrap().is_empty());
+    }
+
+    /// A device control whose disconnects take a while: a release in
+    /// flight while another session of the same listener wants the device.
+    struct SlowDisconnect(Arc<FakeDevices>, Duration);
+
+    impl DeviceControl for SlowDisconnect {
+        fn paired_devices(&self) -> Result<Vec<DeviceInfo>, DeviceError> {
+            self.0.paired_devices()
+        }
+        fn device(&self, address: DeviceAddress) -> Result<DeviceInfo, DeviceError> {
+            self.0.device(address)
+        }
+        fn connect(&self, address: DeviceAddress) -> Result<(), DeviceError> {
+            self.0.connect(address)
+        }
+        fn disconnect(&self, address: DeviceAddress) -> Result<(), DeviceError> {
+            std::thread::sleep(self.1);
+            self.0.disconnect(address)
+        }
+    }
+
+    /// What the phone read, answering the Mac's questions and pings.
+    fn drain(link: &mut Link, how_long: Duration) -> Vec<Message> {
+        let deadline = Instant::now() + how_long;
+        let mut read = Vec::new();
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match link.recv(left) {
+                Ok(Some(Message::DeviceWhere { device })) => {
+                    let _ = link.send(&Message::DeviceThere { device, paired: false, connected: false });
+                }
+                Ok(Some(Message::Ping { token })) => {
+                    let _ = link.send(&Message::Pong { token });
+                }
+                Ok(Some(message)) => read.push(message),
+                Ok(None) => break,
+                Err(e) => panic!("the phone's link: {e}"),
+            }
+        }
+        read
+    }
+
+    #[test]
+    fn sessions_of_one_listener_are_told_apart_in_the_shared_tables() {
+        let shared = Shared::new();
+        let (first, second) = (shared.owner(), shared.owner());
+        assert_ne!(first, second);
+        assert_ne!(shared.clone().owner(), second, "clones hand out the same series");
+    }
+
+    #[test]
+    fn two_sessions_of_one_listener_share_the_device_claims() {
+        let fake = Arc::new(FakeDevices::new([kb(true)]));
+        let mac = ctx_with(0x10, "Laptop", 51, Arc::new(SlowDisconnect(fake.clone(), Duration::from_millis(1_500))));
+        let (phone, _) = ctx(0x30, "iPhone", false, 32);
+        pair(&phone, &mac);
+        let (addr, _) = listen(&mac);
+        let peer = phone.store.peers().unwrap().remove(0);
+        let device = DeviceIds::new(&peer.key).id(KB);
+        // Session 1 releases the keyboard: its disconnect is in flight.
+        let mut first = phone_session(&mac, &phone, addr);
+        let released = HandoffId([0x61; 16]);
+        first.send(&Message::ReleaseToMe { id: released, device }).unwrap();
+        // The disconnect has started (it takes a while); the device is
+        // claimed.
+        std::thread::sleep(Duration::from_millis(700));
+        // Session 2 asks for the keyboard back meanwhile: one table of
+        // claims for the listener, so this is refused and no second call
+        // runs on the device.
+        let mut second = phone_session(&mac, &phone, addr);
+        let back = HandoffId([0x62; 16]);
+        second.send(&Message::ConnectThere { id: back, device }).unwrap();
+        let read = drain(&mut second, Duration::from_millis(500));
+        assert_eq!(read, vec![Message::DeviceEvent { id: back, device, event: DeviceEvent::Failed, reason: Some(Reason::Busy) }]);
+        assert!(!fake.calls().iter().any(|c| c.starts_with("connect")), "{:?}", fake.calls());
+        // Session 1's release finishes: the device is held off.
+        let read = drain(&mut first, Duration::from_millis(2_000));
+        assert_eq!(read, vec![Message::DeviceEvent { id: released, device, event: DeviceEvent::Released, reason: None }]);
+        assert!(!fake.is_connected(KB));
+        // Now the take-back goes through: the hold-off ends, and the
+        // device is connected here.
+        let again = HandoffId([0x63; 16]);
+        second.send(&Message::ConnectThere { id: again, device }).unwrap();
+        let read = drain(&mut second, Duration::from_millis(1_000));
+        assert!(read.contains(&Message::DeviceEvent { id: again, device, event: DeviceEvent::Connected, reason: None }), "{read:?}");
+        assert!(fake.is_connected(KB));
+        assert_eq!(fake.calls(), vec![format!("disconnect {KB}"), format!("connect {KB}")]);
+    }
+
+    /// The other end of a session, read by the test: what the initiator
+    /// sends arrives on `rx`; what goes into `tx` is sent back.
+    struct PeerEnd {
+        rx: std::sync::mpsc::Receiver<Message>,
+        tx: std::sync::mpsc::Sender<Message>,
+    }
+
+    impl PeerEnd {
+        fn next(&self, what: &str) -> Message {
+            self.rx.recv_timeout(Duration::from_secs(10)).expect(what)
+        }
+        fn reply(&self, message: Message) {
+            self.tx.send(message).unwrap();
+        }
+        /// The initiator may say bye; nothing else may arrive.
+        fn nothing_more(&self) {
+            loop {
+                match self.rx.recv_timeout(Duration::from_millis(500)) {
+                    Err(RecvTimeoutError::Timeout) => return,
+                    Ok(Message::Bye) => {}
+                    // The responder says goodbye on its side too.
+                    Err(RecvTimeoutError::Disconnected) => return,
+                    Ok(other) => panic!("an address-bearing message arrived: {other:?}"),
+                }
+            }
+        }
+    }
+
+    /// Accepts one connection as `b`, with a raw link that forwards what
+    /// it reads; no runner, so the test sees every message.
+    fn peer_end(b: &Ctx) -> (SocketAddr, PeerEnd) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (replies, reply_rx) = std::sync::mpsc::channel();
+        let b = b.clone();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let known = b.store.peers().unwrap();
+            let mut link = Link::start(Box::new(stream), b.local.clone(), Mode::Responder { window: None, known }, (b.entropy)()).unwrap();
+            link.establish(Duration::from_secs(10)).unwrap();
+            loop {
+                match link.recv(Duration::from_millis(50)) {
+                    Ok(Some(message)) => {
+                        let bye = message == Message::Bye;
+                        let _ = tx.send(message);
+                        if bye {
+                            return;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => return,
+                }
+                if let Ok(reply) = reply_rx.try_recv() {
+                    let _ = link.send(&reply);
+                }
+            }
+        });
+        (addr, PeerEnd { rx, tx: replies })
+    }
+
+    #[test]
+    fn a_dry_run_over_a_version_2_session_asks_by_id() {
+        let (a, _) = ctx(0x10, "Laptop", true, 41);
+        let (b, _) = ctx(0xf0, "Desk", true, 42);
+        let (addr, end) = peer_end(&b);
+        pair(&a, &b);
+        let peer = a.store.peers().unwrap().remove(0);
+        let device = DeviceIds::new(&peer.key).id(KB);
+        // The initiator blocks while it waits for the answer: the test
+        // answers from here.
+        let (a_run, peer_run, device_run) = (a.clone(), peer.clone(), kb(true));
+        let run = std::thread::spawn(move || handoff(&a_run, &[addr], &peer_run, &device_run, Plan::Give, true));
+        assert_eq!(end.next("the device question"), Message::DeviceWhere { device }, "the id, not the address");
+        end.reply(Message::DeviceThere { device, paired: true, connected: true });
+        assert_eq!(end.next("the end of the dry run"), Message::Bye);
+        let report = run.join().unwrap().unwrap();
+        end.nothing_more();
+        assert!(report.success, "{:?}", report.lines);
+        assert!(report.lines.iter().any(|l| l.contains("Desk: paired yes, connected yes")), "{:?}", report.lines);
+    }
+
+    #[test]
+    fn a_handoff_toward_a_peer_without_devices_is_refused_before_any_address_leaves() {
+        // For a pull the device is not connected here, so that the CLI does
+        // not report "already here" instead.
+        for (plan, why, seed, here) in [(Plan::Give, "refused: not paired", 61, true), (Plan::Take, "refused: the device is not connected there", 62, false)] {
+            let (a, a_dev) = ctx(0x10, "Laptop", here, seed);
+            let (b, _) = ctx(0xf0, "Phone", false, seed + 1);
+            let (addr, end) = peer_end(&b);
+            pair(&a, &b);
+            let peer = a.store.peers().unwrap().remove(0);
+            let device = DeviceIds::new(&peer.key).id(KB);
+            let (a_run, peer_run, device_run) = (a.clone(), peer.clone(), kb(here));
+            let run = std::thread::spawn(move || handoff(&a_run, &[addr], &peer_run, &device_run, plan, false));
+            assert_eq!(end.next("the device question"), Message::DeviceWhere { device }, "only the id crosses the link");
+            end.reply(Message::DeviceThere { device, paired: false, connected: false });
+            let report = run.join().unwrap().unwrap();
+            assert!(!report.success, "{plan:?}");
+            assert!(report.lines.iter().any(|l| l.contains(why)), "{plan:?}: {:?}", report.lines);
+            end.nothing_more();
+            assert_eq!(a_dev.is_connected(KB), here, "nothing changed here");
+            assert!(a_dev.calls().is_empty());
+        }
     }
 
     #[test]

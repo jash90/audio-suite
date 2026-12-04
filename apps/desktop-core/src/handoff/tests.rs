@@ -534,7 +534,26 @@ fn phone_handoff_ends_are_reported_honestly() {
 }
 
 #[test]
-fn at_most_five_phone_lines_are_shown() {
-    let records = (1..=7).map(|i| phone_record(i, phone::Request::Release, Some(phone::Outcome::MovedToPeer))).collect();
-    assert_eq!(phone_view(records).len(), 5);
+fn the_whole_history_of_phone_lines_is_shown() {
+    // The node keeps `HISTORY` records; the view shows all of them, so
+    // that a feed which learns of requests only through the view does not
+    // miss one that ended between two reads.
+    // Newest first, as the node lists them: what falls off is the oldest.
+    let records = (1..=30).rev().map(|i| phone_record(i, phone::Request::Release, Some(phone::Outcome::MovedToPeer))).collect();
+    let view = phone_view(records);
+    assert_eq!(view.len(), peer_link::net::node::HISTORY);
+    assert_eq!(view.first().unwrap().id, "1e".repeat(16), "newest first");
+    assert_eq!(view.last().unwrap().id, "0b".repeat(16), "the eleventh oldest of thirty");
+}
+
+#[test]
+fn six_requests_ending_between_two_reads_are_all_in_the_next_view() {
+    // Six requests run at one read, and have all ended at the next: the
+    // oldest must still be there, with its end.
+    let running = phone_view((1..=6).rev().map(|i| phone_record(i, phone::Request::Release, None)).collect());
+    assert!(running.iter().all(|l| l.state == "running" && l.text.ends_with("moving")));
+    let ended = phone_view((1..=6).rev().map(|i| phone_record(i, phone::Request::Release, Some(phone::Outcome::MovedToPeer))).collect());
+    assert_eq!(ended.len(), 6);
+    assert_eq!(ended.last().unwrap().id, "01".repeat(16));
+    assert_eq!(ended.last().unwrap().text, "Test Headphones moved to iPhone");
 }

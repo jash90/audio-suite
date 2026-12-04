@@ -187,6 +187,7 @@ impl ActivityFeed {
         self.events.iter().any(|e| e.key == Some(key))
     }
 
+
     /// A command that failed, with the core's reason.
     pub fn record_error(&mut self, command: &Command, error: &str, at: f64) {
         let area = command.area();
@@ -227,7 +228,9 @@ impl ActivityFeed {
 /// A phone took Bluetooth headphones from this Mac or asked for them back
 /// (`suite_desktop_core::handoff`): one line when the request is over. A
 /// line is not repeated, not even when a late device call corrects the
-/// outcome.
+/// outcome. The view shows every record the node keeps, so a request that
+/// ends between two polls is in the next snapshot whatever else ended
+/// meanwhile.
 fn phone_handoff_observe(feed: &mut ActivityFeed, previous: Option<&Snapshot>, next: &Snapshot, at: f64) {
     let Some(previous) = previous else { return };
     for line in &next.peers.phone_activity {
@@ -525,6 +528,38 @@ mod tests {
         let phone_lines: Vec<&ActivityEvent> = feed.events().iter().filter(|e| e.area == Area::Devices).collect();
         assert_eq!(phone_lines.len(), 3);
         assert!(phone_lines.iter().all(|e| e.key.is_none() && !e.done), "phone lines are one-off and start open");
+    }
+
+    #[test]
+    fn requests_ending_between_two_polls_all_get_their_line() {
+        // Six requests end while the window is not polled. The node keeps
+        // twenty records and the view shows them all, so each one is in
+        // the next snapshot and gets its line, the oldest too.
+        let line = |n: usize, state: &'static str| PhoneActivityView {
+            id: format!("{n:02x}").repeat(16),
+            text: format!("Test Headphones {n} moved to Test Phone"),
+            detail: "Started from Test Phone.".into(),
+            state,
+        };
+        let mut feed = ActivityFeed::new();
+        let mut before = idle();
+        for n in 0..6 {
+            before.peers.phone_activity.push(line(n, "running"));
+        }
+        feed.observe(None, &before, 0.0);
+        assert!(feed.events().is_empty());
+        let mut after = before.clone();
+        for line in after.peers.phone_activity.iter_mut() {
+            line.state = "ok";
+        }
+        feed.observe(Some(&before), &after, 1.0);
+        let titles: Vec<&str> = feed.events().iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles.len(), 6, "{titles:?}");
+        assert!(titles.iter().any(|t| t.starts_with("Test Headphones 0 ")), "the oldest one too: {titles:?}");
+        // Again, and with one of them corrected: nothing more.
+        after.peers.phone_activity[0].state = "failed";
+        feed.observe(Some(&after), &after, 2.0);
+        assert_eq!(feed.events().len(), 6);
     }
 
     #[test]

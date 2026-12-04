@@ -544,7 +544,9 @@ impl PhoneLink {
                 Some(Message::Ping { token }) => {
                     self.send(&Message::Pong { token });
                 }
-                Some(Message::DeviceQuery { .. }) => {
+                // Anything that carries an address: the version 1 question
+                // and answer, and the Mac-to-Mac handoff messages.
+                Some(Message::DeviceQuery { .. }) | Some(Message::DeviceState { .. }) | Some(Message::TakeRequest { .. }) | Some(Message::GiveOffer { .. }) => {
                     self.address_leaks += 1;
                 }
                 other => return other,
@@ -610,6 +612,20 @@ fn events_of(read: &[Message]) -> Vec<(DeviceEvent, Option<Reason>)> {
         Message::DeviceEvent { event, reason, .. } => Some((*event, *reason)),
         _ => None,
     }).collect()
+}
+
+/// Waits for handoff `id` to be over while the phone keeps answering the
+/// Mac (its questions by id and its pings); returns how it ended.
+fn settled(mac: &Side, phone: &mut PhoneLink, id: HandoffId) -> HandoffState {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        phone.read(Duration::from_millis(50));
+        let over = mac.node.snapshot().handoffs.iter().find(|h| h.id == id && h.state.is_over()).map(|h| h.state.clone());
+        if let Some(state) = over {
+            return state;
+        }
+        assert!(Instant::now() < deadline, "the handoff did not end");
+    }
 }
 
 /// How the request `id` ended on the Mac.
@@ -1084,6 +1100,103 @@ fn a_request_sent_twice_under_the_same_id_is_busy_and_the_first_one_runs_on() {
     phone.send(&Message::ReleaseReport { id, device: phone.id(PHONES), got: true });
     eventually("moved to the phone", || phone_done(&mac, id) == Some(phone::Outcome::MovedToPeer));
     assert_eq!(mac.node.snapshot().phone_handoffs.len(), 1, "the repeated request left no record of its own");
+    mac.node.shutdown();
+}
+
+#[test]
+fn forgetting_the_phone_ends_its_hold_off() {
+    let (mac, key) = mac_with_phone(true, 6_000, vec![], vec![]);
+    let mut phone = open_phone(&mac, key, PROTOCOL_VERSION, 99);
+    let release = HandoffId([0xc4; 16]);
+    phone.release(release);
+    eventually("the Mac records the request", || phone_done(&mac, release).is_none() && !mac.node.snapshot().phone_handoffs.is_empty());
+    // Forgetting the phone withdraws its consent: it no longer keeps the
+    // device away from this computer.
+    mac.node.forget(PHONE).unwrap();
+    mac.devices.connect(PHONES).unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(mac.devices.is_connected(PHONES), "the device is not struck any more");
+    assert_eq!(mac.devices.calls().iter().filter(|c| c.starts_with("disconnect")).count(), 1);
+    eventually("interrupted", || phone_done(&mac, release) == Some(phone::Outcome::Interrupted));
+    assert_eq!(phone.address_leaks, 0);
+}
+
+#[test]
+fn a_request_refused_by_the_machine_is_recorded_as_over() {
+    // A Mac whose disconnects take three seconds: the first release's call
+    // is still running when the phone sends more requests for the same
+    // device on the same session, which owns the claim.
+    let (mac, key, started) = mac_with_slow_disconnect(RECLAIM_OF_TESTS);
+    let mut phone = open_phone(&mac, key, PROTOCOL_VERSION, 100);
+    let device = phone.id(PHONES);
+    let first = HandoffId([0xc5; 16]);
+    phone.send(&Message::ReleaseToMe { id: first, device });
+    eventually("the disconnect started", || started.load(Ordering::SeqCst) == 1);
+
+    let second = HandoffId([0xc6; 16]);
+    phone.send(&Message::ReleaseToMe { id: second, device });
+    let read = phone.until("busy", |m| event_is(m, DeviceEvent::Failed));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::Failed, Some(Reason::Busy))]);
+    eventually("the second release is over", || phone_done(&mac, second) == Some(phone::Outcome::Failed(Reason::Busy)));
+
+    let third = HandoffId([0xc7; 16]);
+    phone.send(&Message::ConnectThere { id: third, device });
+    let read = phone.until("busy", |m| event_is(m, DeviceEvent::Failed));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::Failed, Some(Reason::Busy))]);
+    eventually("the take-back is over", || phone_done(&mac, third) == Some(phone::Outcome::Failed(Reason::Busy)));
+
+    // The first request runs on to its end.
+    let read = phone.until("released", |m| event_is(m, DeviceEvent::Released));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::Released, None)]);
+    assert!(phone_done(&mac, first).is_none(), "still holding off");
+    phone.send(&Message::ReleaseReport { id: first, device, got: true });
+    eventually("moved to the phone", || phone_done(&mac, first) == Some(phone::Outcome::MovedToPeer));
+    let snapshot = mac.node.snapshot();
+    assert_eq!(snapshot.phone_handoffs.len(), 3, "one record per request, each with its end");
+    assert!(snapshot.phone_handoffs.iter().all(|h| h.outcome.is_some()));
+    mac.node.shutdown();
+}
+
+#[test]
+fn a_mac_to_mac_handoff_toward_a_phone_is_refused_before_any_address_leaves() {
+    let (mac, key) = mac_with_phone(true, HOLD_OFF_MS, vec![], vec![]);
+    let mut phone = open_phone(&mac, key, PROTOCOL_VERSION, 101);
+    // The phone is paired, so the Devices tab offers "Move to <phone>";
+    // a phone has no devices, and says so by id. The phone keeps
+    // answering the Mac while the handoff waits for that answer.
+    let given = mac.node.start_handoff(PHONE, PHONES, Plan::Give).unwrap();
+    let state = settled(&mac, &mut phone, given);
+    assert_eq!(state, HandoffState::Done(Outcome::Refused(Reason::NotPaired)), "the phone is not paired with the device");
+    let taken = mac.node.start_handoff(PHONE, PHONES, Plan::Take).unwrap();
+    let state = settled(&mac, &mut phone, taken);
+    assert_eq!(state, HandoffState::Done(Outcome::Refused(Reason::NotHolder)));
+    // The phone was asked by id only, and answered.
+    let left = phone.quiet();
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(phone.address_leaks, 0, "no GiveOffer, TakeRequest or DeviceQuery reached the phone");
+    assert!(mac.devices.is_connected(PHONES) && mac.devices.calls().is_empty());
+    mac.node.shutdown();
+}
+
+#[test]
+fn a_repeated_request_id_after_its_first_run_keeps_the_first_record() {
+    let (mac, key) = mac_with_phone(true, HOLD_OFF_MS, vec![], vec![]);
+    let mut phone = open_phone(&mac, key, PROTOCOL_VERSION, 102);
+    let id = HandoffId([0xc8; 16]);
+    phone.release(id);
+    phone.send(&Message::ReleaseReport { id, device: phone.id(PHONES), got: true });
+    eventually("moved to the phone", || phone_done(&mac, id) == Some(phone::Outcome::MovedToPeer));
+    // The headphones are on this Mac again (the user put them back) and
+    // the phone sends the same id once more: refused, nothing runs, and
+    // the record keeps its end.
+    mac.devices.connect(PHONES).unwrap();
+    phone.send(&Message::ReleaseToMe { id, device: phone.id(PHONES) });
+    let read = phone.until("busy", |m| event_is(m, DeviceEvent::Failed));
+    assert_eq!(events_of(&read), vec![(DeviceEvent::Failed, Some(Reason::Busy))]);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(mac.devices.is_connected(PHONES), "no second disconnect for a used id");
+    assert_eq!(phone_done(&mac, id), Some(phone::Outcome::MovedToPeer));
+    assert_eq!(mac.node.snapshot().phone_handoffs.len(), 1);
     mac.node.shutdown();
 }
 

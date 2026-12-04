@@ -11,7 +11,7 @@
 //! held-off device is connected here is read by the caller and passed to
 //! [`PhoneHandoff::observed`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::device::{DeviceAddress, DeviceError, DeviceIds};
 use crate::handoff::{DeviceOp, Timeouts};
@@ -69,6 +69,11 @@ impl Default for Timings {
 /// windows: the user may want it here after all.
 pub const HOLD_OFF_MAX_WINDOWS: u64 = 4;
 
+/// How many finished request ids the machine remembers, to refuse a
+/// reused id. A peer that reuses ids from further back than this is
+/// buggy beyond what the Mac can tell.
+pub const REMEMBERED_REQUESTS: usize = 128;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// A `DeviceEvent` for the peer about the request `id`.
@@ -77,6 +82,19 @@ pub enum Action {
     /// The request is over. A later `Finished` with the same id corrects
     /// an outcome that a late device call changed.
     Finished { id: HandoffId, address: DeviceAddress, request: Request, outcome: Outcome },
+}
+
+/// The device call the machine waits for on account of a request, while
+/// that request still stands ([`PhoneHandoff::pending`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pending {
+    pub address: DeviceAddress,
+    pub op: DeviceOp,
+    /// When the machine gives the call up.
+    pub deadline: u64,
+    /// The deadline passed: the request was reported as timed out, and
+    /// the call's late result is still welcome.
+    pub abandoned: bool,
 }
 
 /// The window in which a released device is disconnected again if it
@@ -154,6 +172,16 @@ impl Entry {
     fn id(&self) -> Option<HandoffId> {
         self.hold.map(|h| h.id).or_else(|| self.call.map(Call::id))
     }
+
+    /// Whether the call still belongs to a living request. A re-keep
+    /// exists only for a hold-off that is still on; after the hold-off
+    /// was ended by another request, its call is at most still running.
+    fn stands(&self, call: Call) -> bool {
+        match call {
+            Call::Rekeep { id, .. } => self.hold.is_some_and(|h| h.id == id),
+            _ => self.hold.is_none(),
+        }
+    }
 }
 
 /// All phone handoffs of one session, at most one per device.
@@ -164,11 +192,19 @@ pub struct PhoneHandoff {
     timeouts: Timeouts,
     timings: Timings,
     devices: BTreeMap<DeviceAddress, Entry>,
+    /// The ids of requests that ended, newest last.
+    done: VecDeque<HandoffId>,
 }
 
 impl PhoneHandoff {
     pub fn new(ids: DeviceIds, timeouts: Timeouts, timings: Timings) -> Self {
-        Self { ids, timeouts, timings, devices: BTreeMap::new() }
+        Self { ids, timeouts, timings, devices: BTreeMap::new(), done: VecDeque::new() }
+    }
+
+    /// True for the id of a request that ended, or that was refused.
+    /// A request id is used once: the same id again is refused as busy.
+    pub fn is_done(&self, id: HandoffId) -> bool {
+        self.done.contains(&id)
     }
 
     /// A device call for `address` is running (a Mac-to-Mac handoff of it
@@ -197,6 +233,16 @@ impl PhoneHandoff {
         self.devices.values().any(|e| e.call.is_some_and(|c| c.id() == id && c.is_abandoned()))
     }
 
+    /// The device call the machine waits for on account of the request
+    /// `id`, if that request still stands: a call the runner could not
+    /// start at once must not be started after its hold-off or request
+    /// was ended meanwhile.
+    pub fn pending(&self, id: HandoffId) -> Option<Pending> {
+        let (address, entry) = self.devices.iter().find(|(_, e)| e.call.is_some_and(|c| c.id() == id && e.stands(c)))?;
+        let call = entry.call?;
+        Some(Pending { address: *address, op: call.op(), deadline: call.deadline(), abandoned: call.is_abandoned() })
+    }
+
     /// The device of the request `id`.
     pub fn address_of(&self, id: HandoffId) -> Option<DeviceAddress> {
         self.devices.iter().find(|(_, e)| e.id() == Some(id)).map(|(a, _)| *a)
@@ -211,9 +257,10 @@ impl PhoneHandoff {
     pub fn release(&mut self, id: HandoffId, address: DeviceAddress, now: u64) -> Vec<Action> {
         // One request per device; a call that is still running blocks
         // even after its request was reported as timed out, since it can
-        // still change the device.
-        if self.devices.contains_key(&address) {
-            return vec![self.notify(id, address, DeviceEvent::Failed, Some(Reason::Busy))];
+        // still change the device. An id that was used before is refused
+        // too: its record on this computer must keep its real end.
+        if self.devices.contains_key(&address) || self.is_done(id) {
+            return self.refused_busy(id, address, Request::Release);
         }
         let call = Call::Release { id, deadline: now + self.timeouts.release_ms, abandoned: false, report: None };
         self.devices.insert(address, Entry { hold: None, call: Some(call) });
@@ -222,13 +269,13 @@ impl PhoneHandoff {
 
     /// `ConnectThere`: connect `address` here. A hold-off of it ends.
     pub fn connect(&mut self, id: HandoffId, address: DeviceAddress, now: u64) -> Vec<Action> {
-        if self.devices.get(&address).is_some_and(|e| e.call.is_some()) {
-            return vec![self.notify(id, address, DeviceEvent::Failed, Some(Reason::Busy))];
+        if self.devices.get(&address).is_some_and(|e| e.call.is_some()) || self.is_done(id) {
+            return self.refused_busy(id, address, Request::Connect);
         }
         let mut actions = Vec::new();
         if let Some(hold) = self.devices.get(&address).and_then(|e| e.hold) {
             actions.push(self.notify(hold.id, address, DeviceEvent::HoldOffEnded, None));
-            actions.push(finished(hold.id, address, Request::Release, Outcome::Interrupted));
+            actions.push(self.finished(hold.id, address, Request::Release, Outcome::Interrupted));
         }
         let call = Call::Connect { id, deadline: now + self.timeouts.acquire_ms, abandoned: false };
         let entry = self.devices.entry(address).or_insert(Entry { hold: None, call: None });
@@ -258,7 +305,7 @@ impl PhoneHandoff {
                 let Some(hold) = entry.hold.filter(|h| h.id == id) else { return vec![] };
                 if got {
                     self.devices.remove(&address);
-                    vec![finished(id, address, Request::Release, Outcome::MovedToPeer)]
+                    vec![self.finished(id, address, Request::Release, Outcome::MovedToPeer)]
                 } else {
                     let mut actions = Vec::new();
                     self.reclaim(address, hold.id, &mut actions, now);
@@ -287,15 +334,21 @@ impl PhoneHandoff {
                 // back, unless the peer has it after all.
                 Ok(()) if report == Some(true) => {
                     self.devices.remove(&address);
-                    actions.push(finished(id, address, Request::Release, Outcome::MovedToPeer));
+                    actions.push(self.finished(id, address, Request::Release, Outcome::MovedToPeer));
                 }
                 Ok(()) => self.reclaim(address, id, &mut actions, now),
+                // Nothing to close here because the device left for the
+                // peer, which said so: it moved, as after a disconnect.
+                Err(DeviceError::NotConnected) if report == Some(true) => {
+                    self.devices.remove(&address);
+                    actions.push(self.finished(id, address, Request::Release, Outcome::MovedToPeer));
+                }
                 Err(e) => {
                     self.devices.remove(&address);
                     if !abandoned {
                         let reason = failure(&e);
                         actions.push(self.notify(id, address, DeviceEvent::Failed, Some(reason)));
-                        actions.push(finished(id, address, Request::Release, Outcome::Failed(reason)));
+                        actions.push(self.finished(id, address, Request::Release, Outcome::Failed(reason)));
                     }
                 }
             },
@@ -312,7 +365,7 @@ impl PhoneHandoff {
                     } else {
                         self.devices.remove(&address);
                         actions.push(self.notify(id, address, DeviceEvent::HoldOffEnded, None));
-                        actions.push(finished(id, address, Request::Release, Outcome::Released));
+                        actions.push(self.finished(id, address, Request::Release, Outcome::Released));
                     }
                 }
                 // The peer was told the request failed. The device is away
@@ -325,7 +378,7 @@ impl PhoneHandoff {
                     if !abandoned {
                         let reason = failure(&e);
                         actions.push(self.notify(id, address, DeviceEvent::Failed, Some(reason)));
-                        actions.push(finished(id, address, Request::Release, Outcome::Failed(reason)));
+                        actions.push(self.finished(id, address, Request::Release, Outcome::Failed(reason)));
                     }
                 }
             },
@@ -335,13 +388,13 @@ impl PhoneHandoff {
                     // Also after a timeout: the device is here after all.
                     Ok(()) => {
                         actions.push(self.notify(id, address, DeviceEvent::BackOnMac, None));
-                        actions.push(finished(id, address, Request::Release, Outcome::BackHere));
+                        actions.push(self.finished(id, address, Request::Release, Outcome::BackHere));
                     }
                     // `Nowhere` was said when the deadline passed.
                     Err(_) if abandoned => {}
                     Err(_) => {
                         actions.push(self.notify(id, address, DeviceEvent::Nowhere, None));
-                        actions.push(finished(id, address, Request::Release, Outcome::Nowhere));
+                        actions.push(self.finished(id, address, Request::Release, Outcome::Nowhere));
                     }
                 }
             }
@@ -352,12 +405,12 @@ impl PhoneHandoff {
                     // what the peer asked for.
                     Ok(()) => {
                         actions.push(self.notify(id, address, DeviceEvent::Connected, None));
-                        actions.push(finished(id, address, Request::Connect, Outcome::BackHere));
+                        actions.push(self.finished(id, address, Request::Connect, Outcome::BackHere));
                     }
                     Err(e) if !abandoned => {
                         let reason = failure(&e);
                         actions.push(self.notify(id, address, DeviceEvent::Failed, Some(reason)));
-                        actions.push(finished(id, address, Request::Connect, Outcome::Failed(reason)));
+                        actions.push(self.finished(id, address, Request::Connect, Outcome::Failed(reason)));
                     }
                     Err(_) => {}
                 }
@@ -371,7 +424,7 @@ impl PhoneHandoff {
     /// own session would have ([`Self::report`]). Does nothing when this
     /// session works on the device already.
     pub fn resume_rollback(&mut self, id: HandoffId, address: DeviceAddress, now: u64) -> Vec<Action> {
-        if self.devices.contains_key(&address) {
+        if self.devices.contains_key(&address) || self.is_done(id) {
             return vec![];
         }
         let call = Call::Reclaim { id, deadline: now + self.timeouts.reclaim_ms, abandoned: false };
@@ -414,7 +467,7 @@ impl PhoneHandoff {
                 }
                 Call::Reclaim { .. } => {
                     actions.push(self.notify(id, address, DeviceEvent::Nowhere, None));
-                    actions.push(finished(id, address, Request::Release, Outcome::Nowhere));
+                    actions.push(self.finished(id, address, Request::Release, Outcome::Nowhere));
                 }
                 call => self.timed_out(id, address, call.request(), &mut actions),
             }
@@ -424,7 +477,7 @@ impl PhoneHandoff {
             let entry = self.devices.remove(&address).expect("collected above");
             let id = entry.hold.expect("collected above").id;
             actions.push(self.notify(id, address, DeviceEvent::HoldOffEnded, None));
-            actions.push(finished(id, address, Request::Release, Outcome::Released));
+            actions.push(self.finished(id, address, Request::Release, Outcome::Released));
         }
         actions
     }
@@ -440,7 +493,7 @@ impl PhoneHandoff {
         let entry = *entry;
         self.devices.remove(&address);
         match entry.hold {
-            Some(hold) => vec![self.notify(hold.id, address, DeviceEvent::HoldOffEnded, None), finished(hold.id, address, Request::Release, Outcome::Interrupted)],
+            Some(hold) => vec![self.notify(hold.id, address, DeviceEvent::HoldOffEnded, None), self.finished(hold.id, address, Request::Release, Outcome::Interrupted)],
             None => vec![],
         }
     }
@@ -450,7 +503,7 @@ impl PhoneHandoff {
     /// other session, or a Mac-to-Mac handoff took the device).
     pub fn supersede(&mut self, address: DeviceAddress) -> Vec<Action> {
         let Some(hold) = self.devices.get(&address).and_then(|e| e.hold) else { return vec![] };
-        let actions = vec![self.notify(hold.id, address, DeviceEvent::HoldOffEnded, None), finished(hold.id, address, Request::Release, Outcome::Interrupted)];
+        let actions = vec![self.notify(hold.id, address, DeviceEvent::HoldOffEnded, None), self.finished(hold.id, address, Request::Release, Outcome::Interrupted)];
         if let Some(entry) = self.devices.get_mut(&address) {
             entry.hold = None;
             if entry.call.is_none() {
@@ -460,15 +513,33 @@ impl PhoneHandoff {
         actions
     }
 
+    /// The request is over: the peer is told, and the id is remembered
+    /// as used.
+    fn refused_busy(&mut self, id: HandoffId, address: DeviceAddress, request: Request) -> Vec<Action> {
+        let told = self.notify(id, address, DeviceEvent::Failed, Some(Reason::Busy));
+        vec![told, self.finished(id, address, request, Outcome::Failed(Reason::Busy))]
+    }
+
     /// A `DeviceEvent` for the peer about `address`.
     fn notify(&self, id: HandoffId, address: DeviceAddress, event: DeviceEvent, reason: Option<Reason>) -> Action {
         Action::Send(Message::DeviceEvent { id, device: self.ids.id(address), event, reason })
     }
 
     /// A device call did not return in time: the request failed.
-    fn timed_out(&self, id: HandoffId, address: DeviceAddress, request: Request, actions: &mut Vec<Action>) {
+    fn timed_out(&mut self, id: HandoffId, address: DeviceAddress, request: Request, actions: &mut Vec<Action>) {
         actions.push(self.notify(id, address, DeviceEvent::Failed, Some(Reason::Timeout)));
-        actions.push(finished(id, address, request, Outcome::Failed(Reason::Timeout)));
+        actions.push(self.finished(id, address, request, Outcome::Failed(Reason::Timeout)));
+    }
+
+    /// Reports that the request ended, and remembers its id as used.
+    fn finished(&mut self, id: HandoffId, address: DeviceAddress, request: Request, outcome: Outcome) -> Action {
+        if !self.done.contains(&id) {
+            self.done.push_back(id);
+            while self.done.len() > REMEMBERED_REQUESTS {
+                self.done.remove(0);
+            }
+        }
+        Action::Finished { id, address, request, outcome }
     }
 
     fn start_hold(&mut self, address: DeviceAddress, id: HandoffId, now: u64) {
@@ -503,7 +574,7 @@ impl PhoneHandoff {
         match report {
             Some(true) => {
                 self.devices.remove(&address);
-                actions.push(finished(id, address, Request::Release, Outcome::MovedToPeer));
+                actions.push(self.finished(id, address, Request::Release, Outcome::MovedToPeer));
             }
             Some(false) => self.reclaim(address, id, actions, now),
             None => {}
@@ -529,9 +600,6 @@ fn failure(error: &DeviceError) -> Reason {
     }
 }
 
-fn finished(id: HandoffId, address: DeviceAddress, request: Request, outcome: Outcome) -> Action {
-    Action::Finished { id, address, request, outcome }
-}
 
 #[cfg(test)]
 mod tests;
