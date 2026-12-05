@@ -1,8 +1,9 @@
 # Phone handoff: moving Bluetooth headphones between the Mac and the iPhone
 
 Status: T3A delivers the design, the protocol (peer-link version 2) and the
-Mac side, with tests and no live test yet. T3B adds the iPhone side on top
-of it (section 10). Scope: macOS and iOS only.
+Mac side; T3B the iPhone side on top of it (section 10, which also says
+where that build differs from this design). All with tests and no live
+test yet. Scope: macOS and iOS only.
 
 Tags follow [architecture.md](architecture.md): **[Certain]** read or run
 during the work, **[Likely]** general knowledge recalled and not reopened,
@@ -565,17 +566,128 @@ The open questions the run has to answer:
 | P6 | Does the route watch see the headphones, also when the app was in the background? |
 | P7 | Does `AVRoutePickerView` list Bluetooth headphones, or is Settings the only one-tap way? |
 
-## 10. What T3B adds
+## 10. What T3B added, and where it differs from this design
 
-1. **The iPhone as a peer.** A peer-link client in Rust for iOS (the
-   sans-I/O core builds for iOS already; `check-targets.sh` covers it),
-   with the keychain behind `KeyStore`, Bonjour discovery of the Mac, and
-   a session that is kept up while the app runs.
-2. **`suite-ffi`** bindings for: pair, list the Mac's devices, release,
-   report, take-back, and the event stream.
-3. **The screen**: the device list, Move to iPhone, Back on the Mac, and
-   the honest result of each.
-4. **The one-time LE link picker** (layer 2) and the Core Bluetooth
-   connect with transport bridging.
-5. **Route watching** and the hint (layer 3).
-6. **The iPhone side of the live test** (P5 to P7).
+The steps and expected results of the live test are in
+[reports/m8-phone-handoff-report.md](reports/m8-phone-handoff-report.md)
+("With the iPhone").
+
+### 10.1 What was built
+
+1. **The iPhone as a peer.** `peer_link::net::Client`
+   (`crates/peer-link/src/net/client.rs`): the client half of a session on
+   a thread of its own, kept up like the Mac's node (`Supervisor`: dial,
+   backoff, ping, drop), answering `DeviceWhere` and `Ping`. The pairing
+   keys are in the iOS keychain (`peer_link::keychain`, feature
+   `keychain`: the store the Mac uses, without IOBluetooth).
+2. **The bindings**: `HandoffClient` in `crates/suite-ffi` (pair with the
+   code, list, release, report, take back, forget, wake; events for
+   `Devices`, `DeviceEvent`, the link's state and a request the Mac did
+   not answer).
+3. **The screen**: Settings › Devices › Bluetooth Devices in the Receiver
+   (`HandoffView`, `HandoffModel`): the Mac's devices (audio first), Move
+   to iPhone, Back on the Mac, the pairing flow, and the status of each
+   request from the events and the route.
+4. **The one-time LE link picker** (layer 2): `CoreBluetoothHeadphoneLink`
+   behind `HeadphoneLinking`; the device id → peripheral link is kept in
+   the app's defaults; the central manager is created when the picker or a
+   move first needs it (iOS asks for Bluetooth access then).
+5. **Route watching and the hint** (layer 3):
+   `AudioSessionRouteWatcher` behind `AudioRouteWatching`;
+   `RouteNameMatcher` decides whether the route is the device;
+   `MoveCoordinator` (a pure struct) holds the state of a move and says
+   what to do.
+6. **The iPhone side of the live test** (T1 to T17 in the report), which
+   has not been run.
+
+### 10.2 Where the build differs from the design above
+
+- **Finding the Mac is Swift's.** [Derived] The design let
+  `discovery::Discovery` browse. That browse (`mdns-sd`) sends mDNS from
+  raw multicast sockets, which iOS allows only with the multicast
+  entitlement; `NWBrowser` goes through the system's Bonjour daemon and
+  needs only the local network permission. Its results carry no address,
+  so the app resolves each with `DNSServiceResolve` and
+  `DNSServiceGetAddrInfo` and hands `HandoffFoundMac`s to the binding,
+  which reads the TXT record with `parse_announcement`.
+- **One Mac per phone.** [Derived] A pairing replaces the Mac paired
+  before. The client, the screen and the LE links are simpler for it.
+- **Requests go out one at a time.** [Derived, from section 5.4] The next
+  request is sent once the Mac answered the last one's first answer
+  (`Devices`, or the first `DeviceEvent`); a report never waits. The calls
+  return once the request was written to a session, so the app knows
+  whether it left. A list asked again while one waits is answered with
+  that one's. A call that waits longer than its patience (53 s: a session
+  to come up, and the requests ahead of it to be answered or to time out)
+  takes its request back and fails with `TimedOut`: nothing is sent for
+  it, so the app never reports a failure for a request that goes out
+  after all.
+- **Silence is not "heard".** [Derived] As on the Mac's node, only a
+  message refreshes the link's liveness: the phone pings after 5 s of
+  silence and drops the link after 15 s, then dials again. A dial that
+  finishes after another session came up meanwhile (a pairing, or a
+  session the app connected) is the older one and is closed.
+- **An unanswered request is reported.** [Derived] The Mac gives no reply
+  to a list it cannot serve (section 5.4), and a device call has its
+  budget. The client waits 20 s for the first answer and then tells the
+  app `Unanswered`; the request may still run on the Mac, and its events
+  are delivered when they come.
+- **The Mac says who it is before it refuses.** [Derived] A responder that
+  does not know a peer sends its `Hello` before the `Abort(not paired)`,
+  two lines in `connection.rs`. Without it the phone could not tell its
+  own Mac (which forgot it: pair again) from another host that took the
+  Mac's address (not reachable: keep trying). The `Hello` carries the id
+  the Bonjour record publishes anyway. A refusing end sends its `Abort`,
+  ends its side of the stream and reads what the other end still sends
+  for up to half a second before it closes: a plain close with unread
+  bytes turns into a reset on some systems (Windows), and the reset can
+  discard the `Abort` (`Transport::close_after_last_record`). Should the
+  `Abort` still be lost, a handshake that ends without a protocol error
+  after our own Mac's `Hello` counts as that refusal; only one that timed
+  out does not. The phone leaves "forgotten" when the Mac shows up at
+  other addresses than the ones it refused at (the same ones gone and
+  back do not count), and asks once more.
+- **A move the phone heard nothing more about ends on the phone** 130 s
+  after the Mac let go (four hold-off windows and a margin): the Mac's
+  last word (window over, back on the Mac) can be lost with the link,
+  and a report after the hold-off is ignored. A move still open then
+  ends as "window over"; one the user gave up on, as "the Mac did not
+  answer". A reconnect list that shows the device on the Mac ends a
+  given-up move too. After any move or take-back the app reads the list
+  again (the Mac sends it only when asked), and a final event that comes
+  after a timed-out `Failed` replaces that status line.
+- **A dial that fails after a newer session came up is ignored**: its
+  refusal is older than that session (one that reached the Mac just
+  before a pairing, say) and must not mark the new session forgotten.
+- **The hint comes eight seconds after the Mac let go**, not after a fixed
+  number of seconds after the tap, and only while the Mac keeps the device
+  away. *Open Settings* opens the Settings app at the app's own page
+  (`UIApplication.openSettingsURLString`); iOS has no public URL for the
+  Bluetooth list. `AVRoutePickerView` is not used: Apple's documentation
+  describes it as listing AirPlay devices and says nothing about Bluetooth
+  headphones (P7 stays a live-test question).
+- **What counts as "the headphones are here".** [Derived] A Bluetooth
+  port (A2DP, HFP or LE) whose port name, or data source name, is the
+  device's name exactly, ignoring case, blanks and punctuation. A generic
+  port name ("Bluetooth Headset") is not the device: the move waits rather
+  than reporting a guess.
+- **The route before the release.** [Derived] If the headphones become the
+  route before the Mac confirmed the release, the report waits for that
+  confirmation (the Mac ignores a report for a request it did not accept).
+- **Giving up.** [Derived] Before the Mac answered, the give-up is reported
+  as soon as it does, and the LE link is not tried for that move. After
+  the headphones are the route, there is nothing to give up. Once given
+  up, the route is no longer acted on: the Mac's `BackOnMac` or `Nowhere`
+  is what the screen says.
+- **After a dropped link.** [Derived] When the app returns the client
+  probes the link (`wake`), reads the route again, and reads the Mac's
+  list. A move still waiting for its device ends as *back on the Mac* when
+  that list shows the device connected there; otherwise it waits on (the
+  hold-off may have ended, which the Mac cannot tell a new session).
+- **One move at a time** in the app, and only while it is in the
+  foreground: there is no background mode for the link.
+- **An answer before the request.** [Derived] The Mac can refuse a request
+  at once, and its event reaches the app on its own hop, possibly before
+  the call that sent the request returns with the request's id. The model
+  keeps such an answer until the operation exists, then applies it; the
+  move does not stay "asking".

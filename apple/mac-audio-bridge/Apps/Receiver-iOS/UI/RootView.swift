@@ -7,12 +7,21 @@ enum AppTab: Hashable {
 }
 
 /// The app: Now · Sources · Details · Settings in the system tab bar
-/// (Liquid Glass on iOS 26). Owns the receiver model and starts it.
+/// (Liquid Glass on iOS 26). Owns the receiver model and the phone
+/// handoff, and starts them.
 struct RootView: View {
     @StateObject private var model = ReceiverModel()
+    @StateObject private var handoff: HandoffModel
     @AppStorage("latencyMode") private var latencyMode: JitterLatencyMode = .balanced
     @State private var tab: AppTab = .now
     @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        // Built here, on the main thread, rather than in the property's
+        // initializer: the handoff's client starts with the app.
+        let handoff = HandoffModel.makeDefault()
+        _handoff = StateObject(wrappedValue: handoff)
+    }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -32,7 +41,7 @@ struct RootView: View {
             }
             Tab("Settings", systemImage: "gearshape", value: AppTab.settings) {
                 NavigationStack {
-                    SettingsView(model: model, sources: model.sources, latencyMode: $latencyMode)
+                    SettingsView(model: model, sources: model.sources, latencyMode: $latencyMode, handoff: handoff)
                 }
             }
         }
@@ -40,12 +49,16 @@ struct RootView: View {
         .task {
             model.setLatencyMode(latencyMode)
             model.start()
+            handoff.start()
         }
         .onChange(of: latencyMode) { _, mode in
             model.setLatencyMode(mode)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { model.mic.appBecameActive() }
+            if phase == .active {
+                model.mic.appBecameActive()
+                handoff.appBecameActive()
+            }
         }
     }
 }

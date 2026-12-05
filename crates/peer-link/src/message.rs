@@ -129,6 +129,23 @@ impl HandoffId {
     }
 }
 
+/// 32 hex digits (as [`HandoffId::to_hex`] prints them, and as a peer or
+/// a UI hands them back).
+impl std::str::FromStr for HandoffId {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Error> {
+        if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::Malformed("request id needs 32 hex digits"));
+        }
+        let mut out = [0u8; 16];
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).map_err(|_| Error::Malformed("request id is not hex"))?;
+        }
+        Ok(HandoffId(out))
+    }
+}
+
 /// What happened to a request on the computer that serves it. `Failed`
 /// carries a [`Reason`]; the others do not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -461,6 +478,16 @@ pub fn truncate_name(name: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_ids_round_trip_through_text() {
+        let id = HandoffId([0x00, 0x0f, 0xa0, 0xff, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        assert_eq!(id.to_hex().parse::<HandoffId>().unwrap(), id);
+        assert_eq!(id.to_hex(), "000fa0ff0102030405060708090a0b0c");
+        for bad in ["", "00", "zz".repeat(16).as_str(), "0".repeat(31).as_str(), "0".repeat(33).as_str(), "é0".repeat(16).as_str()] {
+            assert!(bad.parse::<HandoffId>().is_err(), "{bad}");
+        }
+    }
 
     fn all_messages() -> Vec<Message> {
         let id = HandoffId([7; 16]);

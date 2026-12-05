@@ -173,6 +173,12 @@ impl Connection {
         self.version
     }
 
+    /// The id the peer sent in its `Hello` (also when the handshake then
+    /// failed, as with a responder that does not know this peer).
+    pub fn peer_id(&self) -> Option<PeerId> {
+        self.peer_id
+    }
+
     /// Seals a message for an established session.
     pub fn send(&mut self, message: &Message) -> Result<Vec<u8>, Error> {
         let version = self.version;
@@ -296,11 +302,15 @@ impl Connection {
                 Ok(())
             }
             Purpose::Session => {
-                let key = known.iter().find(|p| p.id == peer_id).map(|p| p.key.clone()).ok_or(Error::Refused(Reason::NotPaired))?;
+                // Who we are goes out before anything can be refused: a
+                // phone that is told "not paired" can then tell its own Mac
+                // (which forgot it) from another host at its old address.
+                // The id is public anyway (the Bonjour record carries it).
+                let key = known.iter().find(|p| p.id == peer_id).map(|p| p.key.clone());
                 let hello = self.hello(Purpose::Session);
                 self.hello_r = hello.encode();
                 out.records.push(plain(&hello));
-                self.start_session(key, false, out)
+                self.start_session(key.ok_or(Error::Refused(Reason::NotPaired))?, false, out)
             }
         }
     }

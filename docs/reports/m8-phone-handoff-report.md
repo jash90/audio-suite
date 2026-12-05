@@ -1,4 +1,4 @@
-# M8 phone handoff, report T3A: design, protocol version 2, the Mac side
+# M8 phone handoff, reports T3A and T3B: design, protocol version 2, the Mac side, the iPhone side
 
 Branch `m8-phone-handoff`, started from `main` at `cdb41bd` and rebased
 onto `8235607` without conflicts. Clean-room: sources in
@@ -6,9 +6,11 @@ onto `8235607` without conflicts. Clean-room: sources in
 protocol: [phone-handoff.md](../phone-handoff.md); the messages it adds to
 the protocol are in its section 5.
 
-Status: **the design, the protocol and the Mac side are done and tested
-without hardware. Nothing ran against real Bluetooth or a real iPhone: the
-iPhone side is T3B, and the live test of the Mac side needs the user.**
+Status (T3A): **the design, the protocol and the Mac side are done and
+tested without hardware.** Status (T3B, below): **the iPhone side is built
+and tested without hardware: the client half in Rust, its bindings and the
+screen in the iOS app. Nothing ran against real Bluetooth, a real iPhone
+or the audio session: the live test of both sides needs the user.**
 
 ## Gates (this branch)
 
@@ -168,7 +170,11 @@ without its fix.
   outcome or a later poll, and one for each of six requests that end
   between two polls.
 
-## What T3B adds
+## What T3B was to add (the plan T3A wrote)
+
+What was built follows in the next section; where the build differs from
+this plan and from the design is written there and in
+`docs/phone-handoff.md`, section 10.
 
 ### The iPhone as a peer (Rust, in `crates/peer-link` and `crates/suite-ffi`)
 
@@ -220,6 +226,243 @@ the Mac after 15 s of silence, which happens when iOS suspends the app.
 Nothing on the Mac needs to change for T3B, apart from what the live test
 turns up.
 
+## T3B: the iPhone side
+
+Branch `m8-phone-handoff-ios`, from `main` at `9f92d99`. Clean-room:
+sources in [clean-room.md](../clean-room.md), section "Phone handoff, T3B".
+
+### Gates (this branch)
+
+- `cargo test --workspace`: 1237 passed, 0 failed, 6 ignored (5 that were
+  ignored before, and the phone simulator, which needs a running node). Of
+  `peer-link`'s 208 tests, 27 are new here (the client 25, a link's
+  structured error, request ids as text); `suite-ffi` has 9 new (3 unit,
+  6 through the bindings' API).
+- `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings.
+- `scripts/check-targets.sh`: all ok. `peer-link` with `net,os-rng,keychain`
+  and its tests are now also checked for `aarch64-apple-ios` (and the
+  simulator when its target is installed); `suite-ffi`, which now depends
+  on `peer-link`, still builds for Android.
+- `swift test` in `apple/mac-audio-bridge/Packages/BridgeCore`: 314 tests
+  passed.
+- `scripts/build-suitecore.sh app`: the XCFramework for device and
+  simulator, no test helpers in it; the generated Swift compiles and links
+  for both slices.
+- `xcodegen generate` and the unsigned `xcodebuild` build of `Receiver`
+  for the iOS Simulator: ok.
+- The `Receiver` tests on an iOS Simulator (hostless, no audio out): 37
+  passed, 27 of them the handoff's.
+- `scripts/test-ios.sh`: both SuiteCore variants built, the SuiteCore
+  XCTests passed on the simulator (6 tests).
+
+No signing here, so nothing was built for a device.
+
+### What was built
+
+**The client half in Rust** (`crates/peer-link/src/net/client.rs`, feature
+`net`): `peer_link::net::Client`, a long-lived object on a thread of its
+own that holds the link to one Mac.
+
+- It opens a session (`Mode::SessionInitiator`) or pairs (`Mode::PairInitiator`
+  with the code the Mac shows; the pairing connection stays as the first
+  session), answers `DeviceWhere` with "not paired, not connected" and
+  `Ping` with `Pong`, and dials again when the link drops, with the Mac
+  side's own backoff (`Supervisor`). iOS suspends the app and the Mac
+  closes a silent link after 15 s: when the app returns, `Client::wake`
+  probes the link and drops it when the Mac does not answer, so the next
+  dial is due at once.
+- The requests (`DeviceList`, `ReleaseToMe`, `ReleaseReport`,
+  `ConnectThere`) are sent one at a time: the next goes out once the Mac
+  answered the last one (a report never waits). Each gets a fresh random
+  `HandoffId`. `list_devices`, `release`, `report` and `take_back` return
+  once the request was written to an authenticated session, or why not
+  (`ClientError`: not paired, not reachable in time, a Mac that speaks
+  version 1, a queue that is full, or a call that waited longer than its
+  patience, in which case the request is taken back and never sent). The
+  Mac's answers arrive as events on a `ClientListener`: `Devices`,
+  `DeviceEvent`, the link's state, and `Unanswered` when the Mac did not
+  answer in time (20 s) or the link went down before its answer. A list
+  asked again while one waits is answered with that one's.
+- Only a message counts as "heard": like the Mac's node, the phone pings a
+  quiet link and drops a dead one (`ReconnectPolicy`: 5 s and 15 s), then
+  dials again. A dial that finishes after another session came up (a
+  pairing) is the older one: its link is closed, the live one stays.
+- A Mac that forgot this phone is told apart from another host at its old
+  address: a responder now sends its `Hello` before it refuses a session
+  (two lines in `connection.rs`, shared by both sides; the Mac side needed
+  no other change). The `Hello` carries the id the Bonjour record
+  publishes anyway. A refusing end now closes after its `Abort` without a
+  reset (it ends its side and reads the rest for up to 0.5 s; Windows
+  reset the close and lost the `Abort`), and a handshake that still ends
+  without a protocol error after the Mac's `Hello` counts as the refusal;
+  a timed-out one does not.
+- One phone has one Mac: a pairing replaces the Mac paired before.
+- **The keychain on iOS**: the `keychain` feature (`peer_link::keychain`):
+  the same generic-password store as on macOS (a record is
+  `PeerRecord::to_bytes`, the own id comes from `local_id_or_create`),
+  moved out of the `macos` module, whose IOBluetooth part iOS does not
+  have; `peer_link::macos` re-exports it, so the Mac apps are unchanged.
+- Small additions to the crate's public API, each with a test:
+  `Link::close_error` (why a handshake ended, in its structured form),
+  `Link::peer_id` / `Connection::peer_id` (who answered), `HandoffId:
+  FromStr`.
+- **Finding the Mac**: Swift browses. The crate's browser (`discovery`
+  with `mdns-sd`) compiles for iOS, but it sends mDNS from raw multicast
+  sockets, which iOS lets an app do only with the multicast entitlement
+  (`com.apple.developer.networking.multicast`, granted by Apple per app).
+  `NWBrowser` goes through the system's Bonjour daemon and needs only the
+  local network permission the app already asks for. A browse result has
+  the TXT record but no address, so the app resolves each with
+  `DNSServiceResolve` and `DNSServiceGetAddrInfo` and hands
+  `HandoffFoundMac`s to the binding; `handoff_peers` reads them with
+  `parse_announcement` (the record is a hint; the session proves identity).
+
+**The bindings** (`crates/suite-ffi/src/handoff.rs`, UniFFI 0.33):
+`HandoffClient` with `start(name:listener:)`, `setPeers`, `pair(peer:code:)`,
+`forget`, `list`, `release`, `report(request:device:got:)`, `takeBack`,
+`wake`, `stop`, `snapshot`; `HandoffListener.onEvent` with `HandoffEvent`
+(`connection`, `devices`, `deviceEvent`, `listUnanswered`,
+`requestUnanswered`); plain types for a device, an event, a reason, a
+found Mac, a peer and the errors. Devices and requests are 32 hex digits;
+no address crosses. On targets without the keychain the constructor
+returns `Unsupported`. The app variant carries no test helpers
+(`scripts/build-suitecore.sh` checks that, as before).
+
+**The screen in the iOS app** (`apple/mac-audio-bridge/Apps/Receiver-iOS`):
+Settings › Devices › **Bluetooth Devices** (`HandoffView`), in the app's
+form style:
+
+- The Mac's devices, audio first, with **Move to iPhone** and **Back on
+  the Mac**; one move or take-back at a time; the status line of each,
+  from the Mac's events and the route watch, kept under the device until
+  dismissed.
+- **Pairing**: the Macs found on the network, those showing a code marked;
+  a sheet for the six digits. A Mac that forgot the phone is said so, with
+  *Pair again* and *Forget this Mac*. A Mac below protocol version 2 is
+  told to update.
+- **Layer 2**: `CBCentralManager` behind `HeadphoneLinking`
+  (`CoreBluetoothHeadphoneLink`): a one-time picker (a sheet listing the
+  LE peripherals found in 15 s) stores the device id → peripheral for the
+  app (`UserDefaults`); on a move, from the Mac's `Released`,
+  `connect(_:options:)` with `CBConnectPeripheralOptionEnableTransportBridgingKey`.
+  The central manager is created only when the picker or a move needs it,
+  so iOS asks for Bluetooth access then.
+- **Layer 3**: `AVAudioSession.routeChangeNotification` and
+  `currentRoute.outputs` behind `AudioRouteWatching`
+  (`AudioSessionRouteWatcher`), from the moment the request is sent. A
+  Bluetooth port (A2DP, HFP or LE) whose name, or data source name, is
+  exactly the device's name (case, blanks and punctuation aside) means the
+  headphones are here: `ReleaseReport { got: true }` and the move is
+  *moved*. A generic port name ("Bluetooth Headset") is not the device.
+  A connection made by hand in Settings is caught the same way.
+- **The hint**: eight seconds after the Mac let go without the route, the
+  line says so and offers *Open Settings* and *Give up*; *Give up* sends
+  `got: false` and the move ends with the Mac's `BackOnMac` or `Nowhere`.
+  Giving up before the Mac answered is reported once it did.
+  *Open Settings* uses `UIApplication.openSettingsURLString`: it opens the
+  Settings app at this app's page; Bluetooth is one level up from there.
+  `AVRoutePickerView` is not used: Apple's documentation says it "presents
+  a popover that displays all of the nearby AirPlay devices that can
+  receive and play back media" and says nothing about Bluetooth
+  headphones (live-test item P7 stays open).
+- **After the app returns** (T8): `wake()` probes the link; the route is
+  read again (the headphones may have arrived while the app was away); the
+  Mac's fresh list ends a waiting move whose device is back on the Mac.
+- `Info.plist`: `_audiosuite-peer._tcp` under `NSBonjourServices` and
+  `NSBluetoothAlwaysUsageDescription`. No background mode was added: the
+  link is kept while the app is in the foreground (the existing `audio`
+  mode is the receiver's). When iOS suspends the app, the Mac closes the
+  link and the hold-off runs its window without the phone, as designed.
+- The logic is testable without the platform: Core Bluetooth, the audio
+  session and the engine are behind protocols; `MoveCoordinator` (a pure
+  struct) decides what each event means and returns what to do;
+  `RouteNameMatcher` decides what the route is.
+
+### How to run it
+
+Nothing was run on a device (no signing here): these are the steps of the
+live test.
+
+1. On the Mac, the Mac app with "Move Bluetooth devices" on (or `suite peer
+   listen --dry-run --port 50500` for a dry run: `AUDIO_SUITE_PEER_DRY_RUN=1`
+   for the app). It advertises `_audiosuite-peer._tcp`.
+2. Build the app: `scripts/build-suitecore.sh app`, then in
+   `apple/mac-audio-bridge`: `xcodegen generate` and Xcode's run on an
+   iPhone (the project's automatic signing; the `apple-bridge` CI job only
+   builds it unsigned for the simulator).
+3. On the iPhone: Settings › Devices › Bluetooth Devices. The Mac shows
+   a code under Devices › "Pair a Mac"; tap *Pair* on the phone and type
+   it. Then the list appears; **Move to iPhone** on a device that is "On
+   the Mac"; **Back on the Mac** on one that is not. *Link* once per
+   headphones for layer 2 (optional).
+4. The Mac's Activity feed gets a line when the phone takes or returns a
+   device (as in T3A).
+
+### Tests (no hardware)
+
+Rust, `peer-link` (`net/client/tests.rs`, 27 tests): pairing with the code
+(and a wrong code, a missing window, an unreachable address); a session to
+a paired Mac and the list by opaque id; release, progress and the `got`
+report; headphones that snap back (`KeptAway`); a release never reported
+(`HoldOffEnded`); a give-up report (`BackOnMac`); a take-back (connected,
+an unknown id); the phone answers the Mac's pings and its questions (a
+Mac-to-Mac handoff toward it is refused before anything leaves); a Mac
+that goes silent is pinged, then dropped after the dead interval, and
+dialled again; requests one at a time with fresh ids, and a report ahead
+of a waiting request; a list asked again while one waits is answered with
+that one; a request that waits longer than a call's patience is taken
+back and never sent; an unanswered request and its late answer; the link
+dropping and the client dialling again; a dial that finishes after another
+session came up is the older one; a phone the Mac forgot (until it pairs
+again, or the Mac is found elsewhere), and what counts as forgotten; forget; pairing with another Mac replaces the first; a version 1
+Mac gets no request; a request without a session fails once its wait is
+over; a full queue is busy; `wake` keeps a link the Mac answers and drops
+one it does not; `shutdown`; a handshake's structured error; `HandoffId`
+text.
+
+Rust, `suite-ffi` (`tests/handoff.rs`, 6 tests, through the same API the
+bindings expose, against the Mac side as it is over loopback TCP): pair,
+list, release, report, take-back and forget end to end; a give-up report;
+refusals name their reason; `set_peers` dials the paired Mac and no
+other; a version 1 Mac needs an update; a forgotten phone, an unreachable
+Mac, pairing again. Three unit tests: browse results read into peers (one
+per Mac, sorted, IPv4 first, invalid records left out), events and errors
+translate, ids are checked.
+
+Swift, `ReceiverTests` (`HandoffTests.swift`, hostless on the iOS
+Simulator; 27 tests): the route-name match (case, blanks and punctuation;
+a generic port, a similar name and a non-Bluetooth port are not the
+device; the placeholder never matches); the coordinator's transitions
+(moved; the route before the release; `KeptAway`; the hint after the
+delay; give up after and before the release, ending back on the Mac or
+nowhere; the window ending; refusals and silence; one operation at a
+time; take-back; the list after a dropped link); the model over fakes (a
+move from the request to the report; the hint and the give-up path; a
+linked peripheral asked for once the Mac let go; a reconnect ends a move
+whose device is back on the Mac; the route catches a manual connection;
+an answer that arrives before the call that sent the request returns
+still ends the move; failures are lines, not stuck moves; devices audio
+first and found Macs go to the client; forgetting the Mac; pairing).
+
+### Not done, and limits
+
+- **No live test.** Everything above is tested without Bluetooth, an
+  iPhone or the audio session; the checklist below is the live test.
+- **Foreground only.** The link lives while the app is in the foreground;
+  there is no background mode for it. A move started before the phone is
+  locked completes on the Mac (the hold-off runs its window); the app
+  shows the truth when it returns.
+- **The LE picker** sees only peripherals that are advertising (switched
+  on, not connected elsewhere): headphones connected to the Mac often do
+  not show up until they are turned off and on. Layer 3 works without the
+  link.
+- **One Mac per phone**, one move at a time.
+- **The hint's Settings link** lands on this app's page in Settings, not
+  in the Bluetooth list (iOS has no public URL for that).
+- **`AVRoutePickerView`** is not included (see above).
+- **Android**: the bindings compile and the client reports `Unsupported`
+  (no keychain store there); no screen.
+
 ## Live-test checklist (Mac side)
 
 Read first:
@@ -228,7 +471,7 @@ Read first:
   in the environment of the Mac app, or `--dry-run` of `suite peer listen`.
   The protocol runs as with real devices; only the Bluetooth calls are
   recorded instead of made. Start with it.
-- The simulator (below) is the "phone" until T3B. It prints names and
+- The simulator (below) is a "phone" for trying without an iPhone; since T3B the app is the real one. It prints names and
   opaque ids only. `PHONE_SIM_DIR` holds the simulator's identity and
   pairing key in plain files: use a private directory (a `mktemp -d`) and
   delete it afterwards.
@@ -279,23 +522,35 @@ Read first:
 | R6 | R5 with headphones that are paired with the Mac but refuse the page (off, or out of range) | `Failed ... the Bluetooth call failed` after the page timeout | P3 |
 | R7 | Mac app (GUI), repeat R1 and R5 with the simulator paired to the app | the Activity feed gets one line per request, as in M8 | — |
 
-### With the iPhone (waits for T3B)
+### With the iPhone (T3B)
+
+The app: Settings › Devices › Bluetooth Devices. Start with the Mac in a
+dry run (`AUDIO_SUITE_PEER_DRY_RUN=1` for the app, `--dry-run` for `suite
+peer listen`): the protocol runs as with real devices, only the Bluetooth
+calls are recorded. Then without it.
 
 | # | Step | Expected result | Answers |
 |---|---|---|---|
-| T1 | Pair the iPhone with the Mac from the app (the Mac shows a code) | paired; the Mac lists the iPhone under its computers | — |
-| T2 | The app lists the Mac's devices | same as M2 | — |
-| T3 | Move to iPhone, headphones without an LE link (layers 1 and 3) | the Mac disconnects them, they connect to the iPhone, the app reports moved; the Mac's Activity line says moved | P1, P2 |
-| T4 | Move to iPhone with the LE link picked once (layer 2) | the app connects over LE and iOS pages them; how long does it take? For which headphones does it fail? | P5 |
-| T5 | Headphones that do not come (switched off): the hint | the hint appears after a few seconds; one tap opens Settings (or the route picker); connecting them there ends the move as moved | P6, P7 |
-| T6 | Give up in the app | the Mac reconnects them; the app says back on the Mac, or connected nowhere | P4 |
-| T7 | Back on the Mac | as R5, started from the phone | P3 |
-| T8 | Lock the phone right after the tap | the move still completes: the Mac's hold-off runs its window although the session is gone; when the app returns it shows the truth. Give up in the app after such a drop: the headphones are reconnected to the Mac although the release's session is gone | — |
-| T9 | With the Mac streaming to the phone, and with it not streaming | same behaviour | — |
-| T10 | On the Mac, start a Mac-to-Mac handoff of the device during the phone's hold-off | the handoff wins; the phone gets `HoldOffEnded`; the device is not sent away again | — |
-| T11 | An iPhone whose app still speaks version 1 (an old build) | no phone handoff; the app says the Mac needs an update; Mac-to-Mac handoffs keep working | — |
+| T1 | Pair the iPhone with the Mac: on the Mac Devices › "Pair a Mac"; on the phone the Mac appears under "Pair with a Mac" as "Showing a code"; tap Pair, type the code | "Connected to the Mac." under the Mac's name; the Mac lists the iPhone under its computers; the phone's keychain keeps the pairing (the Mac is still there after the app restarts) | — |
+| T1b | A wrong code; a code typed when the Mac shows none; the Mac off the network | "That code is wrong…", "The Mac is not showing a code…", "Looking for the Mac on this network…"; nothing is paired | — |
+| T2 | The app lists the Mac's devices (Refresh) | "Devices on the Mac": audio devices first, "On the Mac" / "Not connected to the Mac", the same names as `suite peer list`; no address anywhere on the screen | — |
+| T3 | Move to iPhone on headphones that are "On the Mac", without the LE link (layers 1 and 3) | "Asking the Mac to let go…" → "The Mac let go…. Waiting for it to connect to this iPhone…" → "…is on this iPhone." once the route shows them; "This iPhone › Plays through" names them; the Mac's Activity line says moved | P1, P2 |
+| T4 | Link once: Link on the headphones, pick them in the sheet (switch them on and bring them close); then Move to iPhone | the row shows the link mark; during the move "Linking over Bluetooth…" then "Linked over Bluetooth."; iOS pages them. How long from the tap to the route? For which headphones does the sheet show nothing, or the link stay without the route? | P5 |
+| T5 | Move to iPhone on headphones that are switched off | after about eight seconds "…is not connected to this iPhone yet…" with Open Settings and Give up; Open Settings opens the Settings app at this app's page (Bluetooth is one level up). Connecting them there ends the move as moved ("…is on this iPhone.") | P6, P7 |
+| T6 | Give up while the headphones are not here | "Asking the Mac to connect… again…" → "…is back on the Mac." or "…is connected nowhere…"; the Mac's Activity line says back here or nowhere | P4 |
+| T7 | Back on the Mac on a device that is "Not connected to the Mac" | "Asking the Mac to connect…" → "…is connected on the Mac." and the device shows "On the Mac" after Refresh; or "The headphones did not answer the Mac…" when the page fails | P3 |
+| T8 | Lock the phone right after the tap on Move to iPhone | the move still completes: the Mac's hold-off runs its window although the session is gone. On return: the link comes back ("Connecting…" → "Connected."), and the truth: "…is on this iPhone." if they are the route, else "…is back on the Mac." once the Mac's list shows them there, else still waiting. Give up after such a drop: the Mac reconnects them although the release's session is gone | — |
+| T9 | With the Mac streaming to the phone, and with it not streaming | the same behaviour | — |
+| T10 | On the Mac, start a Mac-to-Mac handoff of the device during the phone's hold-off | the handoff wins; the phone shows "…did not come, and the Mac no longer keeps it away."; the device is not sent away again | — |
+| T11 | A Mac whose app predates T3A (protocol version 1) | "Connected to the Mac." is replaced by "This Mac speaks protocol version 1. Update…"; Move and Back are refused with the same line; no request is sent; Mac-to-Mac handoffs keep working | — |
+| T12 | The Mac forgets the iPhone (Devices › forget) | "The Mac no longer knows this iPhone." with Pair again and Forget this Mac; Pair again works with a new code | — |
+| T13 | Forget this Mac on the phone | back to "Not paired with a Mac."; the Mac shows the iPhone offline | — |
+| T14 | Local Network access denied for the app | "Allow Local Network access in Settings to find the Mac." with Open Settings | — |
+| T15 | Bluetooth access denied (or off) at the first Link | the sheet says so; a move without the link works as in T3 | — |
+| T16 | The hint's Open Settings | how many taps from there to the headphones; is that acceptable, or does the route picker (Control Center) list Bluetooth headphones? | P7 |
+| T17 | AirPods and Beats (automatic switching between Apple devices) | do they go to the iPhone by themselves after the release, before the hold-off matters? Does Back on the Mac work? | P1, P3 |
 
-## Risks and known limits
+## Risks and known limits (both sides)
 
 - **What the headphones do is the open part.** The Mac does what it can
   (release, keep away, page on request); whether a given model goes to

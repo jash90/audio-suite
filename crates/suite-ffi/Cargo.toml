@@ -36,6 +36,9 @@ bridge-opus = { path = "../bridge-opus" }
 bridge-engine = { path = "../bridge-engine" }
 audio-io = { path = "../audio-io" }
 discovery = { path = "../discovery" }
+# The phone handoff's client half (`HandoffClient`): the keychain feature
+# compiles on Apple targets only and is a no-op elsewhere.
+peer-link = { path = "../peer-link", features = ["net", "os-rng", "keychain"] }
 serde_json = "1"
 
 [dev-dependencies]

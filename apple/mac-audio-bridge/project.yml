@@ -96,6 +96,15 @@ targets:
       - Apps/Receiver-iOS/Audio/PlaybackEngine.swift
       - Apps/Receiver-iOS/Audio/RustPlaybackEngine.swift
       - Apps/Receiver-iOS/Network/ReceiverAdvertisement.swift
+      # The phone handoff's logic (the model, the move coordinator, the
+      # protocols and the types), tested with fakes for Core Bluetooth, the
+      # audio session, Bonjour and the engine: none of them are touched in
+      # a hostless test bundle, so their files are not compiled here.
+      - Apps/Receiver-iOS/Handoff/HandoffTypes.swift
+      - Apps/Receiver-iOS/Handoff/HandoffProtocols.swift
+      - Apps/Receiver-iOS/Handoff/HandoffMove.swift
+      - Apps/Receiver-iOS/Handoff/HandoffModel.swift
+      - Apps/Receiver-iOS/Handoff/RustHandoffClient.swift
       - Apps/ReceiverTests
     dependencies:
       - package: BridgeCore

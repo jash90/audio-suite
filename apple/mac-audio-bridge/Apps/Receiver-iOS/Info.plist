@@ -26,7 +26,10 @@
 	<array>
 		<string>_macaudiobridge._udp</string>
 		<string>_macaudiosrc._tcp</string>
+		<string>_audiosuite-peer._tcp</string>
 	</array>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Bluetooth lets you link your headphones once, so moving them from the Mac is faster.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>With “Talk through iPhone” on, your Mac uses this iPhone's microphone in calls.</string>
 	<key>NSLocalNetworkUsageDescription</key>

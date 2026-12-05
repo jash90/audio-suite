@@ -430,3 +430,166 @@ is a design decision of this repository, marked [Derived] in
 The feature is designed from Apple's public documentation and from this
 repository's own protocol. No code, design or text of a device-switching
 product was consulted.
+
+## Phone handoff, T3B: the iPhone side
+
+Branch `m8-phone-handoff-ios`, from `main` at `9f92d99`.
+
+### Rules followed
+
+- Not opened, read, grepped or searched: `docs/feature-matrix.md`; any
+  source, app or documentation of other device-switching tools (by name or
+  description, on GitHub or local); no search for such a tool.
+- Incidental contact, recorded for completeness: an `ls docs` printed the
+  file name `feature-matrix.md`; nothing of the file was shown. Searches
+  and reads under `docs/` named their files.
+- Web: only Apple's own material was opened (developer documentation and
+  the SDK headers on this machine). Three searches were run to find those
+  pages (queries below). Their result lists showed titles and snippets of
+  pages that are not Apple's (Stack Overflow questions, a forum thread, a
+  blog, a video); none of them was opened, and none named another
+  device-switching tool.
+- Rust crates read in the local registry for what they do on iOS:
+  `security-framework` 3.7.0 and `mdns-sd` 0.22.0 (sources below).
+
+### What was implemented and on what basis
+
+| Item | Where | Basis |
+|---|---|---|
+| The client half: one link to one Mac on a thread, dial and redial, answers `Ping` and `DeviceWhere`, one request at a time with fresh ids, events to the app, the probe after the app returns | `crates/peer-link/src/net/client.rs` | this repo: `net/node.rs`, `supervisor.rs`, `tests/phone_simulator.rs` [Certain]; [Derived] |
+| The keychain on iOS | `crates/peer-link/src/keychain.rs` (moved), feature `keychain` | `security-framework`'s password store "works on both iOS and macOS" (`SecItemAdd`, `SecItemCopyMatching`, `SecItemDelete`); Apple's keychain item documentation [Certain] |
+| Who refused a session: the responder's `Hello` before `Abort(not paired)` | `crates/peer-link/src/connection.rs` (two lines) | [Derived]: the `Hello` is a plain record whose id the Bonjour record publishes anyway |
+| Finding the Mac: `NWBrowser` in the app, not the crate's browser | `Apps/Receiver-iOS/Handoff/PeerBrowser.swift` | Apple TN3179 and the multicast entitlement page: sending IP multicast on iOS needs `com.apple.developer.networking.multicast`, which "requires permission from Apple" [Certain]; `mdns-sd` sends from raw multicast sockets [Certain, its source] |
+| Resolving a browse result: `DNSServiceResolve`, `DNSServiceGetAddrInfo` | `PeerBrowser.swift` | `dns_sd.h` of the iPhoneOS SDK (signatures) [Certain] |
+| `NSBonjourServices` entry, `NSBluetoothAlwaysUsageDescription` | `Apps/Receiver-iOS/Info.plist` | Apple's information property list pages [Certain] |
+| Layer 2: `CBCentralManager`, the one-time picker, `connect(_:options:)` with `CBConnectPeripheralOptionEnableTransportBridgingKey` | `HandoffLink.swift` (`CoreBluetoothHeadphoneLink`) | Apple's Core Bluetooth documentation (T3A's section, re-read for `connect`, `scanForPeripherals`, `retrievePeripherals`, the delegate methods) [Certain] |
+| Layer 3: the route watch, what counts as the headphones, the hint | `HandoffLink.swift` (`AudioSessionRouteWatcher`), `HandoffMove.swift` | Apple's `AVAudioSession` documentation (T3A's section, re-read) [Certain]; the name match and the eight seconds are [Derived] |
+| *Open Settings* | `HandoffView.swift` | `UIApplication.openSettingsURLString`: "launch the Settings app and display your app's custom settings" [Certain] |
+| `AVRoutePickerView` not used | `HandoffView.swift` (absence), the report | Apple's page: "a popover that displays all of the nearby AirPlay devices that can receive and play back media"; nothing about Bluetooth headphones [Certain for the page read]; whether it lists them is live-test item P7 |
+| The bindings | `crates/suite-ffi/src/handoff.rs` | this repo's `receiver.rs`, `events.rs` (UniFFI patterns) [Certain] |
+| The screen and its navigation | `HandoffView.swift`, `SettingsView.swift`, `RootView.swift` | this repo's app (form style, `SourceBrowser`, the main-actor hop pattern) [Certain] |
+
+### Sources
+
+1. Apple Developer Documentation, fetched on 2026-12-04 through the JSON
+   data endpoint of each page. [Certain]
+   - *TN3179: Understanding local network privacy*
+     (<https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy>):
+     "All Bonjour operations require local network access" (registering,
+     browsing, resolving); "If your iOS app performs multicast operations,
+     sign it with the com.apple.developer.networking.multicast
+     entitlement"; the table: "Sending a UDP multicast: yes" (the
+     entitlement is required), "Sending a UDP unicast: no"; "If your app's
+     local network usage involves registering or browsing for specific
+     Bonjour services, add a list of service types to the NSBonjourServices
+     property in your app's Info.plist"; "If an iOS app is in the
+     background and performs a local network operation while its Local
+     Network privilege is undetermined, the system denies that operation
+     without presenting the local network alert."
+   - *com.apple.developer.networking.multicast*
+     (<https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.multicast>):
+     "Your app must have this entitlement to send or receive IP multicast
+     or broadcast on iOS. ... This entitlement requires permission from
+     Apple before you can use it in your app."
+   - *NSBonjourServices*
+     (<https://developer.apple.com/documentation/bundleresources/information-property-list/nsbonjourservices>):
+     "an array of strings that represent Bonjour service types. Include
+     all service types that your app expects to use."
+   - *NSBluetoothAlwaysUsageDescription*
+     (<https://developer.apple.com/documentation/bundleresources/information-property-list/nsbluetoothalwaysusagedescription>):
+     "This key is required if your app uses the device's Bluetooth
+     interface."
+   - *AVRoutePickerView*
+     (<https://developer.apple.com/documentation/avkit/avroutepickerview>):
+     "a button that users tap to stream audio/video content to a media
+     receiver ... the system presents a popover that displays all of the
+     nearby AirPlay devices that can receive and play back media."
+   - *UIApplication.openSettingsURLString*
+     (<https://developer.apple.com/documentation/uikit/uiapplication/opensettingsurlstring>):
+     "launch the Settings app and display your app's custom settings, if
+     it has any."
+   - Core Bluetooth, re-read: `CBCentralManager` ("Before calling the
+     CBCentralManager methods, set the state of the central manager object
+     to powered on"), `connect(_:options:)` ("Establishes a local
+     connection to a peripheral." "Attempts to connect to a peripheral
+     don't time out."), `scanForPeripherals(withServices:options:)` ("If
+     the serviceUUIDs parameter is nil, this method returns all discovered
+     peripherals"), `retrievePeripherals(withIdentifiers:)`,
+     `CBCentralManagerDelegate`, and the delegate methods for a discovered
+     peripheral ("You must retain a local copy of the peripheral if you
+     want to perform commands on it"), a connection, a failed connection
+     and a disconnection. `CBConnectPeripheralOptionEnableTransportBridgingKey`
+     as quoted in the T3A section.
+   - AVFAudio, re-read: `AVAudioSession.routeChangeNotification`,
+     `AVAudioSession.currentRoute`, `AVAudioSessionPortDescription` ("a
+     Bluetooth device supporting the Advanced Audio Distribution Profile
+     (A2DP)"), `AVAudioSession.RouteChangeReason`.
+   - Security framework: `SecItemAdd(_:_:)` and `SecItemCopyMatching(_:_:)`
+     (the dictionary of a password item: class, attributes, data).
+   - `NWBrowser` (page without text; the framework's Swift interface in the
+     SDK was read for `NWBrowser.Result`, `NWTXTRecord`).
+2. iPhoneOS 27.2 SDK, read locally in Xcode. [Certain]
+   - `usr/include/dns_sd.h`: `DNSServiceResolve`, `DNSServiceGetAddrInfo`
+     (`kDNSServiceProtocol_IPv4 | kDNSServiceProtocol_IPv6`),
+     `DNSServiceSetDispatchQueue`, `DNSServiceRefDeallocate`,
+     `kDNSServiceFlagsMoreComing`; the callbacks' exact parameters as the
+     Swift importer reports them.
+   - `Network.framework`'s Swift interface: `NWTXTRecord` and its `Entry`
+     (`data`), `NWBrowser.Descriptor.bonjourWithTXTRecord`.
+   - `CoreBluetooth.framework/Headers/CBCentralManagerConstants.h`:
+     `CBConnectPeripheralOptionEnableTransportBridgingKey`, as in T3A.
+3. Crates in the local cargo registry, read for what they do. [Certain]
+   - `security-framework` 3.7.0: `src/passwords.rs` ("Support for password
+     entries in the keychain. Works on both iOS and macOS"), `src/lib.rs`
+     and `src/item.rs` (which parts are macOS-only: none of those used).
+   - `mdns-sd` 0.22.0: `src/service_daemon.rs` (its own mDNS responder on
+     UDP 5353 over `mio` and `socket2` sockets).
+4. This repository: `docs/phone-handoff.md`,
+   `docs/reports/m8-phone-handoff-report.md`, `docs/clean-room.md`,
+   `apple/mac-audio-bridge/docs/rust-engine.md`; `crates/peer-link`
+   (`net/node.rs`, `supervisor.rs`, `connection.rs`, `link.rs`,
+   `tests/phone_simulator.rs`, the node tests' "phone" helpers),
+   `crates/suite-ffi` (`receiver.rs`, `events.rs`, `types.rs`),
+   `crates/discovery`; the app's `SourcesModel.swift`,
+   `SourceBrowser.swift`, `RustPlaybackEngine.swift`,
+   `ControlClient.swift`, `SettingsView.swift`; the strings of the Mac's
+   Devices area (`apps/desktop-gpui/src/core/devices_area.rs`: "Pair a
+   Mac"), for the pairing instructions; `.github/workflows/ci.yml`,
+   `scripts/`. [Certain]
+5. Bluetooth SIG material as in T3A, recalled and not reopened. [Likely]
+
+### What was run to decide how to find the Mac
+
+`cargo check -p discovery --features mdns --target aarch64-apple-ios`
+compiles: the crate's browse is not kept from iOS by the compiler. It is
+kept at runtime by the multicast entitlement (source 1), which this app
+does not have and which Apple grants per app. That, and the app's existing
+browse for its Macs (`SourceBrowser`, `NWBrowser`), decided for Swift.
+
+### Searches run (to find the Apple pages)
+
+1. "developer.apple.com documentation bundle resources information
+   property list nsbonjourservices local network privacy"
+2. "developer.apple.com multicast networking entitlement
+   com.apple.developer.networking.multicast iOS raw sockets NWBrowser
+   exempt"
+3. "developer.apple.com documentation avkit avroutepickerview bluetooth
+   headphones route picker"
+
+Only Apple pages in the results were opened.
+
+### Review rounds
+
+One review round followed (the client counted silence as "heard", so it
+never pinged or dropped a dead link; a call could give up on a queued
+request that was sent after all; the Mac's answer could reach the app
+before the request it answers). No source was consulted for the fixes:
+each is a decision of this repository, marked [Derived] in
+`docs/phone-handoff.md`, section 10.2, and has a test that fails without
+it.
+
+### Statement on sources
+
+The iPhone side is built from Apple's public documentation, the SDK
+headers and this repository's own protocol and code. No code, design or
+text of a device-switching product was consulted.

@@ -1,6 +1,9 @@
-//! Pairing keys in the macOS keychain: generic password items, service
-//! `audio-suite.peer-link`, account `peer:<hex id>` (record) and `self`
-//! (own peer id). `docs/m8-spec.md`, section 5.3.
+//! Pairing keys in the Apple keychain (the login keychain on macOS, the
+//! keychain on iOS): generic password items, service `audio-suite.peer-link`,
+//! account `peer:<hex id>` (record) and `self` (own peer id).
+//! `docs/m8-spec.md`, section 5.3. Security.framework only, so that it
+//! compiles for iOS too (feature `keychain`); the macOS module re-exports
+//! it.
 
 use crate::store::{KeyStore, PeerRecord, StoreError};
 use crate::PeerId;
@@ -29,7 +32,8 @@ impl<B: KeychainBackend> KeychainStore<B> {
 }
 
 impl KeychainStore<SystemKeychain> {
-    /// The login keychain, service [`KEYCHAIN_SERVICE`].
+    /// The system keychain (the login keychain on macOS), service
+    /// [`KEYCHAIN_SERVICE`].
     pub fn system() -> Self {
         Self::new(SystemKeychain { service: KEYCHAIN_SERVICE.to_owned() })
     }
