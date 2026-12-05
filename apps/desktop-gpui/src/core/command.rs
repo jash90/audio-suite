@@ -264,6 +264,19 @@ impl CommandKind {
 }
 
 impl Command {
+    /// What the title bar's send toggle (and its key) runs: the commands
+    /// its spinner stands for.
+    pub fn is_send_toggle(&self) -> bool {
+        matches!(
+            self,
+            Command::ToggleSending
+                | Command::StartSending
+                | Command::StopSending
+                | Command::UseIphoneOutput
+                | Command::SwitchBackOutput
+        )
+    }
+
     pub fn kind(&self) -> CommandKind {
         match self {
             Command::ToggleSending => CommandKind::ToggleSending,

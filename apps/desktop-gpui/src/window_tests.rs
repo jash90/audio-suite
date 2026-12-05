@@ -219,6 +219,31 @@ fn driver_actions_open_a_confirmation_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_header_stays_put_while_an_app_volume_change_runs(cx: &mut TestAppContext) {
+    // The title bar is right-aligned: anything that widens the send toggle
+    // (its spinner) moves the Filter field. Only the toggle's own commands
+    // may show the spinner.
+    let o = open(cx, LookId::CommandCentre);
+    let filter_x = |cx: &mut TestAppContext| {
+        cx.update_window(o.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find_by_label("Filter the list").expect("the Filter field").bounds().origin.x
+        })
+        .unwrap()
+    };
+    let resting = filter_x(cx);
+    let volume = crate::core::apps_area::AppAction::SetVolume { key: "com.example.player".into(), name: "Test Player".into(), volume: 0.4 };
+    o.model.update(cx, |m, cx| m.run(Command::App(volume), cx));
+    assert!(o.model.read_with(cx, |m, _| m.busy()), "the volume command is still running");
+    assert_eq!(filter_x(cx), resting, "an app's volume does not move the Filter field");
+    cx.run_until_parked();
+    // The check sees the spinner when it is there: the toggle's own command.
+    o.model.update(cx, |m, cx| m.run(Command::ToggleSending, cx));
+    assert_ne!(filter_x(cx), resting, "the toggle's spinner widens the button");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
 fn controls_have_accessible_names(cx: &mut TestAppContext) {
     let o = open(cx, LookId::CommandCentre);
     run(cx, &o.model, Command::Navigate(Area::Send));

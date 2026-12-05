@@ -132,7 +132,7 @@ impl CoreAudioTap {
         let tap_uid = unsafe { tap.description.UUID().UUIDString() };
         let output_uid = NSString::from_str(&request.output.uid);
         let aggregate_uid = NSString::from_str(&format!("{AGGREGATE_UID_PREFIX}{}.{instance}", std::process::id()));
-        let aggregate_name = NSString::from_str(&format!("Audio Suite app audio {instance}"));
+        let aggregate_name = NSString::from_str(&format!("{}{instance}", crate::AGGREGATE_NAME_PREFIX));
         let yes = NSNumber::new_bool(true);
         let no = NSNumber::new_bool(false);
         let sub_device = dictionary(&[(kAudioSubDeviceUIDKey, &output_uid)]);

@@ -33,6 +33,18 @@ pub use view::{AppRow, AppsView};
 /// Message of every command on a platform without per-app audio.
 pub const UNSUPPORTED: &str = "per-app volume needs macOS 14.2 or later";
 
+/// Name prefix of the aggregate device each tap gets ("Audio Suite app audio 0", ...). The
+/// aggregates are private, which hides them from other processes but not from this one: its
+/// own device lists (cpal's included) show them, so a device picker of this app filters them
+/// out with [`is_own_aggregate_device`].
+pub const AGGREGATE_NAME_PREFIX: &str = "Audio Suite app audio ";
+
+/// Whether a device of this name is one of this crate's tap aggregates (never a device to
+/// capture, play to or offer).
+pub fn is_own_aggregate_device(name: &str) -> bool {
+    name.starts_with(AGGREGATE_NAME_PREFIX)
+}
+
 /// What [`AppAudio`] drives: a running [`service::AppAudioService`] (or a test double).
 pub trait Stage: Send {
     fn view(&self) -> AppsView;

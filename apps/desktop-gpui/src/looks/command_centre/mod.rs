@@ -59,7 +59,9 @@ pub(crate) struct Frame {
     pub feed: ActivityFeed,
     pub permission: Option<PermissionVm>,
     pub loaded: bool,
-    pub busy: bool,
+    /// The send toggle's own command is running. Only that: the spinner
+    /// widens the button and shifts the header (see `AppModel::toggle_busy`).
+    pub toggle_busy: bool,
 }
 
 pub struct CommandCentre {
@@ -250,7 +252,7 @@ impl CommandCentre {
             feed: m.feed().clone(),
             permission: permission_vm(m.snapshot()),
             loaded: m.loaded(),
-            busy: m.busy(),
+            toggle_busy: m.toggle_busy(),
         }
     }
 
@@ -294,7 +296,7 @@ impl CommandCentre {
             .child(
                 self.command_button("title-toggle", format!("{}  {toggle_keys}", f.send.toggle_label), f.send.toggle_command.clone())
                     .primary()
-                    .loading(f.busy)
+                    .loading(f.toggle_busy)
                     .disabled(!f.send.toggle_enabled)
                     .accessibility_label(f.send.toggle_label.clone()),
             )
