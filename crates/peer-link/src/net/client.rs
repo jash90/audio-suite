@@ -888,8 +888,9 @@ impl Worker {
                 let now = inner.now_ms();
                 self.sup.as_mut().expect("set_mac made the supervisor").set_addresses(addresses, now);
                 self.adopt(inner, record, link, now);
-                let _ = reply.send(Ok(()));
+                // The state first: a call right after this one sees it.
                 self.sync_state(inner);
+                let _ = reply.send(Ok(()));
             }
             Command::Session { peer, link, reply } => {
                 let now = inner.now_ms();
@@ -898,12 +899,13 @@ impl Worker {
                     let mut link = link;
                     let _ = link.send(&Message::Bye);
                     link.close();
+                    self.sync_state(inner);
                     let _ = reply.send(Err(ClientError::NotPaired));
                 } else {
                     self.adopt(inner, peer, link, now);
+                    self.sync_state(inner);
                     let _ = reply.send(Ok(()));
                 }
-                self.sync_state(inner);
             }
             Command::Dialed { expected, outcome, session_at_start } => {
                 // The Mac was replaced or forgotten while the dial ran.
@@ -955,8 +957,10 @@ impl Worker {
                     shared.devices = Vec::new();
                     shared.devices_problem = None;
                 }
-                let _ = reply.send(result);
+                // The state first: a request right after `forget` returns
+                // must see "not paired", not the session that just ended.
                 self.sync_state(inner);
+                let _ = reply.send(result);
             }
             Command::Wake => self.wake(inner),
         }
@@ -1192,6 +1196,7 @@ impl Worker {
         while index < self.queue.len() {
             let refusal = match (&self.session, self.forgotten) {
                 (_, true) => Some(ClientError::Refused(Reason::NotPaired)),
+                (None, _) if self.mac.is_none() => Some(ClientError::NotPaired),
                 (Some(session), _) if session.version < PHONE_HANDOFF_VERSION => {
                     Some(ClientError::NeedsUpdate { version: session.version })
                 }

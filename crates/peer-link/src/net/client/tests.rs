@@ -731,6 +731,11 @@ fn forget_closes_the_session_and_removes_the_pairing() {
     client.set_addresses(mac.addr());
     recorder.wait("online", |e| is_state(e, ConnectionState::Online { version: PROTOCOL_VERSION }));
     client.forget().unwrap();
+    // Right after `forget` returns, a request sees "not paired" (not the
+    // session that just ended, which would make it wait and fail later).
+    let asked = Instant::now();
+    assert_eq!(client.list_devices(), Err(ClientError::NotPaired));
+    assert!(asked.elapsed() < Duration::from_millis(500), "refused at once");
     assert!(store.peers().unwrap().is_empty());
     assert_eq!(
         client.snapshot(),
