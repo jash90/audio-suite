@@ -89,7 +89,7 @@ final class FakeHandoffClient: HandoffClientProtocol, @unchecked Sendable {
     func list() throws {
         try check()
         record("list")
-        let devices = lock.withLock { devices }
+        let devices = lock.withLock { self.devices }
         onEvent?(.devices(problem: nil, devices: devices))
     }
 
