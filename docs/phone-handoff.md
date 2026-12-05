@@ -647,6 +647,18 @@ The steps and expected results of the live test are in
   out does not. The phone leaves "forgotten" when the Mac shows up at
   other addresses than the ones it refused at (the same ones gone and
   back do not count), and asks once more.
+- **A move the phone heard nothing more about ends on the phone** 130 s
+  after the Mac let go (four hold-off windows and a margin): the Mac's
+  last word (window over, back on the Mac) can be lost with the link,
+  and a report after the hold-off is ignored. A move still open then
+  ends as "window over"; one the user gave up on, as "the Mac did not
+  answer". A reconnect list that shows the device on the Mac ends a
+  given-up move too. After any move or take-back the app reads the list
+  again (the Mac sends it only when asked), and a final event that comes
+  after a timed-out `Failed` replaces that status line.
+- **A dial that fails after a newer session came up is ignored**: its
+  refusal is older than that session (one that reached the Mac just
+  before a pairing, say) and must not mark the new session forgotten.
 - **The hint comes eight seconds after the Mac let go**, not after a fixed
   number of seconds after the tap, and only while the Mac keeps the device
   away. *Open Settings* opens the Settings app at the app's own page

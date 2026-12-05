@@ -207,8 +207,8 @@ pub struct ClientSnapshot {
 /// failed; the Mac's answers arrive as events. A session replaces an older
 /// one, and a pairing replaces the Mac that was paired before.
 ///
-/// The client keeps the listener until `shutdown`, so a listener that holds
-/// the client forms a cycle that `shutdown` breaks.
+/// The client keeps the listener until its thread ends (`shutdown`), so a
+/// listener that holds the client forms a cycle that `shutdown` breaks.
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<Inner>,
@@ -816,6 +816,9 @@ fn run(inner: Arc<Inner>, mut worker: Worker, rx: Receiver<Command>) {
     *lock(&inner.tx) = None;
     drain(&inner, &mut worker, &rx);
     worker.finish();
+    // The thread is over: let go of the listener, so one that holds the
+    // client does not keep it alive.
+    *lock(&inner.listener) = None;
 }
 
 fn drain(inner: &Arc<Inner>, worker: &mut Worker, rx: &Receiver<Command>) {
@@ -926,6 +929,11 @@ impl Worker {
                         link.close();
                     }
                     Ok((peer, link)) => self.adopt(inner, peer, link, now),
+                    Err(_) if dial_is_stale(session_at_start, self.session.as_ref().map(|s| s.serial)) => {
+                        // A session came up while this dial ran (a pairing,
+                        // say): its refusal is older than that session and
+                        // says nothing about it.
+                    }
                     Err(DialFailure { reason, error, answered }) => {
                         if let Some(sup) = self.sup.as_mut() {
                             sup.dial_failed(now);

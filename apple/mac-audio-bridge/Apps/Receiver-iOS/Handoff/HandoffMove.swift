@@ -108,6 +108,10 @@ struct HandoffMove: Equatable, Identifiable {
     var phase: MovePhase
     /// When the hint is due: a few seconds after the Mac let go.
     var hintDueAt: Date?
+    /// When the Mac's hold-off is over whatever happened (it never lasts
+    /// longer than four windows): a move still open then lost the Mac's
+    /// last word with the link, and ends here.
+    var overAt: Date?
     /// Layer 2 was started for this move.
     var linkTried = false
     /// The headphones became the route before the Mac confirmed the
@@ -177,6 +181,10 @@ enum HandoffOperation: Equatable {
 struct MoveCoordinator {
     /// Seconds after the Mac let go until the hint appears.
     var hintDelay: TimeInterval
+    /// Seconds after the Mac let go until a move that heard nothing more
+    /// ends anyway: the Mac's longest hold-off (four 30 s windows, see
+    /// `HOLD_OFF_MAX_WINDOWS` in `peer-link`) and a margin.
+    var holdOffLimit: TimeInterval
 
     /// The operation in progress.
     private(set) var active: HandoffOperation?
@@ -184,8 +192,9 @@ struct MoveCoordinator {
     /// the device.
     private(set) var lastOutcome: [String: HandoffOperation] = [:]
 
-    init(hintDelay: TimeInterval = 8) {
+    init(hintDelay: TimeInterval = 8, holdOffLimit: TimeInterval = 130) {
         self.hintDelay = hintDelay
+        self.holdOffLimit = holdOffLimit
     }
 
     var busy: Bool { active != nil }
@@ -239,9 +248,15 @@ struct MoveCoordinator {
         return effects
     }
 
-    /// The hint is due.
+    /// The hint is due, or the Mac's hold-off is over by now.
     mutating func tick(now: Date) -> [MoveEffect] {
-        guard case .move(var move) = active, move.phase == .waiting, let due = move.hintDueAt, now >= due else { return [] }
+        guard case .move(var move) = active else { return [] }
+        if let over = move.overAt, now >= over, !move.phase.isOver {
+            // The Mac's last word (window over, back on the Mac) was lost
+            // with the link: the move cannot be open any more.
+            return end(move, phase: move.phase == .gaveUp ? .unanswered : .holdOffEnded)
+        }
+        guard move.phase == .waiting, let due = move.hintDueAt, now >= due else { return [] }
         move.phase = .hint
         active = .move(move)
         return []
@@ -257,6 +272,9 @@ struct MoveCoordinator {
                 if move.phase == .asking {
                     move.phase = .waiting
                     move.hintDueAt = now.addingTimeInterval(hintDelay)
+                }
+                if move.overAt == nil {
+                    move.overAt = now.addingTimeInterval(holdOffLimit)
                 }
                 // Layer 2 runs from the moment the Mac let go, for a move
                 // that still wants the headphones.
@@ -316,9 +334,37 @@ struct MoveCoordinator {
     /// The link came back and the Mac's fresh list says where things are:
     /// the device is on the Mac again, so it will not come here.
     mutating func reconnected(devices: [HandoffDevice]) -> [MoveEffect] {
-        guard case .move(var move) = active, move.phase == .waiting || move.phase == .hint else { return [] }
+        guard case .move(let move) = active, move.phase == .waiting || move.phase == .hint || move.phase == .gaveUp else { return [] }
         guard devices.first(where: { $0.id == move.deviceID })?.connected == true else { return [] }
         return end(move, phase: .backOnMac)
+    }
+
+    /// A final answer to a request that already ended with a timed-out
+    /// call: the Mac's call returned late, and the last event of a request
+    /// is the one that counts. True when it changed that status line.
+    mutating func lateEvent(request: String, event: HandoffDeviceEvent, reason: HandoffReason?) -> Bool {
+        guard let (deviceID, operation) = lastOutcome.first(where: { $0.value.request == request }) else { return false }
+        switch operation {
+        case .takeBack(var back) where back.phase == .failed(.timeout):
+            switch event {
+            case .connected: back.phase = .connected
+            case .failed: back.phase = .failed(reason ?? .deviceError)
+            default: return false
+            }
+            lastOutcome[deviceID] = .takeBack(back)
+        case .move(var move) where move.phase == .failed(.timeout):
+            switch event {
+            case .holdOffEnded: move.phase = .holdOffEnded
+            case .backOnMac: move.phase = .backOnMac
+            case .nowhere: move.phase = .nowhere
+            case .failed: move.phase = .failed(reason ?? .deviceError)
+            default: return false
+            }
+            lastOutcome[deviceID] = .move(move)
+        default:
+            return false
+        }
+        return true
     }
 
     /// Forgets the status line of a device.

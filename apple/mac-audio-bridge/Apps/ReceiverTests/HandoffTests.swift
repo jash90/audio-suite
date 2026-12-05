@@ -481,6 +481,71 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
         }
     }
 
+    @Test func aMoveWhoseLastWordWasLostEndsOnceTheMacsHoldOffIsOver() {
+        // Waiting (or the hint): the window's end was lost with the link.
+        var coordinator = waiting()
+        #expect(coordinator.tick(now: origin.addingTimeInterval(129)) == [])
+        #expect(phase(coordinator) == .hint)
+        #expect(coordinator.tick(now: origin.addingTimeInterval(130)) == [.cancelLink, .unwatchRoute])
+        #expect(coordinator.active == nil)
+        if case .move(let move)? = coordinator.lastOutcome[headphones.id] {
+            #expect(move.phase == .holdOffEnded)
+        } else {
+            Issue.record("no outcome")
+        }
+
+        // Gave up, and the Mac's answer to the report never came.
+        var gaveUp = waiting()
+        _ = gaveUp.giveUp()
+        #expect(gaveUp.tick(now: origin.addingTimeInterval(130)) == [.cancelLink, .unwatchRoute])
+        if case .move(let move)? = gaveUp.lastOutcome[headphones.id] {
+            #expect(move.phase == .unanswered)
+        } else {
+            Issue.record("no outcome")
+        }
+
+        // Before the Mac let go the client's own wait ends the request.
+        var asking = MoveCoordinator()
+        _ = asking.startMove(request: "r1", deviceID: headphones.id, deviceName: headphones.name)
+        #expect(asking.tick(now: origin.addingTimeInterval(1_000)) == [])
+        #expect(phase(asking) == .asking)
+    }
+
+    @Test func aGiveUpEndsWhenTheListShowsThemOnTheMacAgain() {
+        var coordinator = waiting()
+        _ = coordinator.giveUp()
+        #expect(coordinator.reconnected(devices: [headphones]) == [.cancelLink, .unwatchRoute])
+        if case .move(let move)? = coordinator.lastOutcome[headphones.id] {
+            #expect(move.phase == .backOnMac)
+        } else {
+            Issue.record("no outcome")
+        }
+    }
+
+    @Test func aLateAnswerAfterATimedOutCallIsTheOneThatCounts() {
+        var coordinator = MoveCoordinator()
+        _ = coordinator.startTakeBack(request: "b1", deviceID: speaker.id, deviceName: speaker.name)
+        _ = coordinator.deviceEvent(request: "b1", event: .failed, reason: .timeout)
+        let counted = coordinator.lateEvent(request: "b1", event: .connected, reason: nil)
+        #expect(counted)
+        if case .takeBack(let back)? = coordinator.lastOutcome[speaker.id] {
+            #expect(back.phase == .connected)
+        } else {
+            Issue.record("no outcome")
+        }
+        // Only after a timeout, and only for that request.
+        let again = coordinator.lateEvent(request: "b1", event: .failed, reason: .busy)
+        let other = coordinator.lateEvent(request: "other", event: .connected, reason: nil)
+        #expect(!again)
+        #expect(!other)
+
+        var refused = MoveCoordinator()
+        _ = refused.startTakeBack(request: "b2", deviceID: speaker.id, deviceName: speaker.name)
+        _ = refused.deviceEvent(request: "b2", event: .failed, reason: .notPaired)
+        let afterRefusal = refused.lateEvent(request: "b2", event: .connected, reason: nil)
+        #expect(!afterRefusal)
+    }
+
     @Test func theStatusLinesNameTheDeviceAndTheReason() {
         let move = HandoffMove(request: "r", deviceID: headphones.id, deviceName: headphones.name, phase: .failed(.notHolder))
         #expect(HandoffModel.text(move) == "The Mac could not move “Test Headphones”: it is not connected on the Mac.")
@@ -548,6 +613,8 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
             Issue.record("no outcome")
         }
         #expect(model.operation == nil)
+        // The Mac sends its devices only when asked: the list is read again.
+        await eventually("the list after the move") { client.recorded.filter { $0 == "list" }.count == 2 }
     }
 
     @Test func anAnswerThatArrivesBeforeTheCallReturnsStillEndsTheMove() async {

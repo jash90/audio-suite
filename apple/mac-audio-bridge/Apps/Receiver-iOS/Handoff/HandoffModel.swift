@@ -434,6 +434,10 @@ final class HandoffModel: ObservableObject, Sendable {
         case .deviceEvent(let request, let device, let event, let reason):
             logger.debug("handoff: \(event == .failed ? "failed" : "event", privacy: .public) for a request")
             guard coordinator.has(request: request) else {
+                if coordinator.lateEvent(request: request, event: event, reason: reason) {
+                    publish()
+                    return
+                }
                 return keep(.deviceEvent(request: request, device: device, event: event, reason: reason))
             }
             apply(coordinator.deviceEvent(request: request, event: event, reason: reason))
@@ -484,9 +488,20 @@ final class HandoffModel: ObservableObject, Sendable {
         publish()
     }
 
+    /// Shows the coordinator's state. Assigns only what changed (the tick
+    /// calls this every 400 ms), and reads the list again once an operation
+    /// ended: the Mac sends its devices only when asked.
     private func publish() {
-        operation = coordinator.active
-        outcomes = coordinator.lastOutcome
+        let ended = operation != nil && coordinator.active == nil
+        if operation != coordinator.active {
+            operation = coordinator.active
+        }
+        if outcomes != coordinator.lastOutcome {
+            outcomes = coordinator.lastOutcome
+        }
+        if ended {
+            refresh()
+        }
     }
 
     private func startRouteWatch() {

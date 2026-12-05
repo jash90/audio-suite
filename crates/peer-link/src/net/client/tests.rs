@@ -1155,3 +1155,32 @@ fn the_same_addresses_in_another_order_are_not_somewhere_else() {
     assert!(!same_addresses(&[a, b], &[a, c]));
     assert!(!same_addresses(&[a], &[a, c]));
 }
+
+#[test]
+fn a_refusal_from_a_dial_older_than_the_session_does_not_forget_it() {
+    let (mac, store, _key) = pre_paired(vec![headphones(true)], PROTOCOL_VERSION);
+    let (client, recorder) = phone(store, 12);
+    client.set_addresses(mac.addr());
+    let online = ConnectionState::Online { version: PROTOCOL_VERSION };
+    recorder.wait("online", |e| is_state(e, online));
+    // A dial that began before this session (none existed then) comes back
+    // refused, as one would that reached the Mac just before a pairing.
+    client
+        .inner
+        .send(Command::Dialed {
+            expected: MAC,
+            outcome: Err(DialFailure {
+                reason: "peer aborted: not paired".into(),
+                error: Some(Error::Aborted(Reason::NotPaired)),
+                answered: Some(MAC),
+            }),
+            session_at_start: None,
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(client.snapshot().link, online, "the session that came up meanwhile stays");
+    assert_eq!(client.snapshot().last_error, None);
+    assert!(client.list_devices().is_ok(), "requests still go out");
+    client.shutdown();
+    mac.node.shutdown();
+}
