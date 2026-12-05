@@ -389,12 +389,21 @@ impl MediaLink {
         match message {
             ControlMessage::Hello(hello) if has_hello => self.relay.hello(phone_budget(id, hello)),
             ControlMessage::Media(command) => {
-                if let Some((command, is_playing)) = self.relay.media(*command, has_hello) {
-                    self.system.perform(command, is_playing);
+                if has_hello {
+                    self.perform(*command);
                 }
                 Vec::new()
             }
             _ => Vec::new(),
+        }
+    }
+
+    /// Carries out `command` on this computer's player, with the current
+    /// play state: a phone's `media` after its hello, or a button of this
+    /// computer's own window (no phone needed).
+    pub fn perform(&mut self, command: MediaCommand) {
+        if let Some((command, is_playing)) = self.relay.media(command, true) {
+            self.system.perform(command, is_playing);
         }
     }
 
@@ -936,6 +945,9 @@ mod tests {
         assert!(link.message(1, &ControlMessage::Media(MediaCommand::Pause), true).is_empty());
         link.message(4, &ControlMessage::Media(MediaCommand::NextTrack), false);
         assert_eq!(*fake.performed.lock().unwrap(), vec![(MediaCommand::Pause, Some(true))]);
+        // This computer's own buttons need no phone.
+        link.perform(MediaCommand::PreviousTrack);
+        assert_eq!(fake.performed.lock().unwrap().last(), Some(&(MediaCommand::PreviousTrack, Some(true))));
         // Other messages are not its business.
         assert!(link.message(1, &ControlMessage::SetMuted(true), true).is_empty());
         drop(link);

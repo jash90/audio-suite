@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use bridge_engine::sender_internet::TailscaleState;
 use bridge_engine::sender_service::{MediaStatus, SenderSelection, SenderStatus};
-use bridge_proto::media::NowPlayingInfo;
+use bridge_proto::media::{MediaCommand, NowPlayingInfo};
 use bridge_proto::quality::StreamPath;
 use bridge_proto::selection::LivenessState;
 
@@ -185,6 +185,9 @@ impl Engine for FakeEngine {
         if let LocalCommand::SelectReceiver(name) = command {
             self.selection.send(|ticket| SelectionChange::Pick(name, ticket));
         }
+    }
+    fn sender_media(&mut self, command: MediaCommand) {
+        self.calls.push(format!("sender_media {command:?}"));
     }
     fn sender_choose_host(&mut self, address: Option<std::net::SocketAddr>) {
         self.calls.push(format!("sender_choose_host {address:?}"));
@@ -1335,6 +1338,30 @@ fn the_tap_rate_follows_the_frame_count() {
     assert_eq!(core.state().sender.tap_frames_per_second, 48_000.0, "it moves again");
     core.stop_sender();
     assert_eq!(core.state().sender.tap_frames_per_second, 0.0, "not sending: no rate");
+}
+
+#[test]
+fn now_playing_buttons_reach_the_running_senders_media_system() {
+    let (mut core, _, _) = core();
+    core.start_sending(None).unwrap();
+    core.media_command(MediaCommand::PreviousTrack).unwrap();
+    core.media_command(MediaCommand::Pause).unwrap();
+    core.media_command(MediaCommand::Play).unwrap();
+    core.media_command(MediaCommand::NextTrack).unwrap();
+    assert_eq!(
+        core.engine().calls[1..],
+        ["sender_media PreviousTrack", "sender_media Pause", "sender_media Play", "sender_media NextTrack"]
+    );
+}
+
+#[test]
+fn now_playing_buttons_are_refused_without_a_sender_or_with_media_control_off() {
+    let (mut core, _, _) = core();
+    assert!(core.media_command(MediaCommand::NextTrack).unwrap_err().contains("Nothing to control"));
+    core.set_media_control(false).unwrap();
+    core.start_sending(None).unwrap();
+    assert!(core.media_command(MediaCommand::NextTrack).unwrap_err().contains("Media control is off"));
+    assert!(!core.engine().calls.iter().any(|c| c.starts_with("sender_media")), "{:?}", core.engine().calls);
 }
 
 #[test]

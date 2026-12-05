@@ -13,6 +13,7 @@ use crate::core::devices_area::HandoffAction;
 use crate::core::look_id::LookId;
 use crate::core::settings_area::PreferenceAction;
 use crate::core::view_model::Snapshot;
+use bridge_proto::media::MediaCommand;
 use suite_desktop_core::driver::DriverState;
 
 /// The app's areas, independent of how a look lays them out.
@@ -82,6 +83,9 @@ pub enum Command {
     SetSendVolume(f32),
     ToggleMute,
     SetMediaControl(bool),
+    /// Previous, play / pause or next for this Mac's player (the Now
+    /// Playing card's buttons; the commands the phone sends).
+    Media(MediaCommand),
     /// Write the sender's stats and event JSONL files (from the next start).
     SetStatsLog(bool),
     RefreshDevices,
@@ -158,6 +162,7 @@ pub enum CommandKind {
     SetSendVolume,
     ToggleMute,
     SetMediaControl,
+    Media,
     SetStatsLog,
     RefreshDevices,
     SetFollowOutput,
@@ -197,7 +202,7 @@ pub enum CommandKind {
 }
 
 impl CommandKind {
-    pub const ALL: [CommandKind; 45] = [
+    pub const ALL: [CommandKind; 46] = [
         CommandKind::ToggleSending,
         CommandKind::StartSending,
         CommandKind::StopSending,
@@ -207,6 +212,7 @@ impl CommandKind {
         CommandKind::SetSendVolume,
         CommandKind::ToggleMute,
         CommandKind::SetMediaControl,
+        CommandKind::Media,
         CommandKind::SetStatsLog,
         CommandKind::RefreshDevices,
         CommandKind::SetFollowOutput,
@@ -288,6 +294,7 @@ impl Command {
             Command::SetSendVolume(_) => CommandKind::SetSendVolume,
             Command::ToggleMute => CommandKind::ToggleMute,
             Command::SetMediaControl(_) => CommandKind::SetMediaControl,
+            Command::Media(_) => CommandKind::Media,
             Command::SetStatsLog(_) => CommandKind::SetStatsLog,
             Command::RefreshDevices => CommandKind::RefreshDevices,
             Command::SetFollowOutput(_) => CommandKind::SetFollowOutput,
@@ -338,6 +345,7 @@ impl Command {
             | CommandKind::SetSendVolume
             | CommandKind::ToggleMute
             | CommandKind::SetMediaControl
+            | CommandKind::Media
             | CommandKind::SetStatsLog
             | CommandKind::RefreshDevices
             | CommandKind::SetFollowOutput
@@ -430,6 +438,11 @@ impl Command {
             Command::ToggleMute => "Mute or unmute the stream".into(),
             Command::SetMediaControl(true) => "Let the phone control this Mac's player".into(),
             Command::SetMediaControl(false) => "Stop the phone controlling this Mac's player".into(),
+            Command::Media(MediaCommand::Play) => "Play".into(),
+            Command::Media(MediaCommand::Pause) => "Pause".into(),
+            Command::Media(MediaCommand::TogglePlayPause) => "Play or pause".into(),
+            Command::Media(MediaCommand::NextTrack) => "Next track".into(),
+            Command::Media(MediaCommand::PreviousTrack) => "Previous track".into(),
             Command::SetStatsLog(true) => "Write the stream's stats log".into(),
             Command::SetStatsLog(false) => "Stop writing the stream's stats log".into(),
             Command::RefreshDevices => "Look for devices again".into(),
@@ -611,6 +624,7 @@ pub fn palette_entries(snapshot: &Snapshot, current_look: LookId) -> Vec<Palette
         )
         .keywords(&["media", "now playing", "play", "pause"]),
     );
+    crate::core::now_playing::palette_entries(snapshot, &mut out);
     let stats_log = ui.settings.stats_log;
     out.push(
         entry(

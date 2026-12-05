@@ -90,6 +90,17 @@ fn the_toggle_stops_and_starts_the_automatic_sender_and_is_saved() {
 }
 
 #[test]
+fn now_playing_buttons_work_while_the_automatic_sender_waits() {
+    let (mut core, _) = core_with(BridgeOutput::Present, Settings::default());
+    core.launch();
+    // The output is not the bridge: nothing streams, but the sender (and
+    // its media system) runs.
+    assert!(core.state().sender.follow.is_some_and(|f| !f.output_is_ours));
+    core.media_command(MediaCommand::TogglePlayPause).unwrap();
+    assert_eq!(core.engine().calls.last().unwrap(), "sender_media TogglePlayPause");
+}
+
+#[test]
 fn manual_sender_commands_are_refused_in_automatic_mode() {
     let (mut core, store) = core_with(BridgeOutput::Present, Settings::default());
     core.launch();

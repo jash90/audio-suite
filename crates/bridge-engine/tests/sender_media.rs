@@ -152,3 +152,39 @@ fn now_playing_reaches_the_phone_and_media_commands_reach_the_system() {
     client.stop();
     service.stop();
 }
+
+#[test]
+fn this_computers_buttons_reach_the_system_without_a_phone() {
+    let (_browse_tx, browse_rx) = mpsc::channel::<BrowseEvent>();
+    let identity =
+        SenderIdentity { source_id: "LOOPBACK-LOCAL-MEDIA".into(), name: "Loopback Sender".into(), output_device_name: None };
+    let mut config = SenderServiceConfig::new(identity);
+    config.control_port = 0;
+    let media = FakeMedia::default();
+    let service = SenderService::start_with_media(
+        config,
+        Box::new(ToneSource::new()),
+        browse_rx,
+        Arc::new(SystemClock::new()),
+        Some(Box::new(media.clone())),
+    )
+    .unwrap();
+    wait_for("the media system to start", || media.events.lock().unwrap().is_some());
+    media.report("Local", true, bridge_engine::unix_timestamp());
+    wait_for("the media status", || service.status().media.is_some_and(|m| m.now_playing.is_some()));
+    // No phone connected: the commands still reach the player, with the
+    // play state.
+    service.media(MediaCommand::Pause);
+    service.media(MediaCommand::NextTrack);
+    service.media(MediaCommand::PreviousTrack);
+    wait_for("the three commands", || media.performed.lock().unwrap().len() == 3);
+    assert_eq!(
+        *media.performed.lock().unwrap(),
+        vec![
+            (MediaCommand::Pause, Some(true)),
+            (MediaCommand::NextTrack, Some(true)),
+            (MediaCommand::PreviousTrack, Some(true)),
+        ]
+    );
+    service.stop();
+}

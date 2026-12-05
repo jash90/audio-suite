@@ -1,12 +1,14 @@
-//! The Now Playing card: the artwork (fetched by its key, not polled) and
-//! the track line.
+//! The Now Playing card: the artwork (fetched by its key, not polled), the
+//! track line, and Previous, Play / Pause and Next for this Mac's player
+//! (shown only while the player can be controlled).
 
 use std::sync::Arc;
 
 use gpui::{div, img, prelude::*, px, AnyElement, App, Entity, Image, ObjectFit, Role, SharedString};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::TestSupportExt as _;
 
-use super::muted;
+use super::{command_button, muted};
 use crate::core::now_playing::now_playing_vm;
 use crate::ui::model::AppModel;
 use crate::ui::theme::{hsla, Tokens};
@@ -16,6 +18,15 @@ pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> Option<AnyEleme
     let m = model.read(cx);
     let vm = now_playing_vm(m.snapshot())?;
     let artwork: Option<Arc<Image>> = m.artwork();
+    let buttons = vm.controls.iter().map(|button| {
+        let control = command_button(model, button.id, button.label, button.command.clone())
+            .accessibility_label(button.accessible_label);
+        if button.primary {
+            control.primary()
+        } else {
+            control.ghost()
+        }
+    });
     Some(
         div()
             .id("form-now-playing")
@@ -43,6 +54,19 @@ pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> Option<AnyEleme
                     .child(div().truncate().font_weight(gpui::FontWeight::SEMIBOLD).child(vm.title.clone()))
                     .child(muted(vm.line.clone(), t)),
             )
+            .when(!vm.controls.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("now-playing-controls")
+                        .role(Role::Group)
+                        .aria_label("Player controls")
+                        .test_support()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .children(buttons),
+                )
+            })
             .into_any_element(),
     )
 }

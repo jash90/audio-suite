@@ -46,7 +46,7 @@ use audio_io::Clock;
 use bridge_core::AudioCodec;
 use bridge_proto::control::{ControlMessage, ControlProtocol, ControlProtocolError};
 use bridge_proto::keepalive::KeepaliveFlags;
-use bridge_proto::media::NowPlayingInfo;
+use bridge_proto::media::{MediaCommand, NowPlayingInfo};
 use bridge_proto::quality::{DataUsageMeter, InternetQuality, StreamPath, StreamProfileExt, StreamQuality};
 use bridge_proto::selection::{LivenessDecision, LivenessState, ReceiverTarget};
 use bridge_proto::trust::{NetworkAddress, NetworkAddressKind};
@@ -357,6 +357,9 @@ enum ServiceRequest {
     /// A receiver address chosen in this computer's UI (`None`: back to
     /// the Bonjour receivers), with its ticket.
     ChooseHost(Option<SocketAddr>, u64),
+    /// Previous, play / pause or next from this computer's UI, for its own
+    /// player (the media system the phone's commands reach).
+    Media(MediaCommand),
 }
 
 /// What the control thread tells the pipeline thread.
@@ -643,6 +646,13 @@ impl SenderService {
         self.send_pick(|ticket| ServiceRequest::ChooseHost(address, ticket));
     }
 
+    /// Previous, play / pause or next for this computer's player, through
+    /// the media system the phone's commands reach (no phone needed; a
+    /// no-op when started without one).
+    pub fn media(&self, command: MediaCommand) {
+        let _ = self.requests.send(ServiceRequest::Media(command));
+    }
+
     /// Stops the threads and returns the final selection: picks sent from
     /// this computer and phone messages that arrived before the stop are
     /// in it (a tray saves it, so the next start streams where this one
@@ -908,6 +918,12 @@ impl ControlRunner {
                 let host = address.map(|a| a.ip().to_string());
                 (self.controller.choose_host(host.as_deref(), now), Some(ticket))
             }
+            ServiceRequest::Media(command) => {
+                if let Some(link) = &mut self.media {
+                    link.perform(command);
+                }
+                (Vec::new(), None)
+            }
         }
     }
 
@@ -947,7 +963,7 @@ impl ControlRunner {
         // sender left to stream.
         self.controller.detach_output();
         for request in pending {
-            if matches!(request, ServiceRequest::SwitchBackOutput) {
+            if matches!(request, ServiceRequest::SwitchBackOutput | ServiceRequest::Media(_)) {
                 continue;
             }
             let (_, ticket) = self.request(request, now);

@@ -206,6 +206,7 @@ where
                     core.set_sender_muted(!muted)
                 }
                 Command::SetMediaControl(enabled) => core.set_media_control(*enabled),
+                Command::Media(command) => core.media_command(*command),
                 Command::SetStatsLog(enabled) => core.set_stats_log(*enabled),
                 Command::RefreshDevices => core.refresh_devices(),
                 Command::SetFollowOutput(enabled) => core.set_follow_output(*enabled),
@@ -326,6 +327,23 @@ mod tests {
         b.run(&Command::StartSending).unwrap();
         assert!(b.run(&Command::ToggleMute).unwrap().ui.sender.muted);
         assert!(!b.run(&Command::ToggleMute).unwrap().ui.sender.muted);
+    }
+
+    #[test]
+    fn now_playing_buttons_reach_this_macs_player() {
+        use bridge_proto::media::MediaCommand;
+        let b = backend();
+        assert!(b.run(&Command::Media(MediaCommand::NextTrack)).is_err(), "no sender, nothing to control");
+        let s = b.run(&Command::StartSending).unwrap();
+        let playing = s.ui.media.now_playing.expect("the demo player plays");
+        assert!(playing.playing);
+        let s = b.run(&Command::Media(MediaCommand::Pause)).unwrap();
+        assert!(!s.ui.media.now_playing.unwrap().playing, "paused");
+        let s = b.run(&Command::Media(MediaCommand::NextTrack)).unwrap();
+        assert_eq!(s.ui.media.now_playing.unwrap().title, "Demo Track 2");
+        let s = b.run(&Command::Media(MediaCommand::PreviousTrack)).unwrap();
+        assert_eq!(s.ui.media.now_playing.unwrap().title, "Demo Track");
+        assert!(b.run(&Command::Media(MediaCommand::Play)).unwrap().ui.media.now_playing.unwrap().playing);
     }
 
     #[test]

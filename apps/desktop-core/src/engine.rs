@@ -11,6 +11,7 @@ use bridge_engine::sender_control::LocalCommand;
 use bridge_engine::sender_internet::TailscaleState;
 use bridge_engine::sender_mic::MicReport;
 use bridge_engine::sender_service::{SenderSelection, SenderStatus};
+use bridge_proto::media::MediaCommand;
 use bridge_proto::quality::{InternetQuality, StreamQuality};
 use bridge_proto::tailscale::TailscaleStatus;
 
@@ -135,6 +136,10 @@ pub trait Engine: Send {
     /// Streams to `address` over every receiver (`None`: back to the
     /// receivers, automatic).
     fn sender_choose_host(&mut self, address: Option<SocketAddr>);
+    /// Previous, play / pause or next for this Mac's player, through the
+    /// running sender's media system (the one the phone's commands reach;
+    /// no phone needed). No-op without a sender or a media system.
+    fn sender_media(&mut self, command: MediaCommand);
     fn sender_snapshot(&mut self) -> Option<SenderSnapshot>;
     /// Whether a sender runs. Cheap: builds no snapshot (the tray asks
     /// every 750 ms).
