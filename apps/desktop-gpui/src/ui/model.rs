@@ -51,6 +51,9 @@ pub struct AppModel {
     started: Instant,
     /// Backend commands still running.
     pending: usize,
+    /// Of those, the ones the title bar's send toggle runs (see
+    /// [`AppModel::toggle_busy`]).
+    toggle_pending: usize,
     window_open: bool,
     poll: Option<Task<()>>,
     /// Keeps the app out of App Nap while it streams (either side); the
@@ -86,6 +89,7 @@ impl AppModel {
             store,
             started: Instant::now(),
             pending: 0,
+            toggle_pending: 0,
             window_open: false,
             poll: None,
             nap: NapGuard::system(),
@@ -138,6 +142,14 @@ impl AppModel {
 
     pub fn busy(&self) -> bool {
         self.pending > 0
+    }
+
+    /// A command of the title bar's send toggle is running (its spinner).
+    /// Other backend commands (an app's volume, a setting) do not count:
+    /// the spinner widens the button and shifts the whole header, which
+    /// must not happen for a change elsewhere.
+    pub fn toggle_busy(&self) -> bool {
+        self.toggle_pending > 0
     }
 
     /// What the menu-bar icon shows.
@@ -233,13 +245,16 @@ impl AppModel {
 
     fn run_backend(&mut self, command: Command, cx: &mut Context<Self>) {
         let backend = self.backend.clone();
+        let toggles = usize::from(command.is_send_toggle());
         self.pending += 1;
+        self.toggle_pending += toggles;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let ran = command.clone();
             let result = cx.background_executor().spawn(async move { backend.run(&ran) }).await;
             this.update(cx, |model, cx| {
                 model.pending -= 1;
+                model.toggle_pending -= toggles;
                 match result {
                     Ok(snapshot) => model.apply(snapshot, cx),
                     Err(error) => {
@@ -513,6 +528,32 @@ mod tests {
         model.update(cx, |m, cx| m.run(Command::StopAll, cx));
         cx.run_until_parked();
         assert_eq!(*calls.borrow(), ["begin", "end"]);
+    }
+
+    #[gpui::test]
+    fn only_the_send_toggles_own_commands_make_it_busy(cx: &mut TestAppContext) {
+        // The toggle's spinner widens the title-bar button, which shifts the
+        // Filter field beside it: a per-app volume change must not show it.
+        let model = demo_model(cx);
+        model.update(cx, |m, cx| m.refresh(cx));
+        cx.run_until_parked();
+        let volume = Command::App(crate::core::apps_area::AppAction::SetVolume {
+            key: "com.example.player".into(),
+            name: "Test Player".into(),
+            volume: 0.4,
+        });
+        model.update(cx, |m, cx| m.run(volume, cx));
+        model.read_with(cx, |m, _| {
+            assert!(m.busy(), "the volume command is running");
+            assert!(!m.toggle_busy(), "but it is not the toggle's");
+        });
+        cx.run_until_parked();
+        for command in [Command::ToggleSending, Command::UseIphoneOutput, Command::SwitchBackOutput] {
+            model.update(cx, |m, cx| m.run(command.clone(), cx));
+            assert!(model.read_with(cx, |m, _| m.toggle_busy()), "{command:?} shows the spinner");
+            cx.run_until_parked();
+            assert!(model.read_with(cx, |m, _| !m.toggle_busy() && !m.busy()), "{command:?} finished");
+        }
     }
 
     #[gpui::test]

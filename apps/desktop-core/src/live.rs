@@ -286,18 +286,26 @@ fn sentence(error: &str) -> String {
     format!("{}{}.", first.to_uppercase(), chars.as_str())
 }
 
-/// Inputs, then outputs (captured as a loopback); a device that is both
-/// is listed once, as an input.
 fn capture_devices() -> Vec<CaptureDevice> {
-    let mut devices: Vec<CaptureDevice> = audio_io::input_device_names()
-        .unwrap_or_default()
+    capture_device_list(
+        audio_io::input_device_names().unwrap_or_default(),
+        audio_io::output_device_names().unwrap_or_default(),
+    )
+}
+
+/// Inputs, then outputs (captured as a loopback); a device that is both
+/// is listed once, as an input. Left out: the phone's own microphone (it
+/// would loop back) and this app's per-app audio aggregates ("Audio Suite
+/// app audio N", one per tapped app: private, yet listed to this process).
+fn capture_device_list(inputs: Vec<String>, outputs: Vec<String>) -> Vec<CaptureDevice> {
+    let offered = |name: &String| !audio_io::is_bridge_mic_device(name) && !app_audio::is_own_aggregate_device(name);
+    let mut devices: Vec<CaptureDevice> = inputs
         .into_iter()
-        // The phone's own microphone is never sent (it would loop back).
-        .filter(|name| !audio_io::is_bridge_mic_device(name))
+        .filter(offered)
         .map(|name| CaptureDevice { bridge: audio_io::is_bridge_virtual_device(&name), name, kind: DeviceKind::Input })
         .collect();
-    for name in audio_io::output_device_names().unwrap_or_default() {
-        if devices.iter().any(|d| d.name == name) || audio_io::is_bridge_mic_device(&name) {
+    for name in outputs.into_iter().filter(offered) {
+        if devices.iter().any(|d| d.name == name) {
             continue;
         }
         devices.push(CaptureDevice { bridge: audio_io::is_bridge_virtual_device(&name), name, kind: DeviceKind::Output });
@@ -832,7 +840,26 @@ impl ReceiverSession {
 
 #[cfg(test)]
 mod tests {
-    use super::sentence;
+    use super::{capture_device_list, sentence};
+    use crate::model::{CaptureDevice, DeviceKind};
+
+    #[test]
+    fn the_capture_list_leaves_out_per_app_audio_aggregates_and_the_phone_mic() {
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let devices = capture_device_list(
+            names(&["MacBook Pro Microphone", "Audio Suite app audio 0", "iPhone Mic (Mac Audio Bridge)"]),
+            names(&["MacBook Pro Speakers", "iPhone (Mac Audio Bridge)", "Audio Suite app audio 0", "Audio Suite app audio 1"]),
+        );
+        let device = |name: &str, kind, bridge| CaptureDevice { name: name.into(), kind, bridge };
+        assert_eq!(
+            devices,
+            [
+                device("MacBook Pro Microphone", DeviceKind::Input, false),
+                device("MacBook Pro Speakers", DeviceKind::Output, false),
+                device("iPhone (Mac Audio Bridge)", DeviceKind::Output, true),
+            ]
+        );
+    }
 
     #[test]
     fn an_engine_error_reads_as_a_sentence() {
