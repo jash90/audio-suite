@@ -71,6 +71,12 @@ fn listener(address: SocketAddr) -> io::Result<TcpListener> {
     if address.is_ipv6() {
         socket.set_only_v6(false)?;
     }
+    // As `TcpListener::bind` does on Unix: the sessions of a sender that
+    // just quit linger in TIME_WAIT on this port, and without it the next
+    // sender would have to take another port (and warn about a second
+    // sender). A port another process still listens on stays refused.
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
     socket.bind(&SockAddr::from(address))?;
     socket.listen(16)?;
     let listener: TcpListener = socket.into();
@@ -284,5 +290,22 @@ mod tests {
         assert!(!lock(&server.sessions).contains_key(&id), "the session is still open");
         assert!(started.elapsed() < Duration::from_secs(20), "took {:?}", started.elapsed());
         while next_event(&events) != ServerEvent::Closed(id) {}
+    }
+
+    /// A sender that restarts gets its port back, though the sessions it
+    /// closed linger in TIME_WAIT; a port still listened on is not shared.
+    #[test]
+    fn a_restarted_server_gets_its_port_back() {
+        let (server, events) = ControlServer::start(0).unwrap();
+        let port = server.port();
+        let peer = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let ServerEvent::Opened(..) = next_event(&events) else { panic!("expected Opened") };
+        // The server closes first, so its side of the session waits.
+        server.stop();
+        drop(peer);
+        let (again, _events) = ControlServer::start(port).unwrap();
+        assert_eq!(again.port(), port, "the port of the sender that quit");
+        let (other, _events) = ControlServer::start(port).unwrap();
+        assert_ne!(other.port(), port, "a second sender takes another port");
     }
 }
