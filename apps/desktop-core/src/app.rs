@@ -798,14 +798,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     pub fn start_sending(&mut self, device: Option<String>) -> CommandResult {
         self.manual_only()?;
         let device = name(device);
-        // A named device that is gone is an error, never a silent fall
-        // back to the default input (the microphone); the saved pick stays.
-        if let Some(wanted) = &device {
-            self.devices = Some(self.engine.capture_devices());
-            if !self.devices().iter().any(|d| &d.name == wanted) {
-                return Err(format!("The capture device \"{wanted}\" is not available; connect it or pick another."));
-            }
-        }
+        self.check_device(device.as_deref())?;
         self.settings.sender_device = device;
         // A restart keeps the session's mute (volume and quality are in the
         // settings) and the engine's receiver choice: its final selection
@@ -840,10 +833,32 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         Ok(self.state())
     }
 
+    /// A named device that is gone is an error, never a silent fall back to
+    /// the default input (the microphone); the saved pick stays.
+    fn check_device(&mut self, device: Option<&str>) -> Result<(), String> {
+        let Some(wanted) = device else { return Ok(()) };
+        self.devices = Some(self.engine.capture_devices());
+        if self.devices().iter().any(|d| d.name == wanted) {
+            Ok(())
+        } else {
+            Err(format!("The capture device \"{wanted}\" is not available; connect it or pick another."))
+        }
+    }
+
     /// The capture device for the next start; restarts a running sender.
+    /// In automatic mode, picking anything but the bridge (which automatic
+    /// mode captures already) is asking to send from it: automatic mode
+    /// gives way and the pick streams at once (the toggle turns it back on).
     pub fn set_capture_device(&mut self, device: Option<String>) -> CommandResult {
+        let picked = name(device.clone());
+        if self.follow_running && picked.as_deref() != Some(BRIDGE_OUTPUT_NAME) {
+            self.check_device(picked.as_deref())?;
+            self.settings.sender_default_input = picked.is_none();
+            self.set_follow_output(false)?;
+            return self.start_sending(picked);
+        }
         // Choosing "Default input" (no name) is a choice too.
-        self.settings.sender_default_input = name(device.clone()).is_none();
+        self.settings.sender_default_input = picked.is_none();
         if self.sending() && !self.follow_running {
             return self.start_sending(device);
         }
