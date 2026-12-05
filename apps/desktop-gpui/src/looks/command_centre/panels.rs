@@ -341,7 +341,7 @@ impl CommandCentre {
         }
         col = col.child(heading("Send from", t));
         if send.automatic.is_some() {
-            col = col.child(muted("Used when automatic streaming is off; automatic streaming captures iPhone (Mac Audio Bridge).", t));
+            col = col.child(muted("Automatic streaming captures iPhone (Mac Audio Bridge). Picking another source turns it off and streams that source.", t));
         }
         let devices = send.devices.iter().enumerate().map(|(i, option)| {
             let command = option.command.clone();
