@@ -645,7 +645,8 @@ The steps and expected results of the live test are in
   `Abort` still be lost, a handshake that ends without a protocol error
   after our own Mac's `Hello` counts as that refusal; only one that timed
   out does not. The phone leaves "forgotten" when the Mac shows up at
-  other addresses, and asks once more.
+  other addresses than the ones it refused at (the same ones gone and
+  back do not count), and asks once more.
 - **The hint comes eight seconds after the Mac let go**, not after a fixed
   number of seconds after the tap, and only while the Mac keeps the device
   away. *Open Settings* opens the Settings app at the app's own page

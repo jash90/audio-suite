@@ -705,11 +705,14 @@ fn a_phone_the_mac_forgot_is_told_so_until_it_pairs_again() {
     );
     assert_eq!(client.list_devices(), Err(ClientError::Refused(Reason::NotPaired)));
     assert_eq!(client.release(id_of(&key, PHONES)), Err(ClientError::Refused(Reason::NotPaired)));
-    // The same addresses come again from discovery: nothing is dialed.
+    // The same addresses go and come again from discovery: nothing is dialed.
+    let dials = || recorder.events.lock().unwrap().iter().filter(|e| is_state(e, ConnectionState::Connecting)).count();
+    let before = dials();
     client.set_addresses(vec![]);
     client.set_addresses(mac.addr());
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(client.snapshot().link, ConnectionState::Forgotten);
+    assert_eq!(dials(), before, "the Mac that forgot the phone is not dialed again at the same address");
 
     // The Mac shows a code again: pairing replaces the stale record.
     let code = mac.node.open_pairing();
@@ -1135,4 +1138,15 @@ fn what_counts_as_forgotten() {
         MAC
     ));
     assert!(!is_forgotten(&refused("the peer is not the one expected", Some(Error::UnexpectedPeer), Some(MAC)), MAC));
+}
+
+#[test]
+fn the_same_addresses_in_another_order_are_not_somewhere_else() {
+    let a: SocketAddr = "192.0.2.1:7000".parse().unwrap();
+    let b: SocketAddr = "[2001:db8::1]:7000".parse().unwrap();
+    let c: SocketAddr = "192.0.2.2:7000".parse().unwrap();
+    assert!(same_addresses(&[a, b], &[b, a]));
+    assert!(same_addresses(&[a, a], &[a]));
+    assert!(!same_addresses(&[a, b], &[a, c]));
+    assert!(!same_addresses(&[a], &[a, c]));
 }

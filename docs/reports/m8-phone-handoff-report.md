@@ -400,7 +400,7 @@ live test.
 
 ### Tests (no hardware)
 
-Rust, `peer-link` (`net/client/tests.rs`, 26 tests): pairing with the code
+Rust, `peer-link` (`net/client/tests.rs`, 27 tests): pairing with the code
 (and a wrong code, a missing window, an unreachable address); a session to
 a paired Mac and the list by opaque id; release, progress and the `got`
 report; headphones that snap back (`KeptAway`); a release never reported

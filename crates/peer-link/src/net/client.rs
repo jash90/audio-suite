@@ -397,6 +397,9 @@ struct Worker {
     forgotten: bool,
     /// The addresses the caller last gave.
     addresses: Vec<SocketAddr>,
+    /// Where the Mac refused this phone (while `forgotten`): it is asked
+    /// again only when discovery finds it at other addresses.
+    forgotten_at: Vec<SocketAddr>,
     session: Option<Session>,
     next_serial: u64,
     /// Requests waiting to be sent, oldest first.
@@ -419,6 +422,7 @@ impl Worker {
             sup,
             forgotten: false,
             addresses: Vec::new(),
+            forgotten_at: Vec::new(),
             session: None,
             next_serial: 1,
             queue: VecDeque::new(),
@@ -513,6 +517,17 @@ fn dial_link(
 /// the newer.
 fn dial_is_stale(session_at_start: Option<u64>, session_now: Option<u64>) -> bool {
     session_now.is_some() && session_now != session_at_start
+}
+
+/// Whether two address lists name the same addresses, in any order.
+fn same_addresses(a: &[SocketAddr], b: &[SocketAddr]) -> bool {
+    let sorted = |list: &[SocketAddr]| {
+        let mut list = list.to_vec();
+        list.sort();
+        list.dedup();
+        list
+    };
+    sorted(a) == sorted(b)
 }
 
 /// Whether the Mac forgot this phone: it said who it is (its `Hello`
@@ -821,17 +836,19 @@ impl Worker {
         match command {
             Command::Addresses(addresses) => {
                 let now = inner.now_ms();
-                let changed = addresses != self.addresses;
+                let mut changed = addresses != self.addresses;
                 self.addresses = addresses.clone();
                 if self.forgotten {
                     // Nothing to dial until the phone is paired again, or
                     // the Mac shows up somewhere else: then it is asked
                     // once more (a link that broke during the handshake
-                    // looked like a refusal).
-                    if !changed || addresses.is_empty() {
+                    // looked like a refusal). The same addresses gone and
+                    // back are not somewhere else.
+                    if addresses.is_empty() || same_addresses(&addresses, &self.forgotten_at) {
                         return;
                     }
                     self.forgotten = false;
+                    changed = true;
                 }
                 if let Some(sup) = self.sup.as_mut() {
                     sup.set_addresses(addresses, now);
@@ -913,6 +930,7 @@ impl Worker {
                         }
                         if is_forgotten(&DialFailure { reason: reason.clone(), error, answered }, expected) {
                             self.forgotten = true;
+                            self.forgotten_at = self.addresses.clone();
                             if let Some(sup) = self.sup.as_mut() {
                                 sup.set_addresses(Vec::new(), now);
                             }
