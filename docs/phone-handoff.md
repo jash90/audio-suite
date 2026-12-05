@@ -637,7 +637,15 @@ The steps and expected results of the live test are in
   two lines in `connection.rs`. Without it the phone could not tell its
   own Mac (which forgot it: pair again) from another host that took the
   Mac's address (not reachable: keep trying). The `Hello` carries the id
-  the Bonjour record publishes anyway.
+  the Bonjour record publishes anyway. A refusing end sends its `Abort`,
+  ends its side of the stream and reads what the other end still sends
+  for up to half a second before it closes: a plain close with unread
+  bytes turns into a reset on some systems (Windows), and the reset can
+  discard the `Abort` (`Transport::close_after_last_record`). Should the
+  `Abort` still be lost, a handshake that ends without a protocol error
+  after our own Mac's `Hello` counts as that refusal; only one that timed
+  out does not. The phone leaves "forgotten" when the Mac shows up at
+  other addresses, and asks once more.
 - **The hint comes eight seconds after the Mac let go**, not after a fixed
   number of seconds after the tap, and only while the Mac keeps the device
   away. *Open Settings* opens the Settings app at the app's own page

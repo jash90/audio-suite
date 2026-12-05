@@ -516,21 +516,23 @@ fn dial_is_stale(session_at_start: Option<u64>, session_now: Option<u64>) -> boo
 }
 
 /// Whether the Mac forgot this phone: it said who it is (its `Hello`
-/// carries its id, as the Bonjour record does) and refused the session.
-/// A stranger at the same address refuses too, but of its own id: that is
-/// "not reachable", not "forgotten".
+/// carries its id, as the Bonjour record does) and the session did not
+/// come up. A stranger at the same address refuses too, but of its own
+/// id: that is "not reachable", not "forgotten".
 ///
-/// A Mac that refuses sends its `Abort` and closes at once, so the `Abort`
-/// can be lost in the close (the phone's next send fails, or it reads the
-/// end of the stream): from our own Mac, right after its `Hello`, that
-/// means the same.
+/// A Mac that refuses sends its `Abort` and closes at once, so the
+/// `Abort` can be lost in the close: the phone's next send fails, it reads
+/// the end of the stream, or (on Windows) the reset the close turns into
+/// when data of ours was still unread. From our own Mac, right after its
+/// `Hello`, each means the same. Only a handshake that timed out does
+/// not: that Mac may just be slow.
 fn is_forgotten(failure: &DialFailure, mac: PeerId) -> bool {
     if failure.answered != Some(mac) {
         return false;
     }
     match &failure.error {
         Some(Error::Aborted(Reason::NotPaired)) => true,
-        None => failure.reason.starts_with("send:") || failure.reason == "the peer closed the connection",
+        None => failure.reason != "handshake timed out",
         _ => false,
     }
 }
@@ -822,8 +824,14 @@ impl Worker {
                 let changed = addresses != self.addresses;
                 self.addresses = addresses.clone();
                 if self.forgotten {
-                    // Nothing to dial until the phone is paired again.
-                    return;
+                    // Nothing to dial until the phone is paired again, or
+                    // the Mac shows up somewhere else: then it is asked
+                    // once more (a link that broke during the handshake
+                    // looked like a refusal).
+                    if !changed || addresses.is_empty() {
+                        return;
+                    }
+                    self.forgotten = false;
                 }
                 if let Some(sup) = self.sup.as_mut() {
                     sup.set_addresses(addresses, now);

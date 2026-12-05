@@ -291,7 +291,11 @@ own that holds the link to one Mac.
   address: a responder now sends its `Hello` before it refuses a session
   (two lines in `connection.rs`, shared by both sides; the Mac side needed
   no other change). The `Hello` carries the id the Bonjour record
-  publishes anyway.
+  publishes anyway. A refusing end now closes after its `Abort` without a
+  reset (it ends its side and reads the rest for up to 0.5 s; Windows
+  reset the close and lost the `Abort`), and a handshake that still ends
+  without a protocol error after the Mac's `Hello` counts as the refusal;
+  a timed-out one does not.
 - One phone has one Mac: a pairing replaces the Mac paired before.
 - **The keychain on iOS**: the `keychain` feature (`peer_link::keychain`):
   the same generic-password store as on macOS (a record is
@@ -396,7 +400,7 @@ live test.
 
 ### Tests (no hardware)
 
-Rust, `peer-link` (`net/client/tests.rs`, 25 tests): pairing with the code
+Rust, `peer-link` (`net/client/tests.rs`, 26 tests): pairing with the code
 (and a wrong code, a missing window, an unreachable address); a session to
 a paired Mac and the list by opaque id; release, progress and the `got`
 report; headphones that snap back (`KeptAway`); a release never reported
@@ -410,7 +414,7 @@ that one; a request that waits longer than a call's patience is taken
 back and never sent; an unanswered request and its late answer; the link
 dropping and the client dialling again; a dial that finishes after another
 session came up is the older one; a phone the Mac forgot (until it pairs
-again); forget; pairing with another Mac replaces the first; a version 1
+again, or the Mac is found elsewhere), and what counts as forgotten; forget; pairing with another Mac replaces the first; a version 1
 Mac gets no request; a request without a session fails once its wait is
 over; a full queue is busy; `wake` keeps a link the Mac answers and drops
 one it does not; `shutdown`; a handshake's structured error; `HandoffId`

@@ -14,7 +14,18 @@ pub trait Transport: Send {
     fn send(&mut self, bytes: &[u8]) -> io::Result<()>;
     /// Closes both directions; the other end reads end-of-stream.
     fn close(&mut self);
+    /// Closes after a last record (an `Abort`) went out, so the other end
+    /// reads that record before the end of the stream: a plain close with
+    /// bytes of the peer's still unread turns into a reset on some systems
+    /// (Windows), and the reset can discard the record on the other side.
+    fn close_after_last_record(&mut self) {
+        self.close();
+    }
 }
+
+/// How long a closing end keeps reading the peer's bytes after its last
+/// record (see [`Transport::close_after_last_record`]).
+const LINGER: Duration = Duration::from_millis(500);
 
 impl Transport for TcpStream {
     fn recv(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<Option<usize>> {
@@ -31,6 +42,24 @@ impl Transport for TcpStream {
     }
 
     fn close(&mut self) {
+        let _ = self.shutdown(Shutdown::Both);
+    }
+
+    fn close_after_last_record(&mut self) {
+        // Send our end of the stream after the record, then read (and drop)
+        // what the peer still sends until it closes too, or a short while
+        // passes: nothing unread is left to turn the close into a reset.
+        if self.shutdown(Shutdown::Write).is_ok() {
+            let deadline = std::time::Instant::now() + LINGER;
+            let mut buf = [0u8; 1024];
+            while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+                match Transport::recv(self, &mut buf, left) {
+                    Ok(Some(n)) if n > 0 => continue,
+                    Ok(None) => continue,
+                    _ => break,
+                }
+            }
+        }
         let _ = self.shutdown(Shutdown::Both);
     }
 }

@@ -99,7 +99,13 @@ impl Link {
         if self.error.is_none() {
             self.error = Some(error.clone());
         }
-        self.fail(error.to_string())
+        // The connection may have just written its `Abort`: let it arrive.
+        let reason = error.to_string();
+        if self.closed.is_none() {
+            self.closed = Some(reason.clone());
+            self.transport.close_after_last_record();
+        }
+        Err(reason)
     }
 
     fn mark_closed(&mut self, reason: String) {

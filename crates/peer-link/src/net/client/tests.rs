@@ -30,6 +30,7 @@ use crate::DeviceIds;
 const MAC: PeerId = PeerId([0x10; 16]);
 const OTHER_MAC: PeerId = PeerId([0x20; 16]);
 const PHONE: PeerId = PeerId([0x30; 16]);
+const OTHER: PeerId = PeerId([0x40; 16]);
 const PHONES: DeviceAddress = DeviceAddress([0x00, 0x00, 0x5e, 0x00, 0x53, 0x02]);
 const SPEAKER: DeviceAddress = DeviceAddress([0x00, 0x00, 0x5e, 0x00, 0x53, 0x03]);
 const KEY: [u8; 32] = [7; 32];
@@ -704,7 +705,7 @@ fn a_phone_the_mac_forgot_is_told_so_until_it_pairs_again() {
     );
     assert_eq!(client.list_devices(), Err(ClientError::Refused(Reason::NotPaired)));
     assert_eq!(client.release(id_of(&key, PHONES)), Err(ClientError::Refused(Reason::NotPaired)));
-    // The addresses come again from discovery: nothing is dialed.
+    // The same addresses come again from discovery: nothing is dialed.
     client.set_addresses(vec![]);
     client.set_addresses(mac.addr());
     std::thread::sleep(Duration::from_millis(300));
@@ -1110,4 +1111,28 @@ fn a_dial_that_finishes_after_another_session_came_up_is_the_older_one() {
     assert!(dial_is_stale(None, Some(1)), "a session came up after the dial began");
     assert!(dial_is_stale(Some(1), Some(2)), "a newer one replaced it meanwhile");
     assert!(!dial_is_stale(Some(1), None), "that one ended: the dial's session is welcome");
+}
+
+#[test]
+fn what_counts_as_forgotten() {
+    let refused = |reason: &str, error: Option<Error>, answered: Option<PeerId>| DialFailure {
+        reason: reason.to_owned(),
+        error,
+        answered,
+    };
+    let aborted = || Some(Error::Aborted(Reason::NotPaired));
+    assert!(is_forgotten(&refused("peer aborted: not paired", aborted(), Some(MAC)), MAC));
+    // The `Abort` was lost in the close: each of these is the same Mac refusing.
+    assert!(is_forgotten(&refused("send: Broken pipe", None, Some(MAC)), MAC));
+    assert!(is_forgotten(&refused("the peer closed the connection", None, Some(MAC)), MAC));
+    assert!(is_forgotten(&refused("receive: Connection reset by peer", None, Some(MAC)), MAC));
+    // Not the Mac (another host at its address), or not a refusal.
+    assert!(!is_forgotten(&refused("peer aborted: not paired", aborted(), Some(OTHER)), MAC));
+    assert!(!is_forgotten(&refused("peer aborted: not paired", aborted(), None), MAC), "it never said who it is");
+    assert!(!is_forgotten(&refused("handshake timed out", None, Some(MAC)), MAC), "slow, not forgetting");
+    assert!(!is_forgotten(
+        &refused("peer aborted: wrong pairing code", Some(Error::Aborted(Reason::BadCode)), Some(MAC)),
+        MAC
+    ));
+    assert!(!is_forgotten(&refused("the peer is not the one expected", Some(Error::UnexpectedPeer), Some(MAC)), MAC));
 }
