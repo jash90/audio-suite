@@ -412,7 +412,8 @@ struct InputChoice {
 }
 
 /// The default input, or the input with this name, or else the output with
-/// this name captured as a loopback.
+/// this name captured as a loopback (also for an output pick of a two-way
+/// device, see [`crate::output_pick`]).
 fn find_input(name: Option<&str>) -> Result<InputChoice, AudioError> {
     let host = cpal::default_host();
     let Some(wanted) = name else {
@@ -424,11 +425,13 @@ fn find_input(name: Option<&str>) -> Result<InputChoice, AudioError> {
         let supported = device.default_input_config().map_err(backend)?;
         return Ok(InputChoice { device, supported, loopback: false });
     }
-    let device = host
-        .output_devices()
-        .map_err(backend)?
-        .find(|d| device_name(d).as_deref() == Some(wanted))
-        .ok_or(AudioError::NoDevice)?;
+    // An exact name first, then an output pick of a two-way device
+    // (`crate::output_pick`), whose input side matched nothing above only
+    // because the suffix is not part of its name.
+    let outputs: Vec<cpal::Device> = host.output_devices().map_err(backend)?.collect();
+    let named = |name: &str| outputs.iter().find(|d| device_name(d).as_deref() == Some(name)).cloned();
+    let device =
+        named(wanted).or_else(|| crate::output_pick_device(wanted).and_then(named)).ok_or(AudioError::NoDevice)?;
     let supported = device.default_output_config().map_err(backend)?;
     Ok(InputChoice { device, supported, loopback: true })
 }

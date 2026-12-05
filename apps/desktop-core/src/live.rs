@@ -296,28 +296,36 @@ fn sentence(error: &str) -> String {
 }
 
 fn capture_devices() -> Vec<CaptureDevice> {
-    capture_device_list(
-        audio_io::input_device_names().unwrap_or_default(),
-        audio_io::output_device_names().unwrap_or_default(),
-    )
+    let mut inputs = audio_io::input_device_names().unwrap_or_default();
+    let mut outputs = audio_io::output_device_names().unwrap_or_default();
+    // As macOS Sound settings list them (helper devices left out).
+    #[cfg(target_os = "macos")]
+    {
+        let listed_inputs = audio_io::macos_output::sound_settings_device_names(true);
+        let listed_outputs = audio_io::macos_output::sound_settings_device_names(false);
+        inputs.retain(|name| listed_inputs.contains(name));
+        outputs.retain(|name| listed_outputs.contains(name));
+    }
+    capture_device_list(inputs, outputs)
 }
 
-/// Inputs, then outputs (captured as a loopback); a device that is both
-/// is listed once, as an input. Left out: the phone's own microphone (it
-/// would loop back) and this app's per-app audio aggregates ("Audio Suite
-/// app audio N", one per tapped app: private, yet listed to this process).
+/// Inputs, then outputs (captured as a loopback). A device that is both is
+/// listed in both groups; as an output it goes by its output pick
+/// (`audio_io::output_pick`), so choosing it captures what plays there.
+/// Left out: the phone's own microphone (it would loop back) and this
+/// app's per-app audio aggregates ("Audio Suite app audio N", one per
+/// tapped app: private, yet listed to this process).
 fn capture_device_list(inputs: Vec<String>, outputs: Vec<String>) -> Vec<CaptureDevice> {
     let offered = |name: &String| !audio_io::is_bridge_mic_device(name) && !app_audio::is_own_aggregate_device(name);
+    let inputs: Vec<String> = inputs.into_iter().filter(offered).collect();
     let mut devices: Vec<CaptureDevice> = inputs
-        .into_iter()
-        .filter(offered)
-        .map(|name| CaptureDevice { bridge: audio_io::is_bridge_virtual_device(&name), name, kind: DeviceKind::Input })
+        .iter()
+        .map(|name| CaptureDevice { bridge: audio_io::is_bridge_virtual_device(name), name: name.clone(), kind: DeviceKind::Input })
         .collect();
     for name in outputs.into_iter().filter(offered) {
-        if devices.iter().any(|d| d.name == name) {
-            continue;
-        }
-        devices.push(CaptureDevice { bridge: audio_io::is_bridge_virtual_device(&name), name, kind: DeviceKind::Output });
+        let bridge = audio_io::is_bridge_virtual_device(&name);
+        let name = if inputs.contains(&name) { audio_io::output_pick(&name) } else { name };
+        devices.push(CaptureDevice { bridge, name, kind: DeviceKind::Output });
     }
     devices
 }
@@ -868,6 +876,23 @@ mod tests {
                 device("iPhone (Mac Audio Bridge)", DeviceKind::Output, true),
             ]
         );
+    }
+
+    #[test]
+    fn a_two_way_device_is_listed_as_an_input_and_as_an_output_pick() {
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let devices = capture_device_list(names(&["Background Music", "USB Mic"]), names(&["Background Music", "Speakers"]));
+        let device = |name: &str, kind| CaptureDevice { name: name.into(), kind, bridge: false };
+        assert_eq!(
+            devices,
+            [
+                device("Background Music", DeviceKind::Input),
+                device("USB Mic", DeviceKind::Input),
+                device("Background Music (output)", DeviceKind::Output),
+                device("Speakers", DeviceKind::Output),
+            ]
+        );
+        assert_eq!(audio_io::output_pick_device(&devices[2].name), Some("Background Music"));
     }
 
     #[test]

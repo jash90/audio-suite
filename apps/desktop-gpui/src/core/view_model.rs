@@ -250,8 +250,9 @@ pub fn send_vm(snapshot: &Snapshot) -> SendVm {
         selected: chosen.is_none(),
         command: Command::SetSendDevice(None),
     }];
+    // An output pick of a two-way device shows under "Outputs" by its name.
     let device_option = |device: &suite_desktop_core::model::CaptureDevice| OptionVm {
-        label: device.name.clone(),
+        label: device.label().to_owned(),
         note: device.bridge.then_some("recommended"),
         selected: chosen.as_deref() == Some(device.name.as_str()),
         command: Command::SetSendDevice(Some(device.name.clone())),
@@ -686,6 +687,22 @@ pub mod tests {
         let labels: Vec<_> = vm.devices.iter().map(|d| d.label.as_str()).collect();
         assert_eq!(labels, ["Default input", "USB Mic", "AirPods", "iPhone (Mac Audio Bridge)", "EV2450"]);
         assert_eq!(vm.output_start, 3);
+    }
+
+    #[test]
+    fn a_two_way_device_shows_by_its_name_in_both_groups() {
+        let mut s = rich_snapshot();
+        s.ui.capture_devices = vec![
+            CaptureDevice { name: "Background Music".into(), kind: DeviceKind::Input, bridge: false },
+            CaptureDevice { name: "Background Music (output)".into(), kind: DeviceKind::Output, bridge: false },
+        ];
+        s.ui.settings.sender_device = Some("Background Music (output)".into());
+        let vm = send_vm(&s);
+        let labels: Vec<_> = vm.devices.iter().map(|d| d.label.as_str()).collect();
+        assert_eq!(labels, ["Default input", "Background Music", "Background Music"]);
+        assert_eq!(vm.devices[2].command, Command::SetSendDevice(Some("Background Music (output)".into())));
+        let selected: Vec<usize> = vm.devices.iter().enumerate().filter(|(_, d)| d.selected).map(|(i, _)| i).collect();
+        assert_eq!(selected, [2]);
     }
 
     #[test]

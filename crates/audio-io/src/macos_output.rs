@@ -41,6 +41,9 @@ extern "C" {
 }
 
 const SCOPE_OUTPUT: u32 = fourcc(b"outp");
+const SCOPE_INPUT: u32 = fourcc(b"inpt");
+/// `kAudioDevicePropertyDeviceCanBeDefaultDevice`.
+const SEL_CAN_BE_DEFAULT: u32 = fourcc(b"dflt");
 const SEL_DEFAULT_OUTPUT: u32 = fourcc(b"dOut");
 const SEL_TRANSPORT: u32 = fourcc(b"tran");
 const SEL_UID: u32 = fourcc(b"uid ");
@@ -154,6 +157,20 @@ pub fn device_info(id: u32) -> Option<CoreAudioDevice> {
 /// Every device with at least one output stream (Swift `outputDevices`).
 pub fn output_devices() -> Vec<CoreAudioDevice> {
     all_device_ids().into_iter().filter(|id| has_output_streams(*id)).filter_map(device_info).collect()
+}
+
+/// Names of the devices macOS offers in its Sound settings for input
+/// (`input`) or for output: those that can be the default device in that
+/// direction. A raw device list also holds helper devices (an app's
+/// "UI Sounds" twin, a meeting app's private device) that Sound settings
+/// leave out.
+pub fn sound_settings_device_names(input: bool) -> Vec<String> {
+    let scope = if input { SCOPE_INPUT } else { SCOPE_OUTPUT };
+    all_device_ids()
+        .into_iter()
+        .filter(|id| get_u32(*id, addr(SEL_CAN_BE_DEFAULT, scope)) == Some(1))
+        .filter_map(|id| get_string(id, addr(SEL_NAME, SCOPE_GLOBAL)))
+        .collect()
 }
 
 /// The device with this UID (Swift `BridgeDevice.deviceID`, by walking the
