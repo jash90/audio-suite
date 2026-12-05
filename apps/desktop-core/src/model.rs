@@ -29,6 +29,17 @@ pub struct CaptureDevice {
     pub bridge: bool,
 }
 
+impl CaptureDevice {
+    /// The device's own name: an output pick of a two-way device
+    /// (`audio_io::output_pick`) without its suffix.
+    pub fn label(&self) -> &str {
+        match self.kind {
+            DeviceKind::Output => audio_io::output_pick_device(&self.name).unwrap_or(&self.name),
+            DeviceKind::Input => &self.name,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MacEntry {

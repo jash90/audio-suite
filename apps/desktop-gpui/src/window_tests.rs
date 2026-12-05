@@ -89,6 +89,20 @@ fn the_plain_list_scrolls_to_the_area_it_goes_to(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn send_from_shows_inputs_and_outputs_as_two_groups(cx: &mut TestAppContext) {
+    let o = open(cx, LookId::CommandCentre);
+    run(cx, &o.model, Command::Navigate(Area::Send));
+    let (labels, output_start) = o.model.read_with(cx, |m, _| {
+        let vm = send_vm(m.snapshot());
+        (vm.devices.iter().map(|d| d.label.clone()).collect::<Vec<_>>(), vm.output_start)
+    });
+    assert_eq!(labels, ["Default input", "Built-in Microphone", "iPhone (Mac Audio Bridge)", "Built-in Speakers"]);
+    assert_eq!(label(cx, o.window, "devices-inputs").as_deref(), Some("Inputs"));
+    assert_eq!(label(cx, o.window, "devices-outputs").as_deref(), Some("Outputs (what the Mac plays)"));
+    assert_eq!(label(cx, o.window, &format!("device-{output_start}")).as_deref(), Some("iPhone (Mac Audio Bridge)"));
+}
+
+#[gpui::test]
 fn both_looks_render_the_same_view_models(cx: &mut TestAppContext) {
     let o = open(cx, LookId::CommandCentre);
     run(cx, &o.model, Command::StartSending);

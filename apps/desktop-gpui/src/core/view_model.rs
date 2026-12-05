@@ -172,7 +172,12 @@ pub struct SendVm {
     /// Automatic mode is on but cannot run: why.
     pub follow_note: Option<String>,
     pub problem: Option<String>,
+    /// "Send from": the default input and the inputs, then the outputs
+    /// (captured as they play), from `output_start` on. One flat list, so
+    /// one keyboard index walks both groups.
     pub devices: Vec<OptionVm>,
+    /// Index of the first output in `devices` (`devices.len()`: none).
+    pub output_start: usize,
     pub device_note: &'static str,
     pub receivers: Vec<OptionVm>,
     pub qualities: Vec<OptionVm>,
@@ -241,28 +246,26 @@ pub fn send_vm(snapshot: &Snapshot) -> SendVm {
     let chosen = selected_device(snapshot);
     let mut devices = vec![OptionVm {
         label: "Default input".to_owned(),
-        note: Some("microphone"),
+        note: Some("as in System Settings"),
         selected: chosen.is_none(),
         command: Command::SetSendDevice(None),
     }];
-    let mut sorted: Vec<_> = ui.capture_devices.iter().collect();
-    // The bridge first: it is the usual pick.
-    sorted.sort_by_key(|d| !d.bridge);
-    for device in sorted {
-        devices.push(OptionVm {
-            label: device.name.clone(),
-            note: if device.bridge {
-                Some("recommended")
-            } else {
-                match device.kind {
-                    suite_desktop_core::model::DeviceKind::Input => Some("input"),
-                    suite_desktop_core::model::DeviceKind::Output => Some("what plays there"),
-                }
-            },
-            selected: chosen.as_deref() == Some(device.name.as_str()),
-            command: Command::SetSendDevice(Some(device.name.clone())),
-        });
-    }
+    // An output pick of a two-way device shows under "Outputs" by its name.
+    let device_option = |device: &suite_desktop_core::model::CaptureDevice| OptionVm {
+        label: device.label().to_owned(),
+        note: device.bridge.then_some("recommended"),
+        selected: chosen.as_deref() == Some(device.name.as_str()),
+        command: Command::SetSendDevice(Some(device.name.clone())),
+    };
+    let is_input = |d: &&suite_desktop_core::model::CaptureDevice| d.kind == suite_desktop_core::model::DeviceKind::Input;
+    // The bridge first in its group: it is the usual pick.
+    let mut inputs: Vec<_> = ui.capture_devices.iter().filter(is_input).collect();
+    inputs.sort_by_key(|d| !d.bridge);
+    let mut outputs: Vec<_> = ui.capture_devices.iter().filter(|d| !is_input(d)).collect();
+    outputs.sort_by_key(|d| !d.bridge);
+    devices.extend(inputs.into_iter().map(device_option));
+    let output_start = devices.len();
+    devices.extend(outputs.into_iter().map(device_option));
 
     let mut receivers = vec![OptionVm {
         label: "Automatic".to_owned(),
@@ -340,6 +343,7 @@ pub fn send_vm(snapshot: &Snapshot) -> SendVm {
         follow_note: sender.follow_note.clone(),
         problem,
         devices,
+        output_start,
         device_note: "An output is captured as it plays (macOS asks for the System Audio Recording permission once).",
         receivers,
         qualities,
@@ -658,14 +662,56 @@ pub mod tests {
     }
 
     #[test]
-    fn the_bridge_is_listed_first_and_selected_by_default() {
+    fn send_from_lists_inputs_then_outputs_with_the_bridge_selected() {
         let vm = send_vm(&rich_snapshot());
-        assert_eq!(vm.devices[0].label, "Default input");
-        assert_eq!(vm.devices[1].label, "iPhone (Mac Audio Bridge)");
-        assert_eq!(vm.devices[1].note, Some("recommended"));
+        let labels: Vec<_> = vm.devices.iter().map(|d| d.label.as_str()).collect();
+        assert_eq!(labels, ["Default input", "Built-in Microphone", "iPhone (Mac Audio Bridge)"]);
+        assert_eq!(vm.output_start, 2);
+        assert_eq!(vm.devices[2].note, Some("recommended"));
+        assert_eq!(vm.devices[1].note, None);
         let selected: Vec<_> = vm.devices.iter().filter(|d| d.selected).collect();
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].label, "iPhone (Mac Audio Bridge)");
+    }
+
+    #[test]
+    fn send_from_groups_by_kind_whatever_the_order_and_puts_the_bridge_first_among_outputs() {
+        let mut s = rich_snapshot();
+        s.ui.capture_devices = vec![
+            CaptureDevice { name: "EV2450".into(), kind: DeviceKind::Output, bridge: false },
+            CaptureDevice { name: "USB Mic".into(), kind: DeviceKind::Input, bridge: false },
+            CaptureDevice { name: "iPhone (Mac Audio Bridge)".into(), kind: DeviceKind::Output, bridge: true },
+            CaptureDevice { name: "AirPods".into(), kind: DeviceKind::Input, bridge: false },
+        ];
+        let vm = send_vm(&s);
+        let labels: Vec<_> = vm.devices.iter().map(|d| d.label.as_str()).collect();
+        assert_eq!(labels, ["Default input", "USB Mic", "AirPods", "iPhone (Mac Audio Bridge)", "EV2450"]);
+        assert_eq!(vm.output_start, 3);
+    }
+
+    #[test]
+    fn a_two_way_device_shows_by_its_name_in_both_groups() {
+        let mut s = rich_snapshot();
+        s.ui.capture_devices = vec![
+            CaptureDevice { name: "Background Music".into(), kind: DeviceKind::Input, bridge: false },
+            CaptureDevice { name: "Background Music (output)".into(), kind: DeviceKind::Output, bridge: false },
+        ];
+        s.ui.settings.sender_device = Some("Background Music (output)".into());
+        let vm = send_vm(&s);
+        let labels: Vec<_> = vm.devices.iter().map(|d| d.label.as_str()).collect();
+        assert_eq!(labels, ["Default input", "Background Music", "Background Music"]);
+        assert_eq!(vm.devices[2].command, Command::SetSendDevice(Some("Background Music (output)".into())));
+        let selected: Vec<usize> = vm.devices.iter().enumerate().filter(|(_, d)| d.selected).map(|(i, _)| i).collect();
+        assert_eq!(selected, [2]);
+    }
+
+    #[test]
+    fn without_outputs_the_output_group_starts_past_the_end() {
+        let mut s = rich_snapshot();
+        s.ui.capture_devices = vec![CaptureDevice { name: "USB Mic".into(), kind: DeviceKind::Input, bridge: false }];
+        let vm = send_vm(&s);
+        assert_eq!(vm.devices.len(), 2);
+        assert_eq!(vm.output_start, vm.devices.len());
     }
 
     #[test]

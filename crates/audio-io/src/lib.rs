@@ -293,6 +293,21 @@ pub fn capture_refusal(name: &str, default: bool) -> Option<String> {
     Some(format!("{what}: it carries the phone's own microphone and would send it back to the phone; pick another device to send"))
 }
 
+/// Appended to the name of a device that is both an input and an output
+/// when it is picked as an output: [`CpalSource::named`] then captures what
+/// plays there (a loopback) instead of its microphone side.
+pub const OUTPUT_PICK_SUFFIX: &str = " (output)";
+
+/// The capture pick for this device's output side (see [`OUTPUT_PICK_SUFFIX`]).
+pub fn output_pick(name: &str) -> String {
+    format!("{name}{OUTPUT_PICK_SUFFIX}")
+}
+
+/// The device an output pick names, or `None` for a plain name.
+pub fn output_pick_device(pick: &str) -> Option<&str> {
+    pick.strip_suffix(OUTPUT_PICK_SUFFIX)
+}
+
 /// Device names that belong to Mac Audio Bridge's own virtual audio driver
 /// ("iPhone (Mac Audio Bridge)", "iPhone Mic (Mac Audio Bridge)",
 /// "Mac Audio Bridge Mic Feed"). Whatever is played to them goes back into
