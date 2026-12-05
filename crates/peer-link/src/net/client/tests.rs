@@ -848,7 +848,7 @@ fn more_requests_than_the_queue_holds_are_busy() {
 
 #[test]
 fn wake_probes_the_link_and_drops_one_the_mac_does_not_answer() {
-    let (client, recorder, mut raw, _key) = raw_mac();
+    let (client, _recorder, mut raw, _key) = raw_mac();
     // The Mac answers: the link stays.
     client.wake();
     let Message::Ping { token } = raw.next(Duration::from_millis(2_000)).unwrap().unwrap() else { panic!("no probe") };
@@ -864,8 +864,14 @@ fn wake_probes_the_link_and_drops_one_the_mac_does_not_answer() {
     let probe = raw.next(Duration::from_millis(2_000));
     assert!(matches!(&probe, Ok(Some(Message::Ping { .. }))), "no probe: {probe:?}; {:?}", client.snapshot());
     assert!(raw.closed(Duration::from_secs(3)), "the client closed its end");
-    recorder.wait("not found", |e| is_state(e, ConnectionState::NotFound));
-    assert!(client.snapshot().last_error.as_deref().unwrap().contains("no answer"));
+    // Not the recorder: it holds the NotFound from before the session, and
+    // the snapshot takes the error at the end of the worker's turn, a
+    // moment after the link closed.
+    eventually("not found, with the reason", || {
+        let snapshot = client.snapshot();
+        snapshot.link == ConnectionState::NotFound
+            && snapshot.last_error.as_deref().is_some_and(|e| e.contains("no answer"))
+    });
     client.shutdown();
 }
 
