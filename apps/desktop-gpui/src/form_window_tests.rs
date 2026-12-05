@@ -97,3 +97,31 @@ fn now_playing_shows_the_track_while_sending(cx: &mut TestAppContext) {
         assert!(vm.label().contains("Demo Track"));
     }
 }
+
+#[gpui::test]
+fn the_now_playing_buttons_drive_this_macs_player(cx: &mut TestAppContext) {
+    for look in LookId::ALL {
+        let o = open(cx, look);
+        run(cx, &o.model, Command::Navigate(Area::Send));
+        run(cx, &o.model, Command::StartSending);
+        cx.update_window(o.window, |_, window, _| {
+            for name in ["Previous track", "Pause", "Next track"] {
+                assert!(window.try_find_by_label(name).is_some(), "{name} has a name in {look:?}");
+            }
+        })
+        .unwrap();
+        let playing = |cx: &mut TestAppContext| o.model.read_with(cx, |m, _| now_playing_vm(m.snapshot()).map(|vm| vm.playing));
+        cx.update_window(o.window, |_, window, cx| window.click("now-playing-play-pause", cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(playing(cx), Some(false), "Pause ran in {look:?}");
+        cx.update_window(o.window, |_, window, _| assert!(window.try_find_by_label("Play").is_some(), "now it offers Play"))
+            .unwrap();
+        cx.update_window(o.window, |_, window, cx| window.click("now-playing-next", cx)).unwrap();
+        cx.run_until_parked();
+        assert!(label(cx, o.window, "form-now-playing").unwrap().contains("Demo Track 2"), "Next ran in {look:?}");
+        cx.update_window(o.window, |_, window, cx| window.click("now-playing-previous", cx)).unwrap();
+        cx.run_until_parked();
+        let card = label(cx, o.window, "form-now-playing").unwrap();
+        assert!(card.contains("Demo Track.") && !card.contains("Demo Track 2"), "Previous ran in {look:?}: {card}");
+    }
+}

@@ -83,6 +83,7 @@ pub fn areas(s: &mut Snapshot) {
     s.ui.bluetooth_idle.enabled = true;
     s.ui.bluetooth_idle.minutes = 10.0;
     s.ui.bluetooth_idle.status = "Test Headphones disconnects in 9 min".into();
+    s.ui.media.forwarding = Some(true);
     s.ui.media.now_playing = Some(NowPlayingView {
         title: "Test Track".into(),
         artist: Some("Test Artist".into()),

@@ -48,6 +48,7 @@ use bridge_engine::{
     PlayoutOptions, ReceiverPlayout, UdpReceiver, UdpReceiverConfig,
 };
 use bridge_proto::control::{ControlMessage, ControlProtocol, PhoneHello, SourceStatus};
+use bridge_proto::media::MediaCommand;
 use bridge_proto::selection::ReceiverService;
 use bridge_proto::tailscale::TailscaleStatus;
 use discovery::{
@@ -145,6 +146,14 @@ impl Engine for LiveEngine {
         self.call(move |w| {
             if let Some(sender) = &w.sender {
                 sender.service.command(command);
+            }
+        });
+    }
+
+    fn sender_media(&mut self, command: MediaCommand) {
+        self.call(move |w| {
+            if let Some(sender) = &w.sender {
+                sender.service.media(command);
             }
         });
     }

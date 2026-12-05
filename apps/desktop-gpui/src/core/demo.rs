@@ -11,7 +11,7 @@ use bridge_engine::sender_control::LocalCommand;
 use bridge_engine::sender_output::OutputState;
 use bridge_engine::sender_internet::TailscaleState;
 use bridge_engine::sender_service::{MediaStatus, SenderSelection, SenderStatus};
-use bridge_proto::media::NowPlayingInfo;
+use bridge_proto::media::{MediaCommand, NowPlayingInfo};
 use bridge_proto::selection::LivenessState;
 use suite_desktop_core::driver::{DriverState, DriverView};
 use suite_desktop_core::engine::{
@@ -47,6 +47,10 @@ struct DemoSender {
     /// When the stream (re)started: the phone answers after a moment.
     streaming_since: Instant,
     internet_quality: bridge_proto::quality::InternetQuality,
+    /// The demo player: playing or paused, and the track number (0 is the
+    /// first), moved by the Now Playing buttons.
+    playing: bool,
+    track: usize,
 }
 
 impl DemoSender {
@@ -55,8 +59,10 @@ impl DemoSender {
     }
 }
 
-/// What the demo Mac's player plays while sending (no picture).
-fn demo_media() -> MediaStatus {
+/// What the demo Mac's player plays while sending (no picture): "Demo
+/// Track", then "Demo Track 2" and so on after Next.
+fn demo_media(playing: bool, track: usize) -> MediaStatus {
+    let title = if track == 0 { "Demo Track".to_owned() } else { format!("Demo Track {}", track + 1) };
     MediaStatus {
         can_control: true,
         problem: None,
@@ -68,8 +74,8 @@ fn demo_media() -> MediaStatus {
             can_control: true,
             duration: Some(215.0),
             elapsed: None,
-            is_playing: true,
-            title: "Demo Track".into(),
+            is_playing: playing,
+            title,
         }),
         artwork_key: None,
     }
@@ -132,6 +138,8 @@ impl Engine for DemoEngine {
             output_is_ours: false,
             released: false,
             streaming_since: Instant::now(),
+            playing: true,
+            track: 0,
         });
         Ok(())
     }
@@ -151,6 +159,17 @@ impl Engine for DemoEngine {
                 sender.selection.generation += 1;
             }
             LocalCommand::SetInternetQuality(q) => sender.internet_quality = q,
+        }
+    }
+
+    fn sender_media(&mut self, command: MediaCommand) {
+        let Some(sender) = &mut self.sender else { return };
+        match command {
+            MediaCommand::Play => sender.playing = true,
+            MediaCommand::Pause => sender.playing = false,
+            MediaCommand::TogglePlayPause => sender.playing = !sender.playing,
+            MediaCommand::NextTrack => sender.track += 1,
+            MediaCommand::PreviousTrack => sender.track = sender.track.saturating_sub(1),
         }
     }
 
@@ -199,7 +218,7 @@ impl Engine for DemoEngine {
                 default_output_name: Some(if sender.output_is_ours { DEMO_BRIDGE.into() } else { "Built-in Speakers".into() }),
                 ..Default::default()
             }),
-            media: sender.streaming().then(demo_media),
+            media: sender.streaming().then(|| demo_media(sender.playing, sender.track)),
             ..Default::default()
         };
         Some(SenderSnapshot {

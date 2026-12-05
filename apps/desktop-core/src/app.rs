@@ -15,6 +15,7 @@ use bridge_engine::sender_control::LocalCommand;
 use bridge_engine::sender_internet::TailscaleState;
 use bridge_engine::sender_service::SenderSelection;
 use bridge_engine::sender_output::BRIDGE_OUTPUT_NAME;
+use bridge_proto::media::MediaCommand;
 use bridge_proto::quality::{InternetQuality, StreamQuality};
 
 use crate::engine::{BridgeOutput, Engine, OutputAction, ReceiverRequest, SenderRequest, SenderSnapshot};
@@ -949,6 +950,20 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
                 self.engine.sender_command(LocalCommand::SelectReceiver(Some(receiver)));
             }
         }
+        Ok(self.state())
+    }
+
+    /// Previous, play / pause or next for this Mac's player (the Now
+    /// Playing card's buttons): the same media system the phone's commands
+    /// reach, through the running sender, whether or not it streams.
+    pub fn media_command(&mut self, command: MediaCommand) -> CommandResult {
+        if !self.settings.media_control {
+            return Err("Media control is off: turn on \"The phone controls this Mac's player\".".into());
+        }
+        if !self.sending() {
+            return Err("Nothing to control: Now Playing shows while the sender runs.".into());
+        }
+        self.engine.sender_media(command);
         Ok(self.state())
     }
 
