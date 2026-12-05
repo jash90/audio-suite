@@ -18,7 +18,8 @@ import os
 ///
 /// Everything it stores is `Sendable` (the platform objects are
 /// thread-safe behind their protocols), so the tasks that run those calls
-/// may refer back to the model and hop to the main actor with the result.
+/// run off the main actor; only their results come back to it (see
+/// `run(_:then:)`), so the model itself never leaves the main actor.
 @MainActor
 final class HandoffModel: ObservableObject, Sendable {
     /// Seconds after the Mac let go until the hint appears.
@@ -146,23 +147,22 @@ final class HandoffModel: ObservableObject, Sendable {
         isPairing = true
         notice = nil
         let client = client
-        Task.detached(priority: .userInitiated) { [weak self] in
+        run({
             let result: Result<HandoffMac, HandoffFailure>
             do {
                 result = .success(try client.pair(peer, code: code))
             } catch {
                 result = .failure(HandoffModel.failure(from: error))
             }
-            let snapshot = client.snapshot()
-            await MainActor.run { self?.paired(result, connection: snapshot.connection) }
-        }
+            return (result, client.snapshot().connection)
+        }, then: { model, outcome in model.paired(outcome.0, connection: outcome.1) })
     }
 
     /// Forgets the Mac on this iPhone (the Mac keeps its record until it
     /// forgets the iPhone).
     func forget() {
         let client = client
-        Task.detached(priority: .userInitiated) { [weak self] in
+        run({
             let result: Result<Void, HandoffFailure>
             do {
                 try client.forget()
@@ -170,9 +170,8 @@ final class HandoffModel: ObservableObject, Sendable {
             } catch {
                 result = .failure(HandoffModel.failure(from: error))
             }
-            let snapshot = client.snapshot()
-            await MainActor.run { self?.forgotten(result, connection: snapshot.connection) }
-        }
+            return (result, client.snapshot().connection)
+        }, then: { model, outcome in model.forgotten(outcome.0, connection: outcome.1) })
     }
 
     /// Reads the Mac's devices again.
@@ -188,15 +187,15 @@ final class HandoffModel: ObservableObject, Sendable {
         coordinator.clearOutcome(deviceID: device.id)
         sending = true
         let client = client
-        Task.detached(priority: .userInitiated) { [weak self] in
+        run({
             let result: Result<String, HandoffFailure>
             do {
                 result = .success(try client.release(device.id))
             } catch {
                 result = .failure(HandoffModel.failure(from: error))
             }
-            await MainActor.run { self?.started(request: result, device: device, takeBack: false) }
-        }
+            return result
+        }, then: { model, result in model.started(request: result, device: device, takeBack: false) })
     }
 
     /// The headphones did not come: the Mac connects them again.
@@ -211,15 +210,15 @@ final class HandoffModel: ObservableObject, Sendable {
         coordinator.clearOutcome(deviceID: device.id)
         sending = true
         let client = client
-        Task.detached(priority: .userInitiated) { [weak self] in
+        run({
             let result: Result<String, HandoffFailure>
             do {
                 result = .success(try client.takeBack(device.id))
             } catch {
                 result = .failure(HandoffModel.failure(from: error))
             }
-            await MainActor.run { self?.started(request: result, device: device, takeBack: true) }
-        }
+            return result
+        }, then: { model, result in model.started(request: result, device: device, takeBack: true) })
     }
 
     /// Opens the picker for `device`: scans for its LE side.
@@ -371,13 +370,29 @@ final class HandoffModel: ObservableObject, Sendable {
     /// Runs a client call that returns nothing off the main actor.
     private func send(_ call: @escaping @Sendable (any HandoffClientProtocol) throws -> Void) {
         let client = client
-        Task.detached(priority: .userInitiated) { [weak self] in
+        run({ () -> String? in
             do {
                 try call(client)
+                return nil
             } catch {
-                let text = HandoffModel.failure(from: error).text
-                await MainActor.run { self?.notice = text }
+                return HandoffModel.failure(from: error).text
             }
+        }, then: { model, text in
+            if let text { model.notice = text }
+        })
+    }
+
+    /// Runs a blocking client call off the main actor and hands its result
+    /// to `done` back on the main actor, unless the model is gone by then.
+    /// Only the result crosses actors, never the model.
+    private func run<T: Sendable>(
+        _ work: @escaping @Sendable () -> T,
+        then done: @escaping @MainActor (HandoffModel, T) -> Void
+    ) {
+        Task { [weak self] in
+            let value = await Task.detached(priority: .userInitiated, operation: work).value
+            guard let self else { return }
+            done(self, value)
         }
     }
 
