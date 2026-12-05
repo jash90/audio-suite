@@ -343,10 +343,12 @@ impl CommandCentre {
         if send.automatic.is_some() {
             col = col.child(muted("Automatic streaming captures iPhone (Mac Audio Bridge). Picking another source turns it off and streams that source.", t));
         }
-        let devices = send.devices.iter().enumerate().map(|(i, option)| {
+        let output_start = send.output_start;
+        let has_outputs = output_start < send.devices.len();
+        let devices = send.devices.iter().enumerate().flat_map(|(i, option)| {
             let command = option.command.clone();
             let keyboard = self.selected_device == Some(i);
-            div()
+            let row = div()
                 .id(ElementId::Name(format!("device-{i}").into()))
                 .role(Role::RadioButton)
                 .aria_label(SharedString::from(option.label.clone()))
@@ -367,7 +369,16 @@ impl CommandCentre {
                 }))
                 .child(div().w(px(14.)).text_color(hsla(t.accent_text)).child(if option.selected { "●" } else { "○" }))
                 .child(div().flex_1().min_w_0().child(option.label.clone()))
-                .children(option.note.map(|n| muted(n, t)))
+                .children(option.note.map(|n| muted(n, t)));
+            let group = match i {
+                0 => Some(("devices-inputs", "Inputs")),
+                i if i == output_start && has_outputs => Some(("devices-outputs", "Outputs (what the Mac plays)")),
+                _ => None,
+            };
+            let group = group.map(|(id, text)| {
+                div().id(id).role(Role::Heading).aria_label(text).test_support().pt(px(6.)).child(muted(text, t)).into_any_element()
+            });
+            group.into_iter().chain([row.into_any_element()])
         });
         col.child(div().id("devices").role(Role::RadioGroup).aria_label("Send from").flex().flex_col().children(devices))
             .child(muted(send.device_note, t))
