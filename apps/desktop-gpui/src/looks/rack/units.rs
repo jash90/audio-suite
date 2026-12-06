@@ -8,7 +8,6 @@ use gpui_kit::TestSupportExt as _;
 
 use crate::core::activity::ActivityFeed;
 use crate::core::command::{Area, Command};
-use crate::core::fallback::{fallback_sections, FallbackRow, FallbackSection};
 use crate::core::keymap::{display, shortcut_for};
 use crate::core::status::Status;
 use crate::core::telemetry::Cell;
@@ -35,7 +34,6 @@ pub(crate) struct Frame {
     driver: DriverVm,
     bar: StatusBarVm,
     feed: ActivityFeed,
-    sections: Vec<FallbackSection>,
     cells: Vec<Cell>,
     busy: bool,
 }
@@ -51,26 +49,9 @@ impl Frame {
             driver: driver_vm_for(m.snapshot()),
             bar: status_bar_vm(m.snapshot()),
             feed: m.feed().clone(),
-            sections: fallback_sections(m.snapshot(), m.feed()),
             cells,
             busy: m.busy(),
         }
-    }
-
-    /// The fallback rows of `area`, each once.
-    fn rows_in(&self, area: Area) -> Vec<&FallbackRow> {
-        let mut seen = Vec::<&str>::new();
-        self.sections
-            .iter()
-            .flat_map(|s| s.rows.iter())
-            // Needs-a-look lines are on the printer.
-            .filter(|r| r.area == area && !r.id.starts_with("event-"))
-            .filter(|r| {
-                let fresh = !seen.contains(&r.id.as_str());
-                seen.push(r.id.as_str());
-                fresh
-            })
-            .collect()
     }
 }
 
@@ -436,42 +417,6 @@ fn analyzer(rack: &Rack, f: &Frame, p: &RackPalette) -> AnyElement {
     parts::unit(p, "unit-analyzer", "SA-64", "Packets · levels", p.led_blue, None, false, children)
 }
 
-fn row_unit_body(rack: &Rack, p: &RackPalette, rows: &[&FallbackRow], window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
-    rows.iter()
-        .map(|r| {
-            let keys: Vec<AnyElement> = r
-                .actions
-                .iter()
-                .enumerate()
-                .map(|(i, (label, command))| {
-                    key(p, &format!("row-{}-{i}", r.id), label.clone(), None, None, false, window, cx, runner(&rack.model, command.clone()))
-                })
-                .collect();
-            div()
-                .id(SharedString::from(format!("rack-row-{}", r.id)))
-                .role(Role::Group)
-                .aria_label(SharedString::from(format!("{}: {}. {}", r.status.label(), r.title, r.detail)))
-                .test_support()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .py(px(4.))
-                .child(led(p, r.status, 8.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(r.title.clone()))
-                        .when(!r.detail.is_empty(), |d| d.child(note(p, r.detail.clone()))),
-                )
-                .children(keys)
-                .into_any_element()
-        })
-        .collect()
-}
-
 fn system(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx: &mut App) -> AnyElement {
     let d = &f.driver;
     let mut keys = Vec::new();
@@ -520,7 +465,7 @@ pub(crate) fn right_units(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut 
         (Area::Devices, "BT-4", "Devices", 0x7c9cffff),
         (Area::Network, "NW-1", "Network", p.led_green),
     ] {
-        units.push(expansion(rack, f, p, area, model, name, tint, window, cx));
+        units.push(expansion(rack, p, area, model, name, tint, window, cx));
     }
     units
 }
@@ -571,6 +516,11 @@ fn printer(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx: &mu
     if lines.is_empty() {
         lines.push(div().py(px(4.)).child("Nothing yet.").into_any_element());
     }
+    // The receipt is cut off: say so (⌘K and the other looks show the rest).
+    if order.len() > RECEIPT_LINES {
+        let more = order.len() - RECEIPT_LINES;
+        lines.push(div().id("activity-more").py(px(4.)).text_size(px(11.)).child(format!("… {more} more")).into_any_element());
+    }
     let needs = f.feed.needs_look();
     let title = if needs == 0 { "ACTIVITY".to_owned() } else { format!("ACTIVITY · {needs} NEED A LOOK") };
     let mut children = vec![div()
@@ -597,7 +547,6 @@ fn printer(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx: &mu
 #[allow(clippy::too_many_arguments)]
 fn expansion(
     rack: &Rack,
-    f: &Frame,
     p: &RackPalette,
     area: Area,
     model: &str,
@@ -612,10 +561,8 @@ fn expansion(
         Area::Network => vec![rack.network_form.clone().into_any_element()],
         Area::Apps => vec![rack.apps_form.clone().into_any_element()],
         Area::Devices => vec![rack.sound_form.clone().into_any_element(), forms::devices::render(&rack.model, &t, cx)],
-        _ => {
-            let rows = f.rows_in(area);
-            vec![div().flex().flex_col().children(row_unit_body(rack, p, &rows, window, cx)).into_any_element()]
-        }
+        // Send, Activity and Settings have units of their own.
+        _ => Vec::new(),
     };
     let mut children = vec![note(p, area.subtitle())];
     children.push(div().mt(px(8.)).flex().flex_col().gap(px(12.)).children(body).into_any_element());

@@ -3,8 +3,8 @@
 //! [`OLDER_FILES`] older files beside it), and "Export logs…", a ZIP of
 //! them with the system's Bluetooth and audio log of the same hours.
 //!
-//! Nothing is written while "Detailed logs" in Settings ([`set_verbose`])
-//! is off. On, it writes every warning and error and this suite's info and
+//! Nothing but a crash is written while "Detailed logs" in Settings
+//! ([`set_verbose`]) is off. On, it writes every warning and error and this suite's info and
 //! debug records: each step of a handoff, the Bluetooth calls and how long
 //! they took.
 
@@ -64,11 +64,16 @@ pub fn is_ours(target: &str) -> bool {
     OUR_CRATES.contains(&root)
 }
 
-/// Whether a record is written: nothing with "Detailed logs" off; with it
-/// on, every warning and error and this suite's info and debug records.
+/// The target of a panic's record: written whatever the setting.
+pub const PANIC_TARGET: &str = "suite_desktop_core::panic";
+
+/// Whether a record is written: with "Detailed logs" off only a panic;
+/// with it on, every warning and error and this suite's info and debug
+/// records.
 pub fn wanted(level: log::Level, target: &str, verbose: bool) -> bool {
-    // Off means off: nothing is written, not even warnings.
-    verbose && (level <= log::Level::Warn || (level <= log::Level::Debug && is_ours(target)))
+    // Off means off: nothing is written, not even warnings; only a crash
+    // still leaves its line.
+    target == PANIC_TARGET || (verbose && (level <= log::Level::Warn || (level <= log::Level::Debug && is_ours(target))))
 }
 
 /// "Detailed logs" on or off; takes effect for the next record.
@@ -114,7 +119,7 @@ pub fn install(dir: &Path, app: &str) -> Result<(), String> {
     let _ = INSTALLED.set(dir.to_path_buf());
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        log::error!(target: "suite_desktop_core::panic", "{info}");
+        log::error!(target: PANIC_TARGET, "{info}");
         previous(info);
     }));
     log::warn!("{app} started, process {}", std::process::id());
@@ -498,6 +503,7 @@ mod tests {
         assert!(!wanted(Warn, "gpui::window", false), "off writes nothing");
         assert!(!wanted(Error, "peer_link::net::runner", false), "off writes nothing");
         assert!(!wanted(Info, "peer_link::net::runner", false));
+        assert!(wanted(Error, PANIC_TARGET, false), "a crash is written anyway");
         assert!(wanted(Warn, "gpui::window", true));
         assert!(wanted(Error, "peer_link::net::runner", true));
         assert!(wanted(Info, "peer_link::net::runner", true));

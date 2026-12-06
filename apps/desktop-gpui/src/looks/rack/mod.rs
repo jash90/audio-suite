@@ -2,8 +2,8 @@
 //! master unit stays on top (status display, ⌘K key, the power key); below
 //! it two columns of units scroll, one unit per job: TX-192 sends, SA-64
 //! shows the packets and levels, SYS-1 holds the driver, LG-1 prints the
-//! activity, and expansion units stand in for the areas this window does
-//! not draw yet. Every knob, fader, lever and key is a drawn control from
+//! activity, and expansion units host the other areas' shared forms
+//! (`ui::forms`). Every knob, fader, lever and key is a drawn control from
 //! `ui::draw` with its own accessibility role, label and value.
 //!
 //! Logic-free: everything comes from the view models and every action is a

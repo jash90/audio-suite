@@ -412,7 +412,8 @@ fn a_permission_in_the_way_shows_with_its_fix_in_every_look(cx: &mut TestAppCont
                     .unwrap()
                     .starts_with("Problem: Local Network access is off"));
                 click(cx, &o, "permission-action-0");
-            }            LookId::Rack => {
+            }
+            LookId::Rack => {
                 assert_eq!(
                     label(cx, o.window, "permission").as_deref(),
                     Some("Problem: Local Network access is off")
