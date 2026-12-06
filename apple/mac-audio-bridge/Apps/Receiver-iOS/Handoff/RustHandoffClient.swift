@@ -73,6 +73,10 @@ final class RustHandoffClient: HandoffClientProtocol, @unchecked Sendable {
         try call { try client.takeBack(device: device) }
     }
 
+    func deviceID(forAddress address: String) -> String? {
+        client.deviceIdFor(address: address)
+    }
+
     func wake() {
         client.wake()
     }

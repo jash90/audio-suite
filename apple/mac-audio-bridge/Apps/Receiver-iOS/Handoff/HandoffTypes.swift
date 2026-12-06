@@ -167,8 +167,8 @@ enum HandoffFailure: Error, Equatable, Sendable {
         case .needsUpdate(let version): return "The Mac's app speaks protocol version \(version); version 2 is needed. Update Mac Audio Bridge on the Mac."
         case .refused(let reason):
             switch reason {
-            case .badCode: return "That code is wrong. The Mac shows a new one under “Pair a Mac”."
-            case .notPairing: return "The Mac is not showing a code. On the Mac, tap “Pair a Mac” first."
+            case .badCode: return "That code is wrong. The Mac shows a new one under “Pair a Mac or iPhone”."
+            case .notPairing: return "The Mac is not showing a code. On the Mac, click “Pair a Mac or iPhone” first."
             case .notPaired: return "The Mac no longer knows this iPhone. Pair again."
             case .versionMismatch: return "The Mac speaks another protocol version; update Mac Audio Bridge on both."
             default: return "The Mac refused: \(reason.text)."
@@ -197,6 +197,9 @@ protocol HandoffClientProtocol: AnyObject, Sendable {
     func report(request: String, device: String, got: Bool) throws
     /// Returns the request's id.
     func takeBack(_ device: String) throws -> String
+    /// The id the paired Mac gives the headphones at Bluetooth `address`
+    /// ("aa:bb:cc:dd:ee:ff"); nil without a Mac.
+    func deviceID(forAddress address: String) -> String?
     /// The app came back from the background.
     func wake()
     func stop()

@@ -15,6 +15,9 @@ struct RoutePort: Equatable, Sendable {
     /// The name of the port's data source, when the system gives one.
     let sourceName: String?
     let kind: RoutePortKind
+    /// The port's UID: for Bluetooth, the device address and a suffix
+    /// ("AA:BB:CC:DD:EE:FF-tacl").
+    var uid: String = ""
 
     var isBluetooth: Bool { kind != .other }
 
@@ -32,6 +35,17 @@ enum RouteNameMatcher {
     /// The name the Mac shows for a device it has no name for: never a match.
     static let placeholder = "Bluetooth device"
 
+    /// The Bluetooth address a port's UID begins with
+    /// ("A0:B1:C2:D3:E4:F5-tacl" → "a0:b1:c2:d3:e4:f5"), or nil.
+    static func address(ofPortUID uid: String) -> String? {
+        let hex = uid.prefix(17).lowercased().filter { $0 != ":" }
+        guard uid.count >= 17, hex.count == 12, hex.allSatisfy(\.isHexDigit) else { return nil }
+        return stride(from: 0, to: 12, by: 2).map { i -> String in
+            let start = hex.index(hex.startIndex, offsetBy: i)
+            return String(hex[start..<hex.index(start, offsetBy: 2)])
+        }.joined(separator: ":")
+    }
+
     /// Lower case, letters and digits only: "WH-1000XM5" and "wh-1000xm5",
     /// "AirPods Pro" and "airpods pro" are the same.
     static func normalized(_ name: String) -> String {
@@ -43,6 +57,20 @@ enum RouteNameMatcher {
     /// ("Bluetooth Headset") is not the device: the move waits rather than
     /// reporting a guess.
     static func routeHas(deviceNamed deviceName: String, ports: [RoutePort]) -> Bool {
+        routeHas(deviceNamed: deviceName, deviceID: nil, ports: ports, idOf: { _ in nil })
+    }
+
+    /// The same, and first by the Bluetooth address: the phone may name
+    /// the headphones otherwise than the Mac ("AirPods" here, "AirPods 4
+    /// (ANC)" there). The Mac names a device by an id derived from its
+    /// address and the pairing key; `idOf` derives it from a port's address.
+    static func routeHas(deviceNamed deviceName: String, deviceID: String?, ports: [RoutePort], idOf: (String) -> String?) -> Bool {
+        if let deviceID {
+            let ids = ports.filter(\.isBluetooth).compactMap { address(ofPortUID: $0.uid) }.compactMap(idOf)
+            if ids.contains(deviceID.lowercased()) {
+                return true
+            }
+        }
         let wanted = normalized(deviceName)
         guard !wanted.isEmpty, wanted != normalized(placeholder) else { return false }
         return ports.contains { port in

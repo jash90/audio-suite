@@ -17,6 +17,8 @@ final class FakeHandoffClient: HandoffClientProtocol, @unchecked Sendable {
     private var requestCount = 0
     /// The Mac answers the next release at once, before the call returns.
     private var failsAtOnce = false
+    /// The ids `deviceID(forAddress:)` gives, by address.
+    var addressIDs: [String: String] = [:]
     private var state: HandoffLink
     private var devices: [HandoffDevice]
 
@@ -113,6 +115,10 @@ final class FakeHandoffClient: HandoffClientProtocol, @unchecked Sendable {
         try check()
         record("takeBack \(device)")
         return "back\(next())"
+    }
+
+    func deviceID(forAddress address: String) -> String? {
+        lock.withLock { addressIDs[address] }
     }
 
     func wake() {
@@ -273,6 +279,23 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
         #expect(RouteNameMatcher.routeHas(deviceNamed: RouteNameMatcher.placeholder, ports: [bluetoothPort("Bluetooth Device")]) == false)
         #expect(RouteNameMatcher.routeHas(deviceNamed: "", ports: [bluetoothPort("")]) == false)
         #expect(RouteNameMatcher.normalized("  Élan-vital  42! ") == "élanvital42")
+    }
+
+    @Test func theAddressMatchesWhateverThePhoneCallsThem() {
+        // The Mac's id of the headphones: derived from their address and the pairing key.
+        let idOf: (String) -> String? = { $0 == "a0:b1:c2:d3:e4:f5" ? "0123456789abcdef0123456789abcdef" : "ffffffffffffffffffffffffffffffff" }
+        let id = "0123456789abcdef0123456789abcdef"
+        let here = RoutePort(portName: "AirPods", sourceName: nil, kind: .bluetoothA2DP, uid: "A0:B1:C2:D3:E4:F5-tacl")
+        #expect(RouteNameMatcher.routeHas(deviceNamed: "AirPods 4 (ANC)", deviceID: id, ports: [here], idOf: idOf))
+        // Another pair, or a port that is not Bluetooth, is not them.
+        let other = RoutePort(portName: "AirPods", sourceName: nil, kind: .bluetoothA2DP, uid: "A0:B1:C2:D3:E4:F6-tacl")
+        #expect(RouteNameMatcher.routeHas(deviceNamed: "AirPods 4 (ANC)", deviceID: id, ports: [other], idOf: idOf) == false)
+        let wired = RoutePort(portName: "Headphones", sourceName: nil, kind: .other, uid: "A0:B1:C2:D3:E4:F5-tacl")
+        #expect(RouteNameMatcher.routeHas(deviceNamed: "AirPods 4 (ANC)", deviceID: id, ports: [wired], idOf: idOf) == false)
+        // Without a Mac (no ids), the name decides as before.
+        #expect(RouteNameMatcher.routeHas(deviceNamed: "AirPods", deviceID: id, ports: [here], idOf: { _ in nil }))
+        #expect(RouteNameMatcher.address(ofPortUID: "A0:B1:C2:D3:E4:F5-tsco") == "a0:b1:c2:d3:e4:f5")
+        #expect(RouteNameMatcher.address(ofPortUID: "Speaker") == nil)
     }
 }
 
@@ -578,6 +601,19 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
             makeBrowser: { _, _, _ in FakeBrowsing() })
         model.start()
         return (model, client, linking, routes)
+    }
+
+    @Test func headphonesTheIPhoneNamesOtherwiseAreKnownByTheirAddress() async {
+        let (model, client, _, routes) = make()
+        client.addressIDs["a0:b1:c2:d3:e4:f5"] = headphones.id
+        await eventually("the list on start") { model.devices == [headphones] }
+        model.move(headphones)
+        await eventually("the move") { client.recorded.contains { $0 == "release \(headphones.id)" } }
+        client.emit(.deviceEvent(request: "request1", device: headphones.id, event: .released, reason: nil))
+        await eventually("waiting") { model.operation.map { model.statusText($0).contains("Waiting") } == true }
+        // The phone calls them "AirPods"; the Mac "Test Headphones".
+        routes.fire([RoutePort(portName: "AirPods", sourceName: nil, kind: .bluetoothA2DP, uid: "A0:B1:C2:D3:E4:F5-tacl")])
+        await eventually("reported moved") { client.recorded.contains { $0 == "report true request1 \(headphones.id)" } }
     }
 
     @Test func aMoveSendsTheReleaseWatchesTheRouteAndReportsMoved() async {

@@ -89,13 +89,13 @@ pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> AnyElement {
         .collect();
     form.push(list("bt-devices", "Bluetooth devices", devices));
     if vm.devices.is_empty() {
-        form.push(muted(if vm.computers.is_empty() { "Pair a Mac to move devices." } else { "No paired Bluetooth devices." }, t));
+        form.push(muted(if vm.computers.is_empty() { "Pair a Mac or iPhone to move devices." } else { "No paired Bluetooth devices." }, t));
     }
     if let Some(note) = &vm.devices_note {
         form.push(muted(note.clone(), t));
     }
 
-    form.push(subheading("My Macs", t));
+    form.push(subheading("My Macs and iPhones", t));
     let macs = vm
         .computers
         .iter()
@@ -105,22 +105,22 @@ pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> AnyElement {
             line(format!("mac-{i}"), format!("{}: {}", c.name, c.detail), c.status, c.name.clone(), c.detail.clone(), Some(forget.into_any_element()), t)
         })
         .collect();
-    form.push(list("macs", "My Macs", macs));
+    form.push(list("macs", "My Macs and iPhones", macs));
     if vm.computers.is_empty() {
-        form.push(muted("No Mac paired yet.", t));
+        form.push(muted("No Mac or iPhone paired yet.", t));
     }
     if let Some(pairing) = &vm.pairing {
         form.push(
             div()
                 .id("pairing-code")
                 .role(Role::Status)
-                .aria_label(SharedString::from(format!("Code for the other Mac: {}. {}", pairing.code, pairing.detail)))
+                .aria_label(SharedString::from(format!("Pairing code: {}. {}", pairing.code, pairing.detail)))
                 .test_support()
                 .p(px(10.))
                 .rounded(px(8.))
                 .border_1()
                 .border_color(hsla(t.line))
-                .child(div().flex().gap(px(6.)).child("Code for the other Mac:").child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(pairing.code.clone())))
+                .child(div().flex().gap(px(6.)).child("Pairing code:").child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(pairing.code.clone())))
                 .child(muted(pairing.detail.clone(), t))
                 .into_any_element(),
         );

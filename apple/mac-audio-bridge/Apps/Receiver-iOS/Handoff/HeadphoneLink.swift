@@ -41,7 +41,7 @@ final class AudioSessionRouteWatcher: AudioRouteWatching, @unchecked Sendable {
 
     static func ports() -> [RoutePort] {
         AVAudioSession.sharedInstance().currentRoute.outputs.map { port in
-            RoutePort(portName: port.portName, sourceName: port.dataSources?.first?.dataSourceName, kind: kind(of: port.portType))
+            RoutePort(portName: port.portName, sourceName: port.dataSources?.first?.dataSourceName, kind: kind(of: port.portType), uid: port.uid)
         }
     }
 

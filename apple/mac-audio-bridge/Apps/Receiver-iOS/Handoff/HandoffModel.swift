@@ -342,6 +342,7 @@ final class HandoffModel: ObservableObject, Sendable {
         sending = false
         switch request {
         case .success(let id):
+            logger.notice("handoff: \(takeBack ? "back on the Mac" : "move to iPhone", privacy: .public) asked of the Mac")
             apply(
                 takeBack
                     ? coordinator.startTakeBack(request: id, deviceID: device.id, deviceName: device.name)
@@ -353,6 +354,7 @@ final class HandoffModel: ObservableObject, Sendable {
                 clientEvent(entry.event)
             }
         case .failure(let failure):
+            logger.error("handoff: the Mac refused the request (\(failure.text, privacy: .public))")
             notice = failure.text
         }
     }
@@ -432,7 +434,7 @@ final class HandoffModel: ObservableObject, Sendable {
                 apply(coordinator.reconnected(devices: list))
             }
         case .deviceEvent(let request, let device, let event, let reason):
-            logger.debug("handoff: \(event == .failed ? "failed" : "event", privacy: .public) for a request")
+            logger.notice("handoff: the Mac says \(String(describing: event), privacy: .public) (\(reason.map { String(describing: $0) } ?? "no reason", privacy: .public))")
             guard coordinator.has(request: request) else {
                 if coordinator.lateEvent(request: request, event: event, reason: reason) {
                     publish()
@@ -495,6 +497,9 @@ final class HandoffModel: ObservableObject, Sendable {
         let ended = operation != nil && coordinator.active == nil
         if operation != coordinator.active {
             operation = coordinator.active
+            if let active = coordinator.active {
+                logger.notice("handoff: \(self.statusText(active), privacy: .public)")
+            }
         }
         if outcomes != coordinator.lastOutcome {
             outcomes = coordinator.lastOutcome
@@ -526,7 +531,9 @@ final class HandoffModel: ObservableObject, Sendable {
     private func routeChanged(_ ports: [RoutePort]) {
         route = ports
         guard case .move(let move)? = coordinator.active else { return }
-        if RouteNameMatcher.routeHas(deviceNamed: move.deviceName, ports: ports) {
+        logger.notice("handoff: the route is now \(ports.map { "\($0.portName) (\($0.kind))" }.joined(separator: ", "), privacy: .public)")
+        let client = client
+        if RouteNameMatcher.routeHas(deviceNamed: move.deviceName, deviceID: move.deviceID, ports: ports, idOf: { client.deviceID(forAddress: $0) }) {
             apply(coordinator.routeAppeared())
         }
     }
@@ -652,6 +659,7 @@ private final class UnavailableHandoffClient: HandoffClientProtocol, @unchecked 
     func release(_ device: String) throws -> String { throw HandoffFailure.unsupported }
     func report(request: String, device: String, got: Bool) throws { throw HandoffFailure.unsupported }
     func takeBack(_ device: String) throws -> String { throw HandoffFailure.unsupported }
+    func deviceID(forAddress address: String) -> String? { nil }
     func wake() {}
     func stop() {}
 }

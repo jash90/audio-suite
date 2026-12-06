@@ -245,6 +245,14 @@ final class PeerBrowser: PeerBrowsing, @unchecked Sendable {
         private func resolved(errorCode: DNSServiceErrorType, host: String, port: UInt16) {
             guard !cancelled, errorCode == kDNSServiceErr_NoError, !host.isEmpty else { return }
             self.port = port
+            // A resolve answers again (another interface, a new host): the
+            // previous address query ends here. Left running, it would call
+            // back into this object after `cancel()` and its release, as
+            // `cancel()` only ends the query it knows.
+            if let previous = self.addressRef {
+                DNSServiceRefDeallocate(previous)
+                self.addressRef = nil
+            }
             var addressRef: DNSServiceRef?
             let error = DNSServiceGetAddrInfo(
                 &addressRef, 0, 0, DNSServiceProtocol(kDNSServiceProtocol_IPv4 | kDNSServiceProtocol_IPv6), host,

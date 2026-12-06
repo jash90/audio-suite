@@ -3,10 +3,10 @@ import SwiftUI
 
 /// The bottom tab bar's tabs.
 enum AppTab: Hashable {
-    case now, sources, details, settings
+    case now, sources, devices, details, settings
 }
 
-/// The app: Now · Sources · Details · Settings in the system tab bar
+/// The app: Now · Sources · Devices · Details · Settings in the system tab bar
 /// (Liquid Glass on iOS 26). Owns the receiver model and the phone
 /// handoff, and starts them.
 struct RootView: View {
@@ -34,6 +34,13 @@ struct RootView: View {
                         .navigationTitle("Sources")
                 }
             }
+            // Moving the Mac's headphones here and back (as Magic Switch
+            // does between Macs): a tab of its own, not a page in Settings.
+            Tab("Devices", systemImage: "headphones", value: AppTab.devices) {
+                NavigationStack {
+                    HandoffView(model: handoff)
+                }
+            }
             Tab("Details", systemImage: "waveform.path.ecg", value: AppTab.details) {
                 NavigationStack {
                     DetailsView(model: model, sources: model.sources)
@@ -41,7 +48,7 @@ struct RootView: View {
             }
             Tab("Settings", systemImage: "gearshape", value: AppTab.settings) {
                 NavigationStack {
-                    SettingsView(model: model, sources: model.sources, latencyMode: $latencyMode, handoff: handoff)
+                    SettingsView(model: model, sources: model.sources, latencyMode: $latencyMode)
                 }
             }
         }

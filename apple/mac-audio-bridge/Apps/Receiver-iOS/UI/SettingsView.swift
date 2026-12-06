@@ -2,13 +2,12 @@ import BridgeCore
 import SwiftUI
 import UIKit
 
-/// The Settings tab: delay mode, the active Mac's quality, Bluetooth
-/// devices (the phone handoff), the mic, data use, and the stats log.
+/// The Settings tab: delay mode, the active Mac's quality, the mic, data
+/// use, and the stats log (the phone handoff has the Devices tab).
 struct SettingsView: View {
     @ObservedObject var model: ReceiverModel
     @ObservedObject var sources: SourcesModel
     @Binding var latencyMode: JitterLatencyMode
-    @ObservedObject var handoff: HandoffModel
     @ObservedObject private var advertisement = ReceiverAdvertisement.shared
 
     var body: some View {
@@ -44,29 +43,6 @@ struct SettingsView: View {
                 Text("Sound")
             } footer: {
                 Text("Each Mac keeps its own qualities. Over the internet (Tailscale, cellular) the Internet quality applies; the MB/h are what it costs per hour.")
-            }
-
-            Section {
-                NavigationLink {
-                    HandoffView(model: handoff)
-                } label: {
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Bluetooth Devices")
-                            Text(HandoffModel.text(handoff.link))
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    } icon: {
-                        Image(systemName: "headphones")
-                            .foregroundStyle(Brand.blue)
-                    }
-                }
-                .accessibilityIdentifier("handoff.settings")
-            } header: {
-                Text("Devices")
-            } footer: {
-                Text("Move the Mac's Bluetooth headphones to this iPhone and back, whether or not it is streaming.")
             }
 
             if FeatureFlags.phoneMicrophone {

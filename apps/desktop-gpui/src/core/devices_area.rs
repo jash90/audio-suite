@@ -68,7 +68,7 @@ impl HandoffAction {
         match self {
             HandoffAction::SetEnabled(true) => "Move Bluetooth devices between my Macs: turn on".into(),
             HandoffAction::SetEnabled(false) => "Move Bluetooth devices between my Macs: turn off".into(),
-            HandoffAction::StartPairing => "Pair a Mac".into(),
+            HandoffAction::StartPairing => "Pair a Mac or iPhone".into(),
             HandoffAction::CancelPairing => "Cancel pairing".into(),
             HandoffAction::Join { name: Some(name), .. } => format!("Pair with {name}"),
             HandoffAction::Join { .. } => "Pair with the code shown on the other Mac".into(),
@@ -90,7 +90,7 @@ impl HandoffAction {
                     Some(name) => format!("Pair with {name}"),
                     None => "Pair with another Mac".to_owned(),
                 },
-                detail: "Type the six-digit code the other Mac shows (Pair a Mac on that Mac first).".to_owned(),
+                detail: "Type the six-digit code the other Mac shows (Pair a Mac or iPhone on that Mac first).".to_owned(),
                 placeholder: "123 456",
                 ok: "Pair",
             }),
@@ -153,7 +153,7 @@ pub struct DevicesVm {
     pub devices_note: Option<String>,
     pub computers: Vec<ComputerVm>,
     pub pairing: Option<PairingVm>,
-    /// "Pair a Mac" or "Cancel pairing".
+    /// "Pair a Mac or iPhone" or "Cancel pairing".
     pub pairing_action: Option<(String, Command)>,
     /// One "type the code" action per Mac showing one (or one for any).
     pub join: Vec<(String, Command)>,
@@ -228,7 +228,7 @@ pub fn devices_vm(snapshot: &Snapshot) -> DevicesVm {
         if pairing.is_some() {
             ("Cancel".to_owned(), Command::Handoff(HandoffAction::CancelPairing))
         } else {
-            ("Pair a Mac".to_owned(), Command::Handoff(HandoffAction::StartPairing))
+            ("Pair a Mac or iPhone".to_owned(), Command::Handoff(HandoffAction::StartPairing))
         }
     });
     let join = if !v.ready {
@@ -316,7 +316,7 @@ pub fn fallback(snapshot: &Snapshot) -> FallbackSection {
             rows.push(r);
         }
         if vm.devices.is_empty() {
-            let text = if vm.computers.is_empty() { "Pair a Mac to move devices." } else { "No paired Bluetooth devices." };
+            let text = if vm.computers.is_empty() { "Pair a Mac or iPhone to move devices." } else { "No paired Bluetooth devices." };
             rows.push(row("bt-none".into(), Status::Info, text.into(), String::new()));
         }
         if let Some(note) = &vm.devices_note {
@@ -328,8 +328,8 @@ pub fn fallback(snapshot: &Snapshot) -> FallbackSection {
             rows.push(r);
         }
         let (title, detail) = match &vm.pairing {
-            Some(p) => (format!("Code for the other Mac: {}", p.code), p.detail.clone()),
-            None => ("Pair a Mac".to_owned(), "Show a code here, or type the code shown on the other Mac.".to_owned()),
+            Some(p) => (format!("Pairing code: {}", p.code), p.detail.clone()),
+            None => ("Pair a Mac or iPhone".to_owned(), "Show a code here for another Mac or an iPhone, or type the code another Mac shows.".to_owned()),
         };
         let mut pairing = row("pairing".into(), if vm.pairing.is_some() { Status::Progress } else { Status::Info }, title, detail);
         pairing.actions.extend(vm.pairing_action.clone());
@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(vm.devices[0].actions[0].0, "Move to Test Mac (2)");
         assert_eq!(vm.computers[0].status, Status::Ok);
         assert_eq!(vm.join.len(), 1, "one Mac shows a code: one join action");
-        assert_eq!(vm.pairing_action.as_ref().unwrap().0, "Pair a Mac");
+        assert_eq!(vm.pairing_action.as_ref().unwrap().0, "Pair a Mac or iPhone");
         assert_eq!(vm.activity[0].0, Status::Problem);
     }
 
