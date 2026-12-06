@@ -17,7 +17,7 @@ use suite_desktop_core::driver::{DriverState, DriverView};
 use suite_desktop_core::engine::{
     BridgeOutput, Engine, OutputAction, ReceiverRequest, ReceiverSnapshot, SenderRequest, SenderSnapshot,
 };
-use suite_desktop_core::model::{CaptureDevice, DeviceKind, MacEntry};
+use suite_desktop_core::model::{CaptureDevice, DeviceKind, MacEntry, SoundDevice, SystemSoundView};
 use suite_desktop_core::{LoginItem, Settings, SettingsStore};
 
 use crate::core::backend::{CoreBackend, DriverControl};
@@ -96,7 +96,12 @@ pub struct DemoEngine {
     pub connect_after: f64,
     /// The Bluetooth idle listener (on: its timeout); it never touches a device.
     bt_idle: Option<f64>,
+    /// The Mac's default input (a demo UID).
+    sound_input: String,
 }
+
+const DEMO_SPEAKERS_UID: &str = "demo-speakers";
+const DEMO_BRIDGE_UID: &str = "demo-bridge";
 
 impl Default for DemoEngine {
     fn default() -> Self {
@@ -106,7 +111,15 @@ impl Default for DemoEngine {
 
 impl DemoEngine {
     pub fn with_driver(driver: DriverFlag) -> Self {
-        Self { sender: None, driver, receiver: None, phone_answers: true, connect_after: 1.5, bt_idle: None }
+        Self {
+            sender: None,
+            driver,
+            receiver: None,
+            phone_answers: true,
+            connect_after: 1.5,
+            bt_idle: None,
+            sound_input: "demo-mic".into(),
+        }
     }
 }
 
@@ -117,6 +130,27 @@ impl Engine for DemoEngine {
             CaptureDevice { name: DEMO_BRIDGE.into(), kind: DeviceKind::Output, bridge: true },
             CaptureDevice { name: "Built-in Speakers".into(), kind: DeviceKind::Output, bridge: false },
         ]
+    }
+
+    fn system_sound(&self) -> Option<SystemSoundView> {
+        let device = |uid: &str, name: &str| SoundDevice { uid: uid.into(), name: name.into() };
+        let ours = self.sender.as_ref().is_some_and(|s| s.output_is_ours);
+        Some(SystemSoundView {
+            outputs: vec![device(DEMO_SPEAKERS_UID, "Built-in Speakers"), device(DEMO_BRIDGE_UID, DEMO_BRIDGE)],
+            inputs: vec![device("demo-mic", "Built-in Microphone"), device("demo-usb", "USB Microphone")],
+            output: Some(if ours { DEMO_BRIDGE_UID } else { DEMO_SPEAKERS_UID }.into()),
+            input: Some(self.sound_input.clone()),
+        })
+    }
+
+    fn set_system_device(&mut self, input: bool, uid: &str) -> Result<(), String> {
+        if input {
+            self.sound_input = uid.into();
+        } else {
+            // As the Sound menu does in automatic mode.
+            self.sender_output_action(if uid == DEMO_BRIDGE_UID { OutputAction::UseBridge } else { OutputAction::SwitchBack });
+        }
+        Ok(())
     }
 
     fn macs(&mut self) -> Vec<MacEntry> {

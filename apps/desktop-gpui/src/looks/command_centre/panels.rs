@@ -340,6 +340,7 @@ impl CommandCentre {
             col = col.child(self.driver_card(f));
         }
         col = col.child(heading("Send from", t));
+        col = col.child(muted("What the phone hears. It does not change the Mac's output or input: pick those in Devices.", t));
         if send.automatic.is_some() {
             col = col.child(muted("Automatic streaming captures iPhone (Mac Audio Bridge). Picking another source turns it off and streams that source.", t));
         }

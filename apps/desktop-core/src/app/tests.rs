@@ -9,7 +9,7 @@ use bridge_proto::selection::LivenessState;
 
 use super::*;
 use crate::engine::{BridgeOutput, OutputAction, ReceiverSnapshot, SenderSnapshot};
-use crate::model::{CaptureDevice, DeviceKind, MacEntry};
+use crate::model::{CaptureDevice, DeviceKind, MacEntry, SoundDevice};
 
 /// A change of the receiver choice, as the engine's control loop takes it.
 #[derive(Clone, Debug)]
@@ -130,6 +130,8 @@ struct FakeEngine {
     mic_level: f32,
     /// An app plays to the bridge output.
     bridge_playing: Option<bool>,
+    /// The Mac's output and input (`None`: not macOS).
+    sound: Option<SystemSoundView>,
 }
 
 impl Engine for FakeEngine {
@@ -236,6 +238,18 @@ impl Engine for FakeEngine {
     }
     fn tailscale_status(&mut self) -> Option<bridge_proto::tailscale::TailscaleStatus> {
         self.tailscale_status.clone()
+    }
+    fn system_sound(&self) -> Option<SystemSoundView> {
+        self.sound.clone()
+    }
+    fn set_system_device(&mut self, input: bool, uid: &str) -> Result<(), String> {
+        self.calls.push(format!("set_system_device input={input} {uid}"));
+        let sound = self.sound.as_mut().ok_or("not macOS")?;
+        if !sound.devices(input).iter().any(|d| d.uid == uid) {
+            return Err("That device is not connected any more.".into());
+        }
+        *(if input { &mut sound.input } else { &mut sound.output }) = Some(uid.into());
+        Ok(())
     }
     fn bt_idle_supported(&self) -> bool {
         self.bt_supported
@@ -1782,4 +1796,71 @@ fn the_phone_mic_section_follows_the_senders_mic_report() {
     core.stop_sending().unwrap();
     assert!(!core.state().mic.available);
     assert_eq!(core.mic_level().fraction, 0.0);
+}
+
+fn device(uid: &str, name: &str) -> SoundDevice {
+    SoundDevice { uid: uid.into(), name: name.into() }
+}
+
+fn mac_sound() -> SystemSoundView {
+    SystemSoundView {
+        outputs: vec![device("speakers", "MacBook Pro Speakers"), device("bridge", "iPhone (Mac Audio Bridge)")],
+        inputs: vec![device("mic", "MacBook Pro Microphone"), device("webcam", "HD Webcam"), device("phone-mic", "iPhone Mic")],
+        output: Some("speakers".into()),
+        input: Some("mic".into()),
+    }
+}
+
+fn mac_core() -> Core {
+    let engine = FakeEngine { sound: Some(mac_sound()), ..Default::default() };
+    AppCore::new(engine, MemoryStore::default(), FakeLogin::default())
+}
+
+#[test]
+fn the_state_shows_the_macs_output_and_input_as_sound_settings_do() {
+    let mut core = mac_core();
+    let sound = core.state().system_sound.expect("macOS");
+    assert_eq!(sound.selected_name(false), Some("MacBook Pro Speakers"));
+    assert_eq!(sound.selected_name(true), Some("MacBook Pro Microphone"));
+    assert_eq!(sound.inputs.len(), 3, "every input Sound settings offer, the phone's mic too");
+    assert!(core.engine().calls.is_empty(), "reading starts nothing");
+}
+
+#[test]
+fn a_device_picked_here_becomes_the_system_default() {
+    let mut core = mac_core();
+    let state = core.set_system_device(false, "bridge".into()).unwrap();
+    assert_eq!(state.system_sound.as_ref().unwrap().selected_name(false), Some("iPhone (Mac Audio Bridge)"));
+    let state = core.set_system_device(true, "webcam".into()).unwrap();
+    assert_eq!(state.system_sound.unwrap().selected_name(true), Some("HD Webcam"));
+    assert!(core.set_system_device(true, "speakers".into()).is_err(), "an output is not an input");
+    assert_eq!(core.state().system_sound.unwrap().selected_name(true), Some("HD Webcam"), "a refused pick changes nothing");
+}
+
+#[test]
+fn a_sender_on_the_default_input_moves_with_it() {
+    let mut core = mac_core();
+    core.set_capture_device(None).unwrap();
+    core.start_sending(None).unwrap();
+    let starts = |core: &Core| core.engine().calls.iter().filter(|c| c.starts_with("start_sender")).count();
+    assert_eq!(starts(&core), 1);
+    core.state();
+    assert_eq!(starts(&core), 1, "an unchanged input restarts nothing");
+    core.set_system_device(true, "webcam".into()).unwrap();
+    assert_eq!(starts(&core), 2, "picked here: the sender opens the new default input");
+    core.engine.sound.as_mut().unwrap().input = Some("mic".into());
+    core.state();
+    assert_eq!(starts(&core), 3, "changed in System Settings: the same");
+    assert!(core.state().sender.running);
+}
+
+#[test]
+fn a_sender_on_a_named_device_or_not_running_ignores_input_changes() {
+    let mut core = mac_core();
+    core.set_system_device(true, "webcam".into()).unwrap();
+    assert!(!core.engine().calls.iter().any(|c| c.starts_with("start_sender")), "nothing was sending");
+    core.start_sending(Some("Built-in Microphone".into())).unwrap();
+    core.set_system_device(true, "mic".into()).unwrap();
+    let starts = core.engine().calls.iter().filter(|c| c.starts_with("start_sender")).count();
+    assert_eq!(starts, 1, "a named device stays");
 }

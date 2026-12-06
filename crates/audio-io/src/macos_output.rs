@@ -45,6 +45,7 @@ const SCOPE_INPUT: u32 = fourcc(b"inpt");
 /// `kAudioDevicePropertyDeviceCanBeDefaultDevice`.
 const SEL_CAN_BE_DEFAULT: u32 = fourcc(b"dflt");
 const SEL_DEFAULT_OUTPUT: u32 = fourcc(b"dOut");
+const SEL_DEFAULT_INPUT: u32 = fourcc(b"dIn ");
 const SEL_TRANSPORT: u32 = fourcc(b"tran");
 const SEL_UID: u32 = fourcc(b"uid ");
 const SEL_NAME: u32 = fourcc(b"lnam");
@@ -159,18 +160,23 @@ pub fn output_devices() -> Vec<CoreAudioDevice> {
     all_device_ids().into_iter().filter(|id| has_output_streams(*id)).filter_map(device_info).collect()
 }
 
-/// Names of the devices macOS offers in its Sound settings for input
-/// (`input`) or for output: those that can be the default device in that
-/// direction. A raw device list also holds helper devices (an app's
-/// "UI Sounds" twin, a meeting app's private device) that Sound settings
-/// leave out.
-pub fn sound_settings_device_names(input: bool) -> Vec<String> {
+/// The devices macOS offers in its Sound settings for input (`input`) or
+/// for output, in the system's order: those that can be the default device
+/// in that direction. A raw device list also holds helper devices (an
+/// app's "UI Sounds" twin, a meeting app's private device) that Sound
+/// settings leave out.
+pub fn sound_settings_devices(input: bool) -> Vec<CoreAudioDevice> {
     let scope = if input { SCOPE_INPUT } else { SCOPE_OUTPUT };
     all_device_ids()
         .into_iter()
         .filter(|id| get_u32(*id, addr(SEL_CAN_BE_DEFAULT, scope)) == Some(1))
-        .filter_map(|id| get_string(id, addr(SEL_NAME, SCOPE_GLOBAL)))
+        .filter_map(device_info)
         .collect()
+}
+
+/// The names of [`sound_settings_devices`].
+pub fn sound_settings_device_names(input: bool) -> Vec<String> {
+    sound_settings_devices(input).into_iter().map(|d| d.name).collect()
 }
 
 /// The device with this UID (Swift `BridgeDevice.deviceID`, by walking the
@@ -181,12 +187,26 @@ pub fn device_by_uid(uid: &str) -> Option<u32> {
 
 /// The system default output device id.
 pub fn default_output_device() -> Option<u32> {
-    get_u32(SYSTEM_OBJECT, addr(SEL_DEFAULT_OUTPUT, SCOPE_GLOBAL)).filter(|id| *id != 0)
+    default_device(false)
 }
 
 /// Makes `id` the system default output (Swift `setDefaultOutputDevice`).
 pub fn set_default_output_device(id: u32) -> bool {
-    set_u32(SYSTEM_OBJECT, addr(SEL_DEFAULT_OUTPUT, SCOPE_GLOBAL), id)
+    set_default_device(false, id)
+}
+
+/// The system default input (`input`) or output device id: what Sound
+/// settings show as selected.
+pub fn default_device(input: bool) -> Option<u32> {
+    let selector = if input { SEL_DEFAULT_INPUT } else { SEL_DEFAULT_OUTPUT };
+    get_u32(SYSTEM_OBJECT, addr(selector, SCOPE_GLOBAL)).filter(|id| *id != 0)
+}
+
+/// Makes `id` the system default input (`input`) or output, as picking it
+/// in Sound settings does.
+pub fn set_default_device(input: bool, id: u32) -> bool {
+    let selector = if input { SEL_DEFAULT_INPUT } else { SEL_DEFAULT_OUTPUT };
+    set_u32(SYSTEM_OBJECT, addr(selector, SCOPE_GLOBAL), id)
 }
 
 /// The output volume scalar (0 to 1) of a device's main element.
@@ -336,6 +356,9 @@ mod tests {
     #[test]
     fn fourcc_constants_match_the_headers() {
         assert_eq!(SEL_DEFAULT_OUTPUT, 0x644F_7574);
+        assert_eq!(SEL_DEFAULT_INPUT, 0x6449_6E20);
+        assert_eq!(SEL_CAN_BE_DEFAULT, 0x6466_6C74);
+        assert_eq!(SCOPE_INPUT, 0x696E_7074);
         assert_eq!(SEL_VOLUME_SCALAR, 0x766F_6C6D);
         assert_eq!(SEL_MUTE, 0x6D75_7465);
         assert_eq!(SCOPE_OUTPUT, 0x6F75_7470);
@@ -361,5 +384,25 @@ mod tests {
         if let Some(bridge) = device_by_uid("dev.jash90.MacAudioBridge.Device") {
             println!("bridge {bridge}: volume {:?}, muted {:?}", volume_scalar(bridge), is_muted(bridge));
         }
+    }
+
+    /// Switches the default input to another device Sound settings offer
+    /// and back (`cargo test -p audio-io -- --ignored`): the input only, so
+    /// nothing that plays is interrupted. Needs two input devices.
+    #[test]
+    #[ignore = "changes this Mac's default input for a moment"]
+    fn sets_the_default_input_and_restores_it() {
+        let inputs = sound_settings_devices(true);
+        let before = default_device(true).expect("a default input");
+        assert!(inputs.iter().any(|d| d.id == before), "the default input is one Sound settings offer");
+        let Some(other) = inputs.iter().find(|d| d.id != before) else { return };
+        assert!(set_default_device(true, other.id));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while default_device(true) != Some(other.id) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let switched = default_device(true);
+        assert!(set_default_device(true, before));
+        assert_eq!(switched, Some(other.id));
     }
 }

@@ -59,7 +59,9 @@ use discovery::{
 use crate::bt_idle::{BtIdleReport, BtIdleRunner};
 use crate::engine::{BridgeOutput, Engine, OutputAction, ReceiverRequest, ReceiverSnapshot, SenderRequest, SenderSnapshot};
 use crate::identity::{config_dir, device_name, load_or_create_source_id, Identity};
-use crate::model::{CaptureDevice, DeviceKind, MacEntry};
+use crate::model::{CaptureDevice, DeviceKind, MacEntry, SystemSoundView};
+#[cfg(target_os = "macos")]
+use crate::model::SoundDevice;
 
 #[path = "live_output.rs"]
 mod output;
@@ -224,6 +226,30 @@ impl Engine for LiveEngine {
         .flatten()
     }
 
+    fn system_sound(&self) -> Option<SystemSoundView> {
+        #[cfg(target_os = "macos")]
+        {
+            self.call(|_| system_sound())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
+    fn set_system_device(&mut self, input: bool, uid: &str) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            let uid = uid.to_owned();
+            self.call(move |_| set_system_device(input, &uid)).unwrap_or_else(|| Err("The audio worker is not running.".into()))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (input, uid);
+            Err("This computer's sound devices cannot be changed here.".into())
+        }
+    }
+
     fn bt_idle_supported(&self) -> bool {
         self.bt_idle.supported()
     }
@@ -293,6 +319,31 @@ fn sentence(error: &str) -> String {
     let mut chars = error.chars();
     let Some(first) = chars.next() else { return String::new() };
     format!("{}{}.", first.to_uppercase(), chars.as_str())
+}
+
+#[cfg(target_os = "macos")]
+fn system_sound() -> SystemSoundView {
+    use audio_io::macos_output::{default_device, device_info, sound_settings_devices};
+    let list = |input| sound_settings_devices(input).into_iter().map(|d| SoundDevice { uid: d.uid, name: d.name }).collect();
+    let selected = |input| default_device(input).and_then(device_info).map(|d| d.uid);
+    SystemSoundView { outputs: list(false), inputs: list(true), output: selected(false), input: selected(true) }
+}
+
+/// Only a device Sound settings offer in that direction (by UID: ids change
+/// when coreaudiod restarts).
+#[cfg(target_os = "macos")]
+fn set_system_device(input: bool, uid: &str) -> Result<(), String> {
+    use audio_io::macos_output::{set_default_device, sound_settings_devices};
+    let direction = if input { "input" } else { "output" };
+    let device = sound_settings_devices(input)
+        .into_iter()
+        .find(|d| d.uid == uid)
+        .ok_or_else(|| format!("That {direction} is not connected any more."))?;
+    if set_default_device(input, device.id) {
+        Ok(())
+    } else {
+        Err(format!("macOS did not switch the {direction} to {}.", device.name))
+    }
 }
 
 fn capture_devices() -> Vec<CaptureDevice> {

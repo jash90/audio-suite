@@ -96,7 +96,10 @@ impl PlainList {
         match id {
             "now-playing" => forms::now_playing::render(&self.model, &t, cx),
             "apps" => Some(self.apps_form.clone().into_any_element()),
-            "devices" => Some(forms::devices::render(&self.model, &t, cx)),
+            "devices" => {
+                let sound = forms::sound::render(&self.model, &t, cx);
+                Some(div().flex().flex_col().gap(px(12.)).children(sound).child(forms::devices::render(&self.model, &t, cx)).into_any_element())
+            }
             "settings" => {
                 let bt = forms::bt_idle::render(&self.model, &t, cx);
                 Some(div().flex().flex_col().gap(px(12.)).child(forms::settings::render(&self.model, &t, cx)).children(bt).into_any_element())

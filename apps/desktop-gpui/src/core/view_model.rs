@@ -34,6 +34,7 @@ impl Snapshot {
                 receiver: Default::default(),
                 settings: Settings::default(),
                 capture_devices: Vec::new(),
+                system_sound: None,
                 qualities: quality_choices(),
                 latencies: latency_choices(),
                 save_error: None,
@@ -198,6 +199,31 @@ pub struct SendVm {
     pub save_error: Option<String>,
 }
 
+/// This Mac's output and input, as System Settings > Sound shows them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoundVm {
+    pub outputs: Vec<OptionVm>,
+    pub inputs: Vec<OptionVm>,
+}
+
+/// `None` where the system devices are not known (not macOS).
+pub fn sound_vm(snapshot: &Snapshot) -> Option<SoundVm> {
+    let sound = snapshot.ui.system_sound.as_ref()?;
+    let options = |input: bool| {
+        sound
+            .devices(input)
+            .iter()
+            .map(|d| OptionVm {
+                label: d.name.clone(),
+                note: None,
+                selected: sound.selected(input) == Some(d.uid.as_str()),
+                command: Command::SetSystemDevice { input, uid: d.uid.clone(), name: d.name.clone() },
+            })
+            .collect()
+    };
+    Some(SoundVm { outputs: options(false), inputs: options(true) })
+}
+
 pub fn send_vm(snapshot: &Snapshot) -> SendVm {
     let ui = &snapshot.ui;
     let sender = &ui.sender;
@@ -244,9 +270,11 @@ pub fn send_vm(snapshot: &Snapshot) -> SendVm {
     };
 
     let chosen = selected_device(snapshot);
+    // The default input by name, so it never reads as a device of its own.
+    let default_input = ui.system_sound.as_ref().and_then(|s| s.selected_name(true));
     let mut devices = vec![OptionVm {
-        label: "Default input".to_owned(),
-        note: Some("as in System Settings"),
+        label: default_input.map_or_else(|| "Default input".to_owned(), |name| format!("Default input: {name}")),
+        note: Some("follows System Settings"),
         selected: chosen.is_none(),
         command: Command::SetSendDevice(None),
     }];
@@ -672,6 +700,40 @@ pub mod tests {
         let selected: Vec<_> = vm.devices.iter().filter(|d| d.selected).collect();
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].label, "iPhone (Mac Audio Bridge)");
+    }
+
+    /// `s` with this Mac's output and input known (macOS).
+    pub(crate) fn with_sound(mut s: Snapshot) -> Snapshot {
+        use suite_desktop_core::model::{SoundDevice, SystemSoundView};
+        let device = |uid: &str, name: &str| SoundDevice { uid: uid.into(), name: name.into() };
+        s.ui.system_sound = Some(SystemSoundView {
+            outputs: vec![device("spk", "MacBook Pro Speakers"), device("bridge", "iPhone (Mac Audio Bridge)")],
+            // Two phones of one name each lend a microphone: told apart by UID.
+            inputs: vec![device("mic", "MacBook Pro Microphone"), device("p1", "iPhone Microphone"), device("p2", "iPhone Microphone")],
+            output: Some("spk".into()),
+            input: Some("p2".into()),
+        });
+        s
+    }
+
+    #[test]
+    fn the_macs_sound_selects_the_system_defaults_by_uid() {
+        assert_eq!(sound_vm(&rich_snapshot()), None, "unknown off macOS");
+        let vm = sound_vm(&with_sound(rich_snapshot())).unwrap();
+        let picked = |options: &[OptionVm]| options.iter().map(|o| o.selected).collect::<Vec<_>>();
+        assert_eq!(picked(&vm.outputs), [true, false]);
+        assert_eq!(picked(&vm.inputs), [false, false, true], "the second phone's microphone only");
+        assert_eq!(
+            vm.outputs[1].command,
+            Command::SetSystemDevice { input: false, uid: "bridge".into(), name: "iPhone (Mac Audio Bridge)".into() }
+        );
+    }
+
+    #[test]
+    fn send_from_names_the_default_input_it_follows() {
+        let vm = send_vm(&with_sound(rich_snapshot()));
+        assert_eq!(vm.devices[0].label, "Default input: iPhone Microphone");
+        assert_eq!(vm.devices[0].command, Command::SetSendDevice(None));
     }
 
     #[test]

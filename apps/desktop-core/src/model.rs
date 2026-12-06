@@ -40,6 +40,45 @@ impl CaptureDevice {
     }
 }
 
+/// A device as macOS Sound settings list it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoundDevice {
+    /// Core Audio UID: stable, and unique where names are not (two phones
+    /// of one name each lend a microphone).
+    pub uid: String,
+    pub name: String,
+}
+
+/// This Mac's output and input as System Settings > Sound shows them: the
+/// devices it offers in each direction and the selected (default) one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemSoundView {
+    pub outputs: Vec<SoundDevice>,
+    pub inputs: Vec<SoundDevice>,
+    /// The default output's UID.
+    pub output: Option<String>,
+    /// The default input's UID.
+    pub input: Option<String>,
+}
+
+impl SystemSoundView {
+    pub fn devices(&self, input: bool) -> &[SoundDevice] {
+        if input { &self.inputs } else { &self.outputs }
+    }
+
+    pub fn selected(&self, input: bool) -> Option<&str> {
+        if input { self.input.as_deref() } else { self.output.as_deref() }
+    }
+
+    /// The selected device's name.
+    pub fn selected_name(&self, input: bool) -> Option<&str> {
+        let uid = self.selected(input)?;
+        self.devices(input).iter().find(|d| d.uid == uid).map(|d| d.name.as_str())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MacEntry {
@@ -217,6 +256,8 @@ pub struct UiState {
     pub receiver: ReceiverView,
     pub settings: Settings,
     pub capture_devices: Vec<CaptureDevice>,
+    /// The Mac's own output and input (`None`: not macOS).
+    pub system_sound: Option<SystemSoundView>,
     pub qualities: Vec<Choice>,
     pub latencies: Vec<Choice>,
     /// Why the settings could not be written (`None`: saved). The change
