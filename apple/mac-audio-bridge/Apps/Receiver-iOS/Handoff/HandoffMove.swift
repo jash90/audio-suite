@@ -35,8 +35,6 @@ enum RouteNameMatcher {
     /// The name the Mac shows for a device it has no name for: never a match.
     static let placeholder = "Bluetooth device"
 
-    /// Lower case, letters and digits only: "WH-1000XM5" and "wh-1000xm5",
-    /// "AirPods Pro" and "airpods pro" are the same.
     /// The Bluetooth address a port's UID begins with
     /// ("A0:B1:C2:D3:E4:F5-tacl" → "a0:b1:c2:d3:e4:f5"), or nil.
     static func address(ofPortUID uid: String) -> String? {
@@ -48,6 +46,8 @@ enum RouteNameMatcher {
         }.joined(separator: ":")
     }
 
+    /// Lower case, letters and digits only: "WH-1000XM5" and "wh-1000xm5",
+    /// "AirPods Pro" and "airpods pro" are the same.
     static func normalized(_ name: String) -> String {
         String(name.lowercased().filter { $0.isLetter || $0.isNumber })
     }
