@@ -549,8 +549,21 @@ impl DetentKnob {
     }
 
     /// Room for the legends around the knob, px.
-    pub const LEGEND_WIDTH: f32 = 84.0;
+    pub const LEGEND_WIDTH: f32 = 100.0;
     const LEGEND_HEIGHT: f32 = 16.0;
+}
+
+/// The left edge of a detent legend `width` wide whose point is `x` from
+/// the knob's centre: left of the knob it ends there, right of it it starts
+/// there, near the middle it is centred.
+fn legend_left(x: f32, width: f32) -> f32 {
+    if x < -1.0 {
+        x - width
+    } else if x > 1.0 {
+        x
+    } else {
+        x - width / 2.0
+    }
 }
 
 impl RenderOnce for DetentKnob {
@@ -562,15 +575,18 @@ impl RenderOnce for DetentKnob {
         let ring = r + 10.0;
         let points: Vec<(f32, f32)> =
             (0..n).map(|i| polar((0.0, 0.0), ring, knob_angle(if last > 0.0 { i as f32 / last } else { 0.5 }))).collect();
-        let min_x = points.iter().map(|p| p.0).fold(-r, f32::min);
-        let max_x = points.iter().map(|p| p.0).fold(r, f32::max);
-        let min_y = points.iter().map(|p| p.1).fold(-r, f32::min);
-        let max_y = points.iter().map(|p| p.1).fold(r, f32::max);
-        let half_w = Self::LEGEND_WIDTH / 2.0;
         let half_h = Self::LEGEND_HEIGHT / 2.0;
-        let width = (max_x - min_x) + 2.0 * half_w;
-        let height = (max_y - min_y) + 2.0 * half_h;
-        let origin = (-min_x + half_w, -min_y + half_h);
+        // Each legend's box, relative to the knob's centre: a legend left of
+        // the knob ends at its point, one on the right starts there, one at
+        // the top or bottom is centred on it (so two legends never overlap).
+        let boxes: Vec<(f32, f32)> = points.iter().map(|&(x, y)| (legend_left(x, Self::LEGEND_WIDTH), y - half_h)).collect();
+        let min_x = boxes.iter().map(|b| b.0).fold(-r, f32::min);
+        let max_x = boxes.iter().map(|b| b.0 + Self::LEGEND_WIDTH).fold(r, f32::max);
+        let min_y = boxes.iter().map(|b| b.1).fold(-r, f32::min);
+        let max_y = boxes.iter().map(|b| b.1 + Self::LEGEND_HEIGHT).fold(r, f32::max);
+        let width = max_x - min_x;
+        let height = max_y - min_y;
+        let origin = (-min_x, -min_y);
         let selected = self.selected.min(n - 1);
         let value_text = self.options.get(selected).cloned().unwrap_or_default();
         let mut knob = Dial::knob(
@@ -588,7 +604,8 @@ impl RenderOnce for DetentKnob {
         }
         let colors = self.colors;
         let legends = self.options.iter().enumerate().map(|(i, option)| {
-            let (x, y) = points[i];
+            let (x, _) = points[i];
+            let (left, top) = boxes[i];
             // Legends on the left read toward the knob (right-aligned).
             let align_right = x < -1.0;
             let align_left = x > 1.0;
@@ -601,8 +618,8 @@ impl RenderOnce for DetentKnob {
                 .aria_selected(on)
                 .test_support()
                 .absolute()
-                .left(px(origin.0 + x - half_w))
-                .top(px(origin.1 + y - half_h))
+                .left(px(origin.0 + left))
+                .top(px(origin.1 + top))
                 .w(px(Self::LEGEND_WIDTH))
                 .h(px(Self::LEGEND_HEIGHT))
                 .flex()

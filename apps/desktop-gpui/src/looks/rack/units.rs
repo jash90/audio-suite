@@ -390,6 +390,7 @@ fn transmitter(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx:
             div()
                 .mt(px(12.))
                 .flex()
+                .flex_wrap()
                 .gap(px(8.))
                 .children(send.stats.iter().enumerate().map(|(i, s)| parts::segment(p, &format!("send-stat-{i}"), s.label, s.value.clone(), true)))
                 .into_any_element(),
@@ -417,7 +418,7 @@ fn analyzer(rack: &Rack, f: &Frame, p: &RackPalette) -> AnyElement {
         parts::packet_strip(p, f.cells.clone()),
         div().mt(px(4.)).child(note(p, "Packets, last seconds: ▮ audio · ▄ silence · ▁ nothing sent")).into_any_element(),
         div().mt(px(8.)).child(rack_meter(rack, MeterKind::Bars)).into_any_element(),
-        div().mt(px(8.)).flex().gap(px(8.)).children(stats).into_any_element(),
+        div().mt(px(8.)).flex().flex_wrap().gap(px(8.)).children(stats).into_any_element(),
     ];
     parts::unit(p, "unit-analyzer", "SA-64", "Packets · levels", p.led_blue, None, false, children)
 }
@@ -539,7 +540,7 @@ fn printer(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx: &mu
                 .border_b_1()
                 .border_color(hsla(0x00000022))
                 .when(e.done, |d| d.opacity(0.6))
-                .child(div().w(px(64.)).flex_none().font_weight(FontWeight::SEMIBOLD).child(e.status.label().to_uppercase()))
+                .child(div().w(px(88.)).flex_none().font_weight(FontWeight::SEMIBOLD).child(e.status.label().to_uppercase()))
                 .child(
                     div()
                         .flex()

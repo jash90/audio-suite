@@ -173,15 +173,21 @@ pub fn vfd(p: &RackPalette) -> Div {
 }
 
 /// A seven-segment readout with its legend above it.
+/// The narrowest a segment readout gets; a row of them wraps below it.
+pub const SEGMENT_MIN_WIDTH: f32 = 132.0;
+
 pub fn segment(p: &RackPalette, id: &str, label: &str, value: impl Into<SharedString>, green: bool) -> AnyElement {
     let value: SharedString = value.into();
     let colour = if green { p.seg_green } else { p.seg_red };
+    // A long reading ("1 receiver found") gets a smaller digit, and what
+    // still does not fit loses its end, never its start.
+    let size = if value.chars().count() > 9 { 12. } else { 15. };
     div()
         .flex()
         .flex_col()
         .gap(px(4.))
         .flex_1()
-        .min_w_0()
+        .min_w(px(SEGMENT_MIN_WIDTH))
         .child(legend(p, label.to_owned(), false))
         .child(
             window_box(p.seg_bg, colour)
@@ -190,12 +196,13 @@ pub fn segment(p: &RackPalette, id: &str, label: &str, value: impl Into<SharedSt
                 .aria_label(SharedString::from(format!("{label}: {value}")))
                 .test_support()
                 .py(px(6.))
-                .text_size(px(15.))
+                .h(px(32.))
+                .text_size(px(size))
                 .font_weight(FontWeight::SEMIBOLD)
                 .flex()
+                .items_center()
                 .justify_end()
-                .truncate()
-                .child(value),
+                .child(div().min_w_0().truncate().child(value)),
         )
         .into_any_element()
 }
