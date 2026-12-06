@@ -461,3 +461,13 @@ fn the_devices_area_picks_the_macs_output_and_input_as_sound_settings_do(cx: &mu
     assert_eq!(label(cx, o.window, "sound-input-1").as_deref(), Some("Mac input: USB Microphone, selected"));
     assert_eq!(label(cx, o.window, "sound-input-0").as_deref(), Some("Mac input: Built-in Microphone"));
 }
+
+#[gpui::test]
+fn the_macs_volume_follows_the_system_and_sets_it(cx: &mut TestAppContext) {
+    let o = open(cx, LookId::CommandCentre);
+    run(cx, &o.model, Command::Navigate(Area::Devices));
+    assert!(exists(cx, o.window, "form-sound"));
+    run(cx, &o.model, Command::SetSystemVolume(0.25));
+    let percent = o.model.read_with(cx, |m, _| crate::core::view_model::sound_vm(m.snapshot()).and_then(|vm| vm.volume_percent));
+    assert_eq!(percent, Some(25));
+}

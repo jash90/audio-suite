@@ -199,6 +199,7 @@ where
                 Command::StopSending => core.stop_sending(),
                 Command::SetSendDevice(device) => core.set_capture_device(device.clone()),
                 Command::SetSystemDevice { input, uid, .. } => core.set_system_device(*input, uid.clone()),
+                Command::SetSystemVolume(value) => core.set_system_volume(*value),
                 Command::SelectReceiver(receiver) => core.select_receiver(receiver.clone()),
                 Command::SetQuality(raw) => core.set_quality(raw),
                 Command::SetSendVolume(value) => core.set_sender_volume(*value),

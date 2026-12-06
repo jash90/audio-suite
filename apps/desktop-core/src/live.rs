@@ -250,6 +250,18 @@ impl Engine for LiveEngine {
         }
     }
 
+    fn set_system_volume(&mut self, volume: f32) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            self.call(move |_| set_system_volume(volume)).unwrap_or_else(|| Err("The audio worker is not running.".into()))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = volume;
+            Err("This computer's volume cannot be changed here.".into())
+        }
+    }
+
     fn bt_idle_supported(&self) -> bool {
         self.bt_idle.supported()
     }
@@ -323,10 +335,28 @@ fn sentence(error: &str) -> String {
 
 #[cfg(target_os = "macos")]
 fn system_sound() -> SystemSoundView {
-    use audio_io::macos_output::{default_device, device_info, sound_settings_devices};
+    use audio_io::macos_output::{default_device, device_info, output_volume, sound_settings_devices};
     let list = |input| sound_settings_devices(input).into_iter().map(|d| SoundDevice { uid: d.uid, name: d.name }).collect();
     let selected = |input| default_device(input).and_then(device_info).map(|d| d.uid);
-    SystemSoundView { outputs: list(false), inputs: list(true), output: selected(false), input: selected(true) }
+    SystemSoundView {
+        outputs: list(false),
+        inputs: list(true),
+        output: selected(false),
+        input: selected(true),
+        output_volume: default_device(false).and_then(output_volume),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn set_system_volume(volume: f32) -> Result<(), String> {
+    use audio_io::macos_output::{default_device, device_info, set_output_volume};
+    let id = default_device(false).ok_or("The Mac has no output.")?;
+    if set_output_volume(id, volume) {
+        Ok(())
+    } else {
+        let name = device_info(id).map_or_else(|| "This output".to_owned(), |d| d.name);
+        Err(format!("{name} has no volume control: set it on the device."))
+    }
 }
 
 /// Only a device Sound settings offer in that direction (by UID: ids change

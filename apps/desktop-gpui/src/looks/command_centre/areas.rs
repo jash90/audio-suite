@@ -65,7 +65,7 @@ impl CommandCentre {
         let t = &f.t;
         let body: Vec<AnyElement> = match area {
             Area::Apps => vec![self.apps_form.clone().into_any_element()],
-            Area::Devices => forms::sound::render(&self.model, t, cx).into_iter().chain([forms::devices::render(&self.model, t, cx)]).collect(),
+            Area::Devices => vec![self.sound_form.clone().into_any_element(), forms::devices::render(&self.model, t, cx)],
             Area::Settings => {
                 let mut body = vec![self.driver_card(f), forms::settings::render(&self.model, t, cx)];
                 body.extend(forms::bt_idle::render(&self.model, t, cx));

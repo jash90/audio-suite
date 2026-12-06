@@ -204,6 +204,8 @@ pub struct SendVm {
 pub struct SoundVm {
     pub outputs: Vec<OptionVm>,
     pub inputs: Vec<OptionVm>,
+    /// The output's volume, 0 ..= 100 (`None`: no volume control there).
+    pub volume_percent: Option<u8>,
 }
 
 /// `None` where the system devices are not known (not macOS).
@@ -221,7 +223,8 @@ pub fn sound_vm(snapshot: &Snapshot) -> Option<SoundVm> {
             })
             .collect()
     };
-    Some(SoundVm { outputs: options(false), inputs: options(true) })
+    let volume_percent = sound.output_volume.map(|v| (v.clamp(0.0, 1.0) * 100.0).round() as u8);
+    Some(SoundVm { outputs: options(false), inputs: options(true), volume_percent })
 }
 
 pub fn send_vm(snapshot: &Snapshot) -> SendVm {
@@ -712,6 +715,7 @@ pub mod tests {
             inputs: vec![device("mic", "MacBook Pro Microphone"), device("p1", "iPhone Microphone"), device("p2", "iPhone Microphone")],
             output: Some("spk".into()),
             input: Some("p2".into()),
+            output_volume: Some(0.42),
         });
         s
     }
@@ -723,6 +727,7 @@ pub mod tests {
         let picked = |options: &[OptionVm]| options.iter().map(|o| o.selected).collect::<Vec<_>>();
         assert_eq!(picked(&vm.outputs), [true, false]);
         assert_eq!(picked(&vm.inputs), [false, false, true], "the second phone's microphone only");
+        assert_eq!(vm.volume_percent, Some(42));
         assert_eq!(
             vm.outputs[1].command,
             Command::SetSystemDevice { input: false, uid: "bridge".into(), name: "iPhone (Mac Audio Bridge)".into() }

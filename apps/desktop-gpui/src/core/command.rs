@@ -78,6 +78,8 @@ pub enum Command {
     /// This Mac's default input (`input`) or output, by Core Audio UID, as
     /// System Settings > Sound picks it; `name` is for feedback lines.
     SetSystemDevice { input: bool, uid: String, name: String },
+    /// This Mac's output volume, 0 to 1, as the volume keys set it.
+    SetSystemVolume(f32),
     /// The receiver to stream to (`None`: automatic).
     SelectReceiver(Option<String>),
     /// A `StreamQuality` raw value.
@@ -161,6 +163,7 @@ pub enum CommandKind {
     StopSending,
     SetSendDevice,
     SetSystemDevice,
+    SetSystemVolume,
     SelectReceiver,
     SetQuality,
     SetSendVolume,
@@ -206,12 +209,13 @@ pub enum CommandKind {
 }
 
 impl CommandKind {
-    pub const ALL: [CommandKind; 47] = [
+    pub const ALL: [CommandKind; 48] = [
         CommandKind::ToggleSending,
         CommandKind::StartSending,
         CommandKind::StopSending,
         CommandKind::SetSendDevice,
         CommandKind::SetSystemDevice,
+        CommandKind::SetSystemVolume,
         CommandKind::SelectReceiver,
         CommandKind::SetQuality,
         CommandKind::SetSendVolume,
@@ -295,6 +299,7 @@ impl Command {
             Command::StopSending => CommandKind::StopSending,
             Command::SetSendDevice(_) => CommandKind::SetSendDevice,
             Command::SetSystemDevice { .. } => CommandKind::SetSystemDevice,
+            Command::SetSystemVolume(_) => CommandKind::SetSystemVolume,
             Command::SelectReceiver(_) => CommandKind::SelectReceiver,
             Command::SetQuality(_) => CommandKind::SetQuality,
             Command::SetSendVolume(_) => CommandKind::SetSendVolume,
@@ -347,6 +352,7 @@ impl Command {
             | CommandKind::StopSending
             | CommandKind::SetSendDevice
             | CommandKind::SetSystemDevice
+            | CommandKind::SetSystemVolume
             | CommandKind::SelectReceiver
             | CommandKind::SetQuality
             | CommandKind::SetSendVolume
@@ -440,6 +446,7 @@ impl Command {
             Command::SetSendDevice(Some(name)) => format!("Send from: {name}"),
             Command::SetSystemDevice { input: true, name, .. } => format!("Mac input: {name}"),
             Command::SetSystemDevice { input: false, name, .. } => format!("Mac output: {name}"),
+            Command::SetSystemVolume(v) => format!("Mac volume: {} %", (v * 100.0).round()),
             Command::SelectReceiver(None) => "Stream to: Automatic".into(),
             Command::SelectReceiver(Some(name)) => format!("Stream to: {name}"),
             Command::SetQuality(raw) => format!("Quality: {raw}"),
@@ -608,6 +615,17 @@ pub fn palette_entries(snapshot: &Snapshot, current_look: LookId) -> Vec<Palette
                     entry(command, "Mac sound", label)
                         .keywords(keywords)
                         .checked(sound.selected(input) == Some(device.uid.as_str())),
+                );
+            }
+        }
+        if let Some(current) = sound.output_volume {
+            for percent in [0u8, 25, 50, 75, 100] {
+                let command = Command::SetSystemVolume(f32::from(percent) / 100.0);
+                let label = command.title();
+                out.push(
+                    entry(command, "Mac sound", label)
+                        .keywords(&["volume", "loudness", "output", "system"])
+                        .checked((current * 100.0).round() as u8 == percent),
                 );
             }
         }

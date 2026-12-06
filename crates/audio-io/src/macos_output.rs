@@ -215,12 +215,45 @@ pub fn volume_scalar(id: u32) -> Option<f32> {
 }
 
 pub fn set_volume_scalar(id: u32, volume: f32) -> bool {
+    set_volume_on(id, ELEMENT_MAIN, volume)
+}
+
+fn set_volume_on(id: u32, element: u32, volume: f32) -> bool {
     let value = volume.clamp(0.0, 1.0);
-    let address = addr(SEL_VOLUME_SCALAR, SCOPE_OUTPUT);
+    let address = PropertyAddress { selector: SEL_VOLUME_SCALAR, scope: SCOPE_OUTPUT, element };
     // SAFETY: 4 readable bytes (Float32).
     let status =
         unsafe { AudioObjectSetPropertyData(id, &address, 0, std::ptr::null(), 4, (&value as *const f32).cast()) };
     status == 0
+}
+
+/// The channel elements with a volume control of their own (left and
+/// right): a device without a main volume is set through them.
+const CHANNEL_ELEMENTS: [u32; 2] = [1, 2];
+
+fn channel_volumes(id: u32) -> Vec<(u32, f32)> {
+    CHANNEL_ELEMENTS
+        .into_iter()
+        .filter_map(|element| {
+            get_f32(id, PropertyAddress { selector: SEL_VOLUME_SCALAR, scope: SCOPE_OUTPUT, element }).map(|v| (element, v))
+        })
+        .collect()
+}
+
+/// The output volume (0 to 1) the volume keys change: the main element's,
+/// else the loudest channel's. `None`: the device has no volume control
+/// (a display over HDMI).
+pub fn output_volume(id: u32) -> Option<f32> {
+    volume_scalar(id).or_else(|| channel_volumes(id).into_iter().map(|(_, v)| v).reduce(f32::max)).map(|v| v.clamp(0.0, 1.0))
+}
+
+/// Sets [`output_volume`]: the main element, else every channel.
+pub fn set_output_volume(id: u32, volume: f32) -> bool {
+    if volume_scalar(id).is_some() {
+        return set_volume_scalar(id, volume);
+    }
+    let channels = channel_volumes(id);
+    !channels.is_empty() && channels.into_iter().all(|(element, _)| set_volume_on(id, element, volume))
 }
 
 pub fn is_muted(id: u32) -> Option<bool> {

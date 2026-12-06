@@ -46,6 +46,7 @@ pub struct PlainList {
     /// Shown under the list while mic audio arrives.
     mic_meter: Entity<MicMeter>,
     apps_form: Entity<AppsForm>,
+    sound_form: Entity<crate::ui::forms::sound::SoundForm>,
     /// Scrolls to an area's section on ⌘1…⌘n and Go to.
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -68,12 +69,14 @@ impl PlainList {
         let subscriptions = vec![cx.observe(&model, |_, _, cx| cx.notify()), cx.subscribe_in(&model, window, Self::on_intent)];
         let mic_meter = cx.new(|cx| MicMeter::new(model.clone(), cx));
         let apps_form = cx.new(|cx| AppsForm::new(model.clone(), crate::core::apps_area::INTRO, window, cx));
+        let sound_form = cx.new(|cx| crate::ui::forms::sound::SoundForm::new(model.clone(), window, cx));
         Self {
             model,
             focus: cx.focus_handle(),
             selected: None,
             mic_meter,
             apps_form,
+            sound_form,
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
@@ -97,8 +100,8 @@ impl PlainList {
             "now-playing" => forms::now_playing::render(&self.model, &t, cx),
             "apps" => Some(self.apps_form.clone().into_any_element()),
             "devices" => {
-                let sound = forms::sound::render(&self.model, &t, cx);
-                Some(div().flex().flex_col().gap(px(12.)).children(sound).child(forms::devices::render(&self.model, &t, cx)).into_any_element())
+                let sound = self.sound_form.clone().into_any_element();
+                Some(div().flex().flex_col().gap(px(12.)).child(sound).child(forms::devices::render(&self.model, &t, cx)).into_any_element())
             }
             "settings" => {
                 let bt = forms::bt_idle::render(&self.model, &t, cx);

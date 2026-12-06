@@ -251,6 +251,15 @@ impl Engine for FakeEngine {
         *(if input { &mut sound.input } else { &mut sound.output }) = Some(uid.into());
         Ok(())
     }
+    fn set_system_volume(&mut self, volume: f32) -> Result<(), String> {
+        self.calls.push(format!("set_system_volume {volume}"));
+        let sound = self.sound.as_mut().ok_or("not macOS")?;
+        if sound.output_volume.is_none() {
+            return Err("no volume control".into());
+        }
+        sound.output_volume = Some(volume);
+        Ok(())
+    }
     fn bt_idle_supported(&self) -> bool {
         self.bt_supported
     }
@@ -1808,6 +1817,7 @@ fn mac_sound() -> SystemSoundView {
         inputs: vec![device("mic", "MacBook Pro Microphone"), device("webcam", "HD Webcam"), device("phone-mic", "iPhone Mic")],
         output: Some("speakers".into()),
         input: Some("mic".into()),
+        output_volume: Some(0.5),
     }
 }
 
@@ -1863,4 +1873,16 @@ fn a_sender_on_a_named_device_or_not_running_ignores_input_changes() {
     core.set_system_device(true, "mic".into()).unwrap();
     let starts = core.engine().calls.iter().filter(|c| c.starts_with("start_sender")).count();
     assert_eq!(starts, 1, "a named device stays");
+}
+
+#[test]
+fn the_volume_here_is_the_default_outputs() {
+    let mut core = mac_core();
+    let state = core.set_system_volume(0.3).unwrap();
+    assert_eq!(state.system_sound.unwrap().output_volume, Some(0.3));
+    assert!(core.set_system_volume(f32::NAN).is_err());
+    let state = core.set_system_volume(1.7).unwrap();
+    assert_eq!(state.system_sound.unwrap().output_volume, Some(1.0), "clamped");
+    core.engine.sound.as_mut().unwrap().output_volume = None;
+    assert!(core.set_system_volume(0.2).is_err(), "an output without a volume control refuses");
 }

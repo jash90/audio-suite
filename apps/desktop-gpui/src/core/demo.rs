@@ -98,6 +98,8 @@ pub struct DemoEngine {
     bt_idle: Option<f64>,
     /// The Mac's default input (a demo UID).
     sound_input: String,
+    /// The Mac's output volume.
+    sound_volume: f32,
 }
 
 const DEMO_SPEAKERS_UID: &str = "demo-speakers";
@@ -119,6 +121,7 @@ impl DemoEngine {
             connect_after: 1.5,
             bt_idle: None,
             sound_input: "demo-mic".into(),
+            sound_volume: 0.6,
         }
     }
 }
@@ -140,7 +143,13 @@ impl Engine for DemoEngine {
             inputs: vec![device("demo-mic", "Built-in Microphone"), device("demo-usb", "USB Microphone")],
             output: Some(if ours { DEMO_BRIDGE_UID } else { DEMO_SPEAKERS_UID }.into()),
             input: Some(self.sound_input.clone()),
+            output_volume: Some(self.sound_volume),
         })
+    }
+
+    fn set_system_volume(&mut self, volume: f32) -> Result<(), String> {
+        self.sound_volume = volume;
+        Ok(())
     }
 
     fn set_system_device(&mut self, input: bool, uid: &str) -> Result<(), String> {

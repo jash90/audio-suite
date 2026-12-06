@@ -52,7 +52,7 @@ pub struct SoundDevice {
 
 /// This Mac's output and input as System Settings > Sound shows them: the
 /// devices it offers in each direction and the selected (default) one.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemSoundView {
     pub outputs: Vec<SoundDevice>,
@@ -61,6 +61,9 @@ pub struct SystemSoundView {
     pub output: Option<String>,
     /// The default input's UID.
     pub input: Option<String>,
+    /// The default output's volume, 0 to 1, as the volume keys set it
+    /// (`None`: that output has no volume control, as a display over HDMI).
+    pub output_volume: Option<f32>,
 }
 
 impl SystemSoundView {

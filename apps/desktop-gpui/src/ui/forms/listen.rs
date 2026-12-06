@@ -1,5 +1,5 @@
 //! The Listen form: what plays here, the Macs on the network with their
-//! Play / Stop buttons, and the listen volume (the latency is in Settings).
+//! Play / Stop buttons, and the stream's volume (the latency is in Settings).
 //! Rendered from [`listen_vm`]; the look forwards J/K and ↩ to [`ListenForm::move_row`]
 //! and [`ListenForm::run_row`].
 
@@ -213,7 +213,8 @@ impl Render for ListenForm {
                     .children(macs)
                     .when(vm.macs.is_empty(), |d| d.child(note(vm.empty_text, &t))),
             )
-            .child(heading("listen-volume", "Volume", &t))
+            .child(heading("listen-volume", "Stream volume", &t))
+            .child(note("What plays from the other Mac, here only. The Mac's own volume is in Devices.", &t))
             .child(
                 div()
                     .flex()

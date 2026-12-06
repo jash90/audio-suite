@@ -853,6 +853,14 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         Ok(self.state())
     }
 
+    /// The default output's volume, as the volume keys set it (on iPhone
+    /// (Mac Audio Bridge) that is the stream's volume, as with the keys).
+    pub fn set_system_volume(&mut self, value: f32) -> CommandResult {
+        let value = volume(value)?;
+        self.engine.set_system_volume(value)?;
+        Ok(self.state())
+    }
+
     /// A manual sender that captures the default input restarts when the
     /// default input changes (here or in System Settings).
     fn follow_system_input(&mut self, sound: Option<&SystemSoundView>) {

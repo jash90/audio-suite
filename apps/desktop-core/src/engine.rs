@@ -180,6 +180,10 @@ pub trait Engine: Send {
     fn set_system_device(&mut self, _input: bool, _uid: &str) -> Result<(), String> {
         Err("This computer's sound devices cannot be changed here.".into())
     }
+    /// Sets the default output's volume (0 to 1), as the volume keys do.
+    fn set_system_volume(&mut self, _volume: f32) -> Result<(), String> {
+        Err("This computer's volume cannot be changed here.".into())
+    }
     /// This platform has a Bluetooth idle listener.
     fn bt_idle_supported(&self) -> bool {
         false
