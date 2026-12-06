@@ -21,10 +21,10 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use discovery::ServiceInstance;
-use peer_link::device::{DeviceEntry, DeviceId, DeviceKind};
+use peer_link::device::{DeviceAddress, DeviceEntry, DeviceId, DeviceKind};
 use peer_link::discovery::{parse_announcement, PEER_SERVICE_TYPE};
 use peer_link::net::{Client, ClientConfig, ClientError, ClientEvent, ClientListener, ClientSnapshot, ConnectionState};
-use peer_link::{HandoffId, Reason};
+use peer_link::{HandoffId, PairingKey, Reason};
 
 /// Implemented by the app.
 #[uniffi::export(with_foreign)]
@@ -439,6 +439,13 @@ fn sockets(peer: &HandoffPeer) -> Result<Vec<SocketAddr>, HandoffError> {
     Ok(out)
 }
 
+/// The id a Mac paired under `key` gives the device at Bluetooth
+/// `address` (`aa:bb:cc:dd:ee:ff`, any case), or `None` for anything else.
+fn device_id_for_address(key: &PairingKey, address: &str) -> Option<String> {
+    let address = DeviceAddress::from_str(address).ok()?;
+    Some(DeviceId::derive(key, address).to_hex())
+}
+
 fn device_id(hex: &str) -> Result<DeviceId, HandoffError> {
     DeviceId::from_str(hex).map_err(|_| HandoffError::BadId)
 }
@@ -548,6 +555,14 @@ impl HandoffClient {
         self.client.report(request_id(&request)?, device_id(&device)?, got).map_err(HandoffError::from)
     }
 
+    /// The id the paired Mac gives the headphones at Bluetooth `address`
+    /// (`aa:bb:cc:dd:ee:ff`, as an audio route port's UID begins): how the
+    /// phone knows them on its route whatever it names them. `None`
+    /// without a Mac or for a malformed address.
+    pub fn device_id_for(&self, address: String) -> Option<String> {
+        device_id_for_address(&self.client.mac()?.key, &address)
+    }
+
     /// "Back on the Mac": the Mac connects `device` there. Returns the
     /// request's id.
     pub fn take_back(&self, device: String) -> Result<String, HandoffError> {
@@ -577,6 +592,18 @@ impl Drop for HandoffClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_phone_derives_the_macs_device_id_from_a_route_address() {
+        let key = PairingKey([5; 32]);
+        let address = DeviceAddress([0xa0, 0xb1, 0xc2, 0xd3, 0xe4, 0xf5]);
+        let mac_side = peer_link::device::DeviceIds::new(&key).id(address).to_hex();
+        assert_eq!(device_id_for_address(&key, "A0:B1:C2:D3:E4:F5").as_deref(), Some(mac_side.as_str()));
+        assert_eq!(device_id_for_address(&key, "a0-b1-c2-d3-e4-f5").as_deref(), Some(mac_side.as_str()));
+        // Another key (another pair) gives another id; junk gives none.
+        assert_ne!(device_id_for_address(&PairingKey([6; 32]), "a0:b1:c2:d3:e4:f5").as_deref(), Some(mac_side.as_str()));
+        assert_eq!(device_id_for_address(&key, "Speaker"), None);
+    }
 
     fn found(name: &str, txt: &[(&str, &str)], addresses: &[&str], port: u16) -> HandoffFoundMac {
         HandoffFoundMac {

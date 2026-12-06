@@ -37,12 +37,15 @@ enum RouteNameMatcher {
 
     /// Lower case, letters and digits only: "WH-1000XM5" and "wh-1000xm5",
     /// "AirPods Pro" and "airpods pro" are the same.
-    /// Twelve lower-case hex digits of a Bluetooth address, or nil for
-    /// anything else.
-    static func addressKey(_ text: String) -> String? {
-        let hex = text.lowercased().filter { $0 != ":" && $0 != "-" }
-        guard hex.count == 12, hex.allSatisfy(\.isHexDigit) else { return nil }
-        return hex
+    /// The Bluetooth address a port's UID begins with
+    /// ("A0:B1:C2:D3:E4:F5-tacl" → "a0:b1:c2:d3:e4:f5"), or nil.
+    static func address(ofPortUID uid: String) -> String? {
+        let hex = uid.prefix(17).lowercased().filter { $0 != ":" }
+        guard uid.count >= 17, hex.count == 12, hex.allSatisfy(\.isHexDigit) else { return nil }
+        return stride(from: 0, to: 12, by: 2).map { i -> String in
+            let start = hex.index(hex.startIndex, offsetBy: i)
+            return String(hex[start..<hex.index(start, offsetBy: 2)])
+        }.joined(separator: ":")
     }
 
     static func normalized(_ name: String) -> String {
@@ -54,15 +57,17 @@ enum RouteNameMatcher {
     /// ("Bluetooth Headset") is not the device: the move waits rather than
     /// reporting a guess.
     static func routeHas(deviceNamed deviceName: String, ports: [RoutePort]) -> Bool {
-        routeHas(deviceNamed: deviceName, address: nil, ports: ports)
+        routeHas(deviceNamed: deviceName, deviceID: nil, ports: ports, idOf: { _ in nil })
     }
 
     /// The same, and first by the Bluetooth address: the phone may name
     /// the headphones otherwise than the Mac ("AirPods" here, "AirPods 4
-    /// (ANC)" there), the address is theirs on both.
-    static func routeHas(deviceNamed deviceName: String, address: String?, ports: [RoutePort]) -> Bool {
-        if let wanted = address.flatMap(addressKey) {
-            if ports.contains(where: { $0.isBluetooth && addressKey(String($0.uid.prefix { $0 != "-" })) == wanted }) {
+    /// (ANC)" there). The Mac names a device by an id derived from its
+    /// address and the pairing key; `idOf` derives it from a port's address.
+    static func routeHas(deviceNamed deviceName: String, deviceID: String?, ports: [RoutePort], idOf: (String) -> String?) -> Bool {
+        if let deviceID {
+            let ids = ports.filter(\.isBluetooth).compactMap { address(ofPortUID: $0.uid) }.compactMap(idOf)
+            if ids.contains(deviceID.lowercased()) {
                 return true
             }
         }

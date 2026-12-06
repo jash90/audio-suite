@@ -532,7 +532,8 @@ final class HandoffModel: ObservableObject, Sendable {
         route = ports
         guard case .move(let move)? = coordinator.active else { return }
         logger.notice("handoff: the route is now \(ports.map { "\($0.portName) (\($0.kind))" }.joined(separator: ", "), privacy: .public)")
-        if RouteNameMatcher.routeHas(deviceNamed: move.deviceName, address: move.deviceID, ports: ports) {
+        let client = client
+        if RouteNameMatcher.routeHas(deviceNamed: move.deviceName, deviceID: move.deviceID, ports: ports, idOf: { client.deviceID(forAddress: $0) }) {
             apply(coordinator.routeAppeared())
         }
     }
@@ -658,6 +659,7 @@ private final class UnavailableHandoffClient: HandoffClientProtocol, @unchecked 
     func release(_ device: String) throws -> String { throw HandoffFailure.unsupported }
     func report(request: String, device: String, got: Bool) throws { throw HandoffFailure.unsupported }
     func takeBack(_ device: String) throws -> String { throw HandoffFailure.unsupported }
+    func deviceID(forAddress address: String) -> String? { nil }
     func wake() {}
     func stop() {}
 }

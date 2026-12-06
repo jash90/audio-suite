@@ -197,6 +197,9 @@ protocol HandoffClientProtocol: AnyObject, Sendable {
     func report(request: String, device: String, got: Bool) throws
     /// Returns the request's id.
     func takeBack(_ device: String) throws -> String
+    /// The id the paired Mac gives the headphones at Bluetooth `address`
+    /// ("aa:bb:cc:dd:ee:ff"); nil without a Mac.
+    func deviceID(forAddress address: String) -> String?
     /// The app came back from the background.
     func wake()
     func stop()

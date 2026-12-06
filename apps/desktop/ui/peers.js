@@ -78,7 +78,7 @@
   }
 
   function renderDevices(v) {
-    fill(byId("peer-devices"), v.devices, v.computers.length ? "No paired Bluetooth devices." : "Pair a Mac to move devices.", (d) => {
+    fill(byId("peer-devices"), v.devices, v.computers.length ? "No paired Bluetooth devices." : "Pair a Mac or iPhone to move devices.", (d) => {
       const li = el("li");
       li.append(el("span", "name", d.name), el("span", "where", d.location));
       if (d.actions.length) {
@@ -97,7 +97,7 @@
   }
 
   function renderComputers(v) {
-    fill(byId("peer-computers"), v.computers, "No Mac paired yet.", (c) => {
+    fill(byId("peer-computers"), v.computers, "No Mac or iPhone paired yet.", (c) => {
       const li = el("li");
       const dot = el("span", `dot ${c.state === "online" ? "ok" : c.state === "connecting" ? "warn" : ""}`);
       li.append(dot, el("span", "name", c.name));
