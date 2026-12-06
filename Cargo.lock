@@ -8734,7 +8734,7 @@ dependencies = [
 
 [[package]]
 name = "suite-desktop-gpui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-channel",
  "bridge-core",
@@ -8760,6 +8760,7 @@ dependencies = [
  "bridge-opus",
  "bridge-proto",
  "discovery",
+ "log",
  "peer-link",
  "serde_json",
  "suite-ffi",

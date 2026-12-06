@@ -16,6 +16,7 @@
 //
 // Built on libASPL (ThirdParty/libASPL, MIT license).
 
+#include "DriverLog.hpp"
 #include "MicDevices.hpp"
 
 #include <aspl/Driver.hpp>
@@ -23,6 +24,8 @@
 #include <CoreAudio/AudioServerPlugIn.h>
 
 #include <memory>
+
+#include <unistd.h>
 
 namespace {
 
@@ -35,7 +38,9 @@ constexpr const char* DeviceUID = "dev.jash90.MacAudioBridge.Device";
 
 std::shared_ptr<aspl::Driver> CreateBridgeDriver()
 {
-    auto context = std::make_shared<aspl::Context>();
+    // Every operation at debug level, start and stop of I/O at info
+    // (DriverLog.hpp), instead of libASPL's syslog tracer.
+    auto context = std::make_shared<aspl::Context>(std::make_shared<mab::OsLogTracer>());
 
     aspl::DeviceParameters params;
     params.Name = "iPhone (Mac Audio Bridge)";
@@ -71,6 +76,8 @@ std::shared_ptr<aspl::Driver> CreateBridgeDriver()
     plugin->AddDevice(device);
 
     mab::AddMicDevices(context, plugin);
+
+    os_log_info(mab::DriverLog(), "loaded into process %d", getpid());
 
     return std::make_shared<aspl::Driver>(context, plugin);
 }

@@ -9,6 +9,10 @@ struct SettingsView: View {
     @ObservedObject var sources: SourcesModel
     @Binding var latencyMode: JitterLatencyMode
     @ObservedObject private var advertisement = ReceiverAdvertisement.shared
+    @ObservedObject private var diagnostics = DiagnosticLog.shared
+    @State private var exportedLogs: ExportedFile?
+    @State private var exporting = false
+    @State private var exportError: String?
 
     var body: some View {
         Form {
@@ -69,14 +73,51 @@ struct SettingsView: View {
                     }
                 }
                 LabeledContent("Version", value: Self.version)
+            }
+
+            Section {
+                Toggle("Detailed logs", isOn: Binding(get: { diagnostics.enabled }, set: { diagnostics.setEnabled($0) }))
+                Button {
+                    exportLogs()
+                } label: {
+                    if exporting {
+                        Label("Preparing logs…", systemImage: "hourglass")
+                    } else {
+                        Label("Export logs", systemImage: "square.and.arrow.up")
+                    }
+                }
+                .disabled(exporting)
+                if let exportError {
+                    Text(exportError).font(.footnote).foregroundStyle(.orange)
+                }
                 if FileManager.default.fileExists(atPath: model.statsFileURL.path) {
                     ShareLink(item: model.statsFileURL) {
                         Label("Share stats log", systemImage: "square.and.arrow.up")
                     }
                 }
+            } header: {
+                Text("Logs")
+            } footer: {
+                Text("Detailed logs keep every step (moving headphones, the connection to your Mac, playback) on this iPhone. Export logs makes a ZIP to send with a bug report.")
             }
         }
         .navigationTitle("Settings")
+        .sheet(item: $exportedLogs) { file in
+            ShareSheet(items: [file.url])
+        }
+    }
+
+    private func exportLogs() {
+        exporting = true
+        exportError = nil
+        Task {
+            do {
+                exportedLogs = ExportedFile(url: try await diagnostics.exportArchive(statsFile: model.statsFileURL))
+            } catch {
+                exportError = "Could not prepare the logs: \(error.localizedDescription)"
+            }
+            exporting = false
+        }
     }
 
     private func delayRow(_ mode: JitterLatencyMode) -> some View {
@@ -158,4 +199,21 @@ private struct MicrophoneSection: View {
             get: { mic.toggleIsOn },
             set: { on in Task { await mic.setArmed(on, byUser: true) } })
     }
+}
+
+/// A file for the share sheet.
+private struct ExportedFile: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+/// The system share sheet.
+private struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
