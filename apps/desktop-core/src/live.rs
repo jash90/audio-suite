@@ -59,7 +59,9 @@ use discovery::{
 use crate::bt_idle::{BtIdleReport, BtIdleRunner};
 use crate::engine::{BridgeOutput, Engine, OutputAction, ReceiverRequest, ReceiverSnapshot, SenderRequest, SenderSnapshot};
 use crate::identity::{config_dir, device_name, load_or_create_source_id, Identity};
-use crate::model::{CaptureDevice, DeviceKind, MacEntry};
+use crate::model::{CaptureDevice, DeviceKind, MacEntry, SystemSoundView};
+#[cfg(target_os = "macos")]
+use crate::model::SoundDevice;
 
 #[path = "live_output.rs"]
 mod output;
@@ -224,6 +226,42 @@ impl Engine for LiveEngine {
         .flatten()
     }
 
+    fn system_sound(&self) -> Option<SystemSoundView> {
+        #[cfg(target_os = "macos")]
+        {
+            self.call(|_| system_sound())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
+    fn set_system_device(&mut self, input: bool, uid: &str) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            let uid = uid.to_owned();
+            self.call(move |_| set_system_device(input, &uid)).unwrap_or_else(|| Err("The audio worker is not running.".into()))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (input, uid);
+            Err("This computer's sound devices cannot be changed here.".into())
+        }
+    }
+
+    fn set_system_volume(&mut self, volume: f32) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            self.call(move |_| set_system_volume(volume)).unwrap_or_else(|| Err("The audio worker is not running.".into()))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = volume;
+            Err("This computer's volume cannot be changed here.".into())
+        }
+    }
+
     fn bt_idle_supported(&self) -> bool {
         self.bt_idle.supported()
     }
@@ -295,17 +333,61 @@ fn sentence(error: &str) -> String {
     format!("{}{}.", first.to_uppercase(), chars.as_str())
 }
 
+#[cfg(target_os = "macos")]
+fn system_sound() -> SystemSoundView {
+    use audio_io::macos_output::{default_device, device_info, output_volume, sound_settings_devices};
+    let list = |input| sound_settings_devices(input).into_iter().map(|d| SoundDevice { uid: d.uid, name: d.name }).collect();
+    let selected = |input| default_device(input).and_then(device_info).map(|d| d.uid);
+    SystemSoundView {
+        outputs: list(false),
+        inputs: list(true),
+        output: selected(false),
+        input: selected(true),
+        output_volume: default_device(false).and_then(output_volume),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn set_system_volume(volume: f32) -> Result<(), String> {
+    use audio_io::macos_output::{default_device, device_info, set_output_volume};
+    let id = default_device(false).ok_or("The Mac has no output.")?;
+    if set_output_volume(id, volume) {
+        Ok(())
+    } else {
+        let name = device_info(id).map_or_else(|| "This output".to_owned(), |d| d.name);
+        Err(format!("{name} has no volume control: set it on the device."))
+    }
+}
+
+/// Only a device Sound settings offer in that direction (by UID: ids change
+/// when coreaudiod restarts).
+#[cfg(target_os = "macos")]
+fn set_system_device(input: bool, uid: &str) -> Result<(), String> {
+    use audio_io::macos_output::{set_default_device, sound_settings_devices};
+    let direction = if input { "input" } else { "output" };
+    let device = sound_settings_devices(input)
+        .into_iter()
+        .find(|d| d.uid == uid)
+        .ok_or_else(|| format!("That {direction} is not connected any more."))?;
+    if set_default_device(input, device.id) {
+        Ok(())
+    } else {
+        Err(format!("macOS did not switch the {direction} to {}.", device.name))
+    }
+}
+
 fn capture_devices() -> Vec<CaptureDevice> {
-    let mut inputs = audio_io::input_device_names().unwrap_or_default();
-    let mut outputs = audio_io::output_device_names().unwrap_or_default();
+    let inputs = audio_io::input_device_names().unwrap_or_default();
+    let outputs = audio_io::output_device_names().unwrap_or_default();
     // As macOS Sound settings list them (helper devices left out).
     #[cfg(target_os = "macos")]
-    {
-        let listed_inputs = audio_io::macos_output::sound_settings_device_names(true);
-        let listed_outputs = audio_io::macos_output::sound_settings_device_names(false);
-        inputs.retain(|name| listed_inputs.contains(name));
-        outputs.retain(|name| listed_outputs.contains(name));
-    }
+    let (inputs, outputs) = {
+        let listed = |names: Vec<String>, input| {
+            let offered = audio_io::macos_output::sound_settings_device_names(input);
+            names.into_iter().filter(|name| offered.contains(name)).collect::<Vec<_>>()
+        };
+        (listed(inputs, true), listed(outputs, false))
+    };
     capture_device_list(inputs, outputs)
 }
 

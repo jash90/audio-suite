@@ -82,6 +82,8 @@ pub struct CommandCentre {
     pub(crate) mic_meter: Entity<MicMeter>,
     /// The Apps area's shared form (it keeps a slider per app).
     pub(crate) apps_form: Entity<AppsForm>,
+    /// The Devices area's output, volume and input (it keeps a slider).
+    pub(crate) sound_form: Entity<crate::ui::forms::sound::SoundForm>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -91,6 +93,7 @@ impl CommandCentre {
         let start = f32::from(send_vm(model.read(cx).snapshot()).volume_percent);
         let volume = cx.new(|_| SliderState::new().min(0.).max(100.).step(1.).default_value(start));
         let listen_form = cx.new(|cx| ListenForm::new(model.clone(), window, cx));
+        let sound_form = cx.new(|cx| crate::ui::forms::sound::SoundForm::new(model.clone(), window, cx));
         let network_form = cx.new(|cx| NetworkForm::new(model.clone(), window, cx));
         let mic_meter = cx.new(|cx| MicMeter::new(model.clone(), cx));
         let subscriptions = vec![
@@ -128,6 +131,7 @@ impl CommandCentre {
             network_form,
             mic_meter,
             apps_form,
+            sound_form,
             _subscriptions: subscriptions,
         }
     }

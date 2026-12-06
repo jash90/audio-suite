@@ -375,6 +375,15 @@ impl AppModel {
     }
 
     /// Stops both sides off the main thread, then `done` runs on it.
+    /// Stops the engine on this thread, for a quit that did not go through
+    /// [`Self::shutdown`] (the Dock's Quit, a logout or restart). A stop
+    /// after a stop does nothing.
+    pub fn shutdown_now(&mut self) {
+        self.save_window_places();
+        self.poll = None;
+        self.backend.shutdown();
+    }
+
     pub fn shutdown(&mut self, cx: &mut Context<Self>, done: impl FnOnce(&mut gpui::App) + 'static) {
         self.save_window_places();
         let backend = self.backend.clone();

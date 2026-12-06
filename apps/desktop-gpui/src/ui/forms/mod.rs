@@ -10,6 +10,8 @@
 //!   quality, and the "Stream to an address" prompt.
 //! - [`mic_meter`]: the Talk through iPhone level meter.
 //! - [`permission`]: the banner for a privacy permission in the way.
+//! - [`sound`]: this Mac's output and input, as System Settings > Sound
+//!   picks them (in the Devices area).
 //! - [`now_playing`], [`apps`], [`devices`], [`settings`], [`bt_idle`]:
 //!   the Send area's track line, per-app audio, handoff between Macs, the
 //!   preferences and the Bluetooth idle disconnect. Each has a root element
@@ -25,6 +27,7 @@ pub mod network;
 pub mod now_playing;
 pub mod permission;
 pub mod settings;
+pub mod sound;
 
 use gpui::{div, prelude::*, px, AnyElement, ElementId, Entity, Role, SharedString};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -84,9 +87,10 @@ pub fn step_row(len: usize, at: Option<usize>, step: isize) -> Option<usize> {
 
 /// Every form: its root element id and the area it belongs to. The
 /// coverage test opens each area in every look and checks the form is there.
-pub const FORMS: [(&str, Area); 5] = [
+pub const FORMS: [(&str, Area); 6] = [
     ("form-now-playing", Area::Send),
     ("form-apps", Area::Apps),
+    ("form-sound", Area::Devices),
     ("form-devices", Area::Devices),
     ("form-settings", Area::Settings),
     ("form-bt-idle", Area::Settings),

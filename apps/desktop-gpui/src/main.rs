@@ -1,5 +1,5 @@
-//! `suite-desktop-gpui`: the Audio Suite menu-bar app with a native GPUI
-//! window. Wires the live (or `--demo`) backend into the library.
+//! `suite-desktop-gpui`: the Audio Suite app (Dock and menu bar) with a
+//! native GPUI window. Wires the live (or `--demo`) backend into the library.
 //!
 //! Options:
 //! - `--demo`: a stand-in engine and driver; no audio, no network, no files.
@@ -7,7 +7,8 @@
 
 use std::sync::Arc;
 
-use gpui::ActivationPolicy;
+use gpui::{ActivationPolicy, KeyBinding, Menu, MenuItem};
+use suite_desktop_gpui::core::command::Command;
 use suite_desktop_core::apps::AppsPanel;
 use suite_desktop_core::driver::DriverManager;
 use suite_desktop_core::handoff;
@@ -19,6 +20,8 @@ use suite_desktop_gpui::core::demo;
 use suite_desktop_gpui::core::services::Services;
 use suite_desktop_gpui::core::look_id::WindowSettingsStore;
 use suite_desktop_gpui::ui::{app, tray};
+
+gpui::actions!(audio_suite, [QuitApp]);
 
 fn demo_backend() -> Arc<dyn Backend> {
     // Automatic mode, as the real default, with the driver to install.
@@ -97,10 +100,23 @@ fn main() {
         app::open_main_window(cx);
     });
     application.run(move |cx| {
-        // A menu-bar app: no Dock icon, no app menu, set before any window.
-        cx.set_activation_policy(ActivationPolicy::Accessory);
+        // In the Dock (a click opens the window) and in the menu bar, with
+        // an app menu of its own; set before any window.
+        cx.set_activation_policy(ActivationPolicy::Regular);
+        cx.on_action(|_: &QuitApp, cx| app::handle_app_command(Command::Quit, cx));
+        cx.bind_keys([KeyBinding::new("cmd-q", QuitApp, None)]);
+        cx.set_menus([Menu::new("Audio Suite").items([MenuItem::action("Quit Audio Suite", QuitApp)])]);
         app::init(cx);
         let model = app::install_model(backend, store, cx);
+        // The Dock's Quit, a logout or a restart quits without the Quit
+        // command: the engine stops here then (after the command it is
+        // stopped already).
+        let quitting = model.clone();
+        cx.on_app_quit(move |cx| {
+            quitting.update(cx, |m, _| m.shutdown_now());
+            async {}
+        })
+        .detach();
         model.update(cx, |m, cx| m.start_polling(cx));
         if let Err(error) = tray::install(&model, cx, app::handle_app_command) {
             eprintln!("suite-desktop-gpui: no menu-bar icon: {error}");

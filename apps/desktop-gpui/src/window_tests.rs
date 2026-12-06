@@ -96,7 +96,7 @@ fn send_from_shows_inputs_and_outputs_as_two_groups(cx: &mut TestAppContext) {
         let vm = send_vm(m.snapshot());
         (vm.devices.iter().map(|d| d.label.clone()).collect::<Vec<_>>(), vm.output_start)
     });
-    assert_eq!(labels, ["Default input", "Built-in Microphone", "iPhone (Mac Audio Bridge)", "Built-in Speakers"]);
+    assert_eq!(labels, ["Default input: Built-in Microphone", "Built-in Microphone", "iPhone (Mac Audio Bridge)", "Built-in Speakers"]);
     assert_eq!(label(cx, o.window, "devices-inputs").as_deref(), Some("Inputs"));
     assert_eq!(label(cx, o.window, "devices-outputs").as_deref(), Some("Outputs (what the Mac plays)"));
     assert_eq!(label(cx, o.window, &format!("device-{output_start}")).as_deref(), Some("iPhone (Mac Audio Bridge)"));
@@ -448,4 +448,26 @@ fn the_apps_sentence_shows_once_in_each_look(cx: &mut TestAppContext) {
         let said = usize::from(in_header) + usize::from(expected.starts_with(Area::Apps.subtitle()));
         assert_eq!(said, 1, "{look:?}");
     }
+}
+
+#[gpui::test]
+fn the_devices_area_picks_the_macs_output_and_input_as_sound_settings_do(cx: &mut TestAppContext) {
+    let o = open(cx, LookId::CommandCentre);
+    run(cx, &o.model, Command::Navigate(Area::Devices));
+    assert!(exists(cx, o.window, "form-sound"));
+    assert_eq!(label(cx, o.window, "sound-input-0").as_deref(), Some("Mac input: Built-in Microphone, selected"));
+    let usb = Command::SetSystemDevice { input: true, uid: "demo-usb".into(), name: "USB Microphone".into() };
+    run(cx, &o.model, usb);
+    assert_eq!(label(cx, o.window, "sound-input-1").as_deref(), Some("Mac input: USB Microphone, selected"));
+    assert_eq!(label(cx, o.window, "sound-input-0").as_deref(), Some("Mac input: Built-in Microphone"));
+}
+
+#[gpui::test]
+fn the_macs_volume_follows_the_system_and_sets_it(cx: &mut TestAppContext) {
+    let o = open(cx, LookId::CommandCentre);
+    run(cx, &o.model, Command::Navigate(Area::Devices));
+    assert!(exists(cx, o.window, "form-sound"));
+    run(cx, &o.model, Command::SetSystemVolume(0.25));
+    let percent = o.model.read_with(cx, |m, _| crate::core::view_model::sound_vm(m.snapshot()).and_then(|vm| vm.volume_percent));
+    assert_eq!(percent, Some(25));
 }

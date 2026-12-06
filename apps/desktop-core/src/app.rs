@@ -22,7 +22,7 @@ use crate::engine::{BridgeOutput, Engine, OutputAction, ReceiverRequest, SenderR
 use crate::model::{
     artwork_key, internet_quality_choices, jpeg_data_url, latency_choices, parse_latency, path_view, profile_note,
     quality_choices, rate, tailscale_view,
-    FollowView, InternetView, MediaView, NowPlayingView, ReceiverView, SenderView, UiState,
+    FollowView, InternetView, MediaView, NowPlayingView, ReceiverView, SenderView, SystemSoundView, UiState,
 };
 use crate::model::{CaptureDevice, DeviceKind};
 use crate::peers::{looks_like_name, peer_views, resolve_tailnet_name};
@@ -104,6 +104,10 @@ pub struct AppCore<E, S, L> {
     /// The login item waits for the user's approval ([`LoginItem::needs_approval`]),
     /// read with `login_enabled`.
     login_needs_approval: bool,
+    /// The system default input at the last state: a change restarts a
+    /// sender that captures the default input, which otherwise keeps the
+    /// device it opened.
+    system_input_seen: Option<String>,
 }
 
 pub type CommandResult = Result<UiState, String>;
@@ -160,6 +164,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             recording: RecordingCheck::default(),
             login_enabled,
             login_needs_approval,
+            system_input_seen: None,
         }
     }
 
@@ -227,6 +232,8 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         // only `activity`): the user may allow or remove the item in System
         // Settings while the window is open or just opened.
         self.read_login_item();
+        let system_sound = self.engine.system_sound();
+        self.follow_system_input(system_sound.as_ref());
         let snapshot = self.engine.sender_snapshot();
         if let Some(snapshot) = &snapshot {
             self.follow_selection(&snapshot.selection);
@@ -251,6 +258,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
             receiver,
             settings: Settings { launch_at_login: self.login_enabled.unwrap_or(self.settings.launch_at_login), ..self.settings.clone() },
             capture_devices: self.devices(),
+            system_sound,
             qualities: quality_choices(),
             latencies: latency_choices(),
             save_error: self.save_error.clone(),
@@ -805,6 +813,12 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         // settings) and the engine's receiver choice: its final selection
         // has a phone's Connect from just before the restart (one write
         // below saves it with the device).
+        self.restart_sender()?;
+        Ok(self.state())
+    }
+
+    /// (Re)starts the manual sender with the settings' device.
+    fn restart_sender(&mut self) -> Result<(), String> {
         let muted = self.engine.sender_snapshot().is_some_and(|s| s.status.muted);
         if self.sending() {
             self.stop_sender();
@@ -823,7 +837,41 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         if muted {
             self.engine.sender_command(LocalCommand::SetMuted(true));
         }
+        Ok(())
+    }
+
+    // MARK: - This Mac's output and input
+
+    /// Makes `uid` the system default input (`input`) or output, as
+    /// System Settings > Sound does. Automatic mode sees an output change
+    /// as it sees one made in the Sound menu (picking iPhone (Mac Audio
+    /// Bridge) streams, picking another output is a switch back); a sender
+    /// that captures the default input moves to the new one at the next
+    /// state.
+    pub fn set_system_device(&mut self, input: bool, uid: String) -> CommandResult {
+        self.engine.set_system_device(input, &uid)?;
         Ok(self.state())
+    }
+
+    /// The default output's volume, as the volume keys set it (on iPhone
+    /// (Mac Audio Bridge) that is the stream's volume, as with the keys).
+    pub fn set_system_volume(&mut self, value: f32) -> CommandResult {
+        let value = volume(value)?;
+        self.engine.set_system_volume(value)?;
+        Ok(self.state())
+    }
+
+    /// A manual sender that captures the default input restarts when the
+    /// default input changes (here or in System Settings).
+    fn follow_system_input(&mut self, sound: Option<&SystemSoundView>) {
+        let Some(current) = sound.and_then(|s| s.input.clone()) else { return };
+        let Some(seen) = self.system_input_seen.replace(current.clone()) else { return };
+        if seen == current || self.follow_running || !self.sending() || self.effective_device().is_some() {
+            return;
+        }
+        // A failed start leaves the window on "Not sending", as a stop
+        // would; Start shows the error.
+        let _ = self.restart_sender();
     }
 
     pub fn stop_sending(&mut self) -> CommandResult {

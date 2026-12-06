@@ -16,7 +16,7 @@ use bridge_proto::quality::{InternetQuality, StreamQuality};
 use bridge_proto::tailscale::TailscaleStatus;
 
 use crate::bt_idle::BtIdleReport;
-use crate::model::{CaptureDevice, MacEntry};
+use crate::model::{CaptureDevice, MacEntry, SystemSoundView};
 
 /// What a sender start needs.
 #[derive(Clone, Debug, PartialEq)]
@@ -169,6 +169,20 @@ pub trait Engine: Send {
     /// Tailscale absent, or the answer was not a status). Read-only.
     fn tailscale_status(&mut self) -> Option<TailscaleStatus> {
         None
+    }
+    /// The Mac's output and input as System Settings > Sound shows them
+    /// (`None`: not macOS). Cheap: read on every state.
+    fn system_sound(&self) -> Option<SystemSoundView> {
+        None
+    }
+    /// Makes the device with `uid` the system default input (`input`) or
+    /// output, as picking it in System Settings > Sound does.
+    fn set_system_device(&mut self, _input: bool, _uid: &str) -> Result<(), String> {
+        Err("This computer's sound devices cannot be changed here.".into())
+    }
+    /// Sets the default output's volume (0 to 1), as the volume keys do.
+    fn set_system_volume(&mut self, _volume: f32) -> Result<(), String> {
+        Err("This computer's volume cannot be changed here.".into())
     }
     /// This platform has a Bluetooth idle listener.
     fn bt_idle_supported(&self) -> bool {
