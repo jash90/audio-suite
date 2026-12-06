@@ -369,6 +369,11 @@ impl Node {
         if plan == Plan::Give && !info.connected {
             return Err(format!("{} is not connected here, so there is nothing to move", info.name));
         }
+        // Checked before the peer is asked: it would release the device
+        // and then have to take it back.
+        if plan == Plan::Take && !inner.cfg.devices.powered() {
+            return Err(format!("Bluetooth is off on this Mac: turn it on, then bring {} here", info.name));
+        }
         let mut raw = [0u8; 16];
         (inner.cfg.entropy)().fill(&mut raw);
         let id = HandoffId(raw);

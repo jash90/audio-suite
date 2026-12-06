@@ -356,6 +356,11 @@ Acquiring  (device: connect)             AwaitTaken
 Push (`--give`): the releaser sends `GiveOffer`, the taker answers `Ready`
 (or `Refused(busy)`), then the same path from `Releasing`.
 
+A taker whose Bluetooth is off could only fail the connect after the
+release. So it starts no pull, and answers a `GiveOffer` with
+`Refused(device error)`; nothing is released. Its connect fails at once
+rather than waiting out the page timeout.
+
 Default timeouts (configurable) [Guessing, to be tuned in the live test]:
 
 | Waiting side | For | Timeout | On expiry |

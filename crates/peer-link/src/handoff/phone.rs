@@ -596,7 +596,7 @@ fn failure(error: &DeviceError) -> Reason {
         DeviceError::NotConnected => Reason::NotHolder,
         DeviceError::NotPaired => Reason::NotPaired,
         DeviceError::Unknown => Reason::UnknownDevice,
-        DeviceError::Os(_) | DeviceError::Unsupported => Reason::DeviceError,
+        DeviceError::Os(_) | DeviceError::Unsupported | DeviceError::PoweredOff => Reason::DeviceError,
     }
 }
 
