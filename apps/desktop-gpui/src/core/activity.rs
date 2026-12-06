@@ -5,6 +5,8 @@
 //!
 //! Conditions that last (driver missing, phone not answering) carry a key:
 //! a new event with the same key replaces the old one instead of piling up.
+//! An event like one already in the feed (the same status, area and title:
+//! the same command failing again) replaces it too and counts the repeats.
 
 use suite_desktop_core::driver::DriverState;
 
@@ -24,8 +26,21 @@ pub struct ActivityEvent {
     /// Seconds on the feed's clock when it happened.
     pub at: f64,
     pub done: bool,
+    /// How many times it happened (1, or more for repeats merged into it).
+    pub count: u32,
     pub primary: Option<(String, Command)>,
     pub secondary: Option<(String, Command)>,
+}
+
+impl ActivityEvent {
+    /// The title, with the repeats: `… did not work · 3×`.
+    pub fn label(&self) -> String {
+        if self.count > 1 {
+            format!("{} · {}×", self.title, self.count)
+        } else {
+            self.title.clone()
+        }
+    }
 }
 
 /// How many events are kept; the oldest go first.
@@ -154,15 +169,36 @@ impl ActivityFeed {
         }
     }
 
+    /// Removes the events marked done.
+    pub fn clear_done(&mut self) {
+        self.events.retain(|e| !e.done);
+    }
+
+    /// Events marked done.
+    pub fn done_count(&self) -> usize {
+        self.events.iter().filter(|e| e.done).count()
+    }
+
     pub(crate) fn push(&mut self, draft: Draft, at: f64) {
+        let mut count = 1;
+        let mut id = None;
         if let Some(key) = draft.key {
             self.events.retain(|e| e.key != Some(key));
+        } else if let Some(i) = self.events.iter().position(|e| e.key.is_none() && e.status == draft.status && e.area == draft.area && e.title == draft.title) {
+            // The same thing again: one line, counted, open and on top. It
+            // keeps its id, so a selection on it stays.
+            let earlier = self.events.remove(i);
+            count += earlier.count;
+            id = Some(earlier.id);
         }
-        self.next_id += 1;
+        let id = id.unwrap_or_else(|| {
+            self.next_id += 1;
+            self.next_id
+        });
         self.events.insert(
             0,
             ActivityEvent {
-                id: self.next_id,
+                id,
                 key: draft.key,
                 status: draft.status,
                 title: draft.title,
@@ -170,6 +206,7 @@ impl ActivityFeed {
                 area: draft.area,
                 at,
                 done: false,
+                count,
                 primary: draft.primary,
                 secondary: draft.secondary,
             },
@@ -770,10 +807,45 @@ mod tests {
     }
 
     #[test]
+    fn the_same_failure_again_is_one_line_with_a_count() {
+        let mut feed = ActivityFeed::new();
+        feed.record_error(&Command::StartSending, "Port 49000 is in use.", 0.0);
+        feed.record_error(&Command::InstallDriver, "Cancelled.", 1.0);
+        let first = feed.events()[1].id;
+        feed.toggle_done(first);
+        feed.record_error(&Command::StartSending, "Port 49001 is in use.", 2.0);
+        feed.record_error(&Command::StartSending, "Port 49002 is in use.", 3.0);
+        assert_eq!(feed.events().len(), 2, "repeats do not pile up");
+        let repeat = &feed.events()[0];
+        assert_eq!(repeat.id, first, "a repeat keeps its line's id (a selection on it stays)");
+        assert_eq!(repeat.count, 3);
+        assert_eq!(repeat.label(), "Start sending did not work · 3×");
+        assert_eq!(repeat.detail, "Port 49002 is in use.", "the latest reason");
+        assert_eq!(repeat.at, 3.0);
+        assert!(!repeat.done, "a repeat opens the line again");
+        assert_eq!(feed.events()[1].label(), "Install the audio driver did not work");
+    }
+
+    #[test]
+    fn clear_done_removes_only_what_is_marked_done() {
+        let mut feed = ActivityFeed::new();
+        feed.record_error(&Command::StartSending, "Port 49000 is in use.", 0.0);
+        feed.record_error(&Command::InstallDriver, "Cancelled.", 1.0);
+        assert_eq!(feed.done_count(), 0);
+        let driver = feed.events()[0].id;
+        feed.toggle_done(driver);
+        assert_eq!(feed.done_count(), 1);
+        feed.clear_done();
+        assert_eq!(feed.events().len(), 1);
+        assert_eq!(feed.events()[0].title, "Start sending did not work");
+        assert_eq!(feed.done_count(), 0);
+    }
+
+    #[test]
     fn the_feed_is_capped() {
         let mut feed = ActivityFeed::new();
         for i in 0..(CAPACITY + 20) {
-            feed.record_error(&Command::StartSending, "x", i as f64);
+            feed.push(draft(Status::Problem, Area::Send, format!("Event {i}"), "x"), i as f64);
         }
         assert_eq!(feed.events().len(), CAPACITY);
         assert_eq!(feed.events()[0].at, (CAPACITY + 19) as f64, "newest first");

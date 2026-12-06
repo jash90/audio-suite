@@ -37,7 +37,7 @@ fn muted(text: impl Into<SharedString>, t: &Tokens) -> AnyElement {
 
 fn event_label(event: &ActivityEvent) -> SharedString {
     let done = if event.done { " (done)" } else { "" };
-    format!("{}: {}{done}", event.status.label(), event.title).into()
+    format!("{}: {}{done}", event.status.label(), event.label()).into()
 }
 
 impl CommandCentre {
@@ -103,6 +103,7 @@ impl CommandCentre {
                 .pt(px(10.))
                 .child(div().flex_1().min_w_0().child(muted(f.feed.summary(), t)))
                 .child(self.command_button("mark-all-done", "Mark all done", Command::MarkAllDone).ghost())
+                .when(f.feed.done_count() > 0, |row| row.child(self.command_button("clear-done", "Clear done", Command::ClearDone).ghost()))
                 .into_any_element(),
         );
         if visible.is_empty() {
@@ -165,7 +166,7 @@ impl CommandCentre {
                             .min_w_0()
                             .truncate()
                             .when(event.done, |d| d.text_color(hsla(t.muted_text)).line_through())
-                            .child(event.title.clone()),
+                            .child(event.label()),
                     )
                     .child(muted(event.area.label(), t)),
             )
@@ -215,11 +216,11 @@ impl CommandCentre {
                 div()
                     .id("inspector-title")
                     .role(Role::Heading)
-                    .aria_label(SharedString::from(event.title.clone()))
+                    .aria_label(SharedString::from(event.label()))
                     .test_support()
                     .text_size(px(15.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(event.title.clone()),
+                    .child(event.label()),
             )
             .child(div().child(event.detail.clone()))
             .child(self.event_actions(event, "inspector"))

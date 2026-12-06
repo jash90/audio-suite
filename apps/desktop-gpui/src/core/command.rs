@@ -139,6 +139,7 @@ pub enum Command {
     Peek,
     MarkDone,
     MarkAllDone,
+    ClearDone,
     RunPrimary,
     RunSecondary,
     Cancel,
@@ -203,13 +204,14 @@ pub enum CommandKind {
     Peek,
     MarkDone,
     MarkAllDone,
+    ClearDone,
     RunPrimary,
     RunSecondary,
     Cancel,
 }
 
 impl CommandKind {
-    pub const ALL: [CommandKind; 48] = [
+    pub const ALL: [CommandKind; 49] = [
         CommandKind::ToggleSending,
         CommandKind::StartSending,
         CommandKind::StopSending,
@@ -255,6 +257,7 @@ impl CommandKind {
         CommandKind::Peek,
         CommandKind::MarkDone,
         CommandKind::MarkAllDone,
+        CommandKind::ClearDone,
         CommandKind::RunPrimary,
         CommandKind::RunSecondary,
         CommandKind::Cancel,
@@ -339,6 +342,7 @@ impl Command {
             Command::Peek => CommandKind::Peek,
             Command::MarkDone => CommandKind::MarkDone,
             Command::MarkAllDone => CommandKind::MarkAllDone,
+            Command::ClearDone => CommandKind::ClearDone,
             Command::RunPrimary => CommandKind::RunPrimary,
             Command::RunSecondary => CommandKind::RunSecondary,
             Command::Cancel => CommandKind::Cancel,
@@ -392,6 +396,7 @@ impl Command {
             | CommandKind::Peek
             | CommandKind::MarkDone
             | CommandKind::MarkAllDone
+            | CommandKind::ClearDone
             | CommandKind::RunPrimary
             | CommandKind::RunSecondary
             | CommandKind::Cancel => Target::Look,
@@ -494,6 +499,7 @@ impl Command {
             Command::Peek => "Peek at the selected item".into(),
             Command::MarkDone => "Mark done".into(),
             Command::MarkAllDone => "Mark all activity done".into(),
+            Command::ClearDone => "Clear the activity marked done".into(),
             Command::RunPrimary => "Run the primary action".into(),
             Command::RunSecondary => "Run the secondary action".into(),
             Command::Cancel => "Cancel".into(),
@@ -733,6 +739,7 @@ pub fn palette_entries(snapshot: &Snapshot, current_look: LookId) -> Vec<Palette
 
     // Activity
     out.push(entry(Command::MarkAllDone, "Activity", "Mark all activity done").keywords(&["read", "clear"]));
+    out.push(entry(Command::ClearDone, "Activity", "Clear done activity").keywords(&["remove", "delete", "clear", "done", "crossed out"]));
 
     out
 }
