@@ -339,6 +339,21 @@ mod tests {
     }
 
     #[test]
+    fn a_cli_pull_with_bluetooth_off_here_leaves_the_peer_alone() {
+        let (a, a_dev) = ctx(0x10, "Laptop", false, 15);
+        let (b, b_dev) = ctx(0xf0, "Desk", true, 16);
+        a_dev.set_powered(false);
+        pair(&a, &b);
+        let (addr, _served) = listen(&b);
+        let peer = a.store.peers().unwrap().remove(0);
+        let report = handoff(&a, &[addr], &peer, &kb(false), Plan::Take, false).unwrap();
+        assert!(!report.success, "{:?}", report.lines);
+        assert!(b_dev.is_connected(KB));
+        assert!(!b_dev.calls().iter().any(|c| c.starts_with("disconnect")), "{:?}", b_dev.calls());
+        assert!(a_dev.calls().is_empty(), "{:?}", a_dev.calls());
+    }
+
+    #[test]
     fn multipoint_pull_still_releases_on_the_peer() {
         // Connected on both: the peer must let go so the audio moves here.
         let (a, a_dev) = ctx(0x10, "Laptop", true, 13);

@@ -290,6 +290,12 @@ impl Runner {
     /// Starts a Mac-to-Mac handoff at once: over a version 1 session, or
     /// over a version 2 one once the peer said it has the device.
     fn start_now(&mut self, id: HandoffId, address: DeviceAddress, kind: DeviceKind, plan: Plan) -> Result<(), Reason> {
+        // Every pull comes through here (the window, the CLI, a move queued
+        // while the peer was away, a version 2 answer): with Bluetooth off
+        // the peer is not asked to release what this Mac cannot connect.
+        if plan == Plan::Take && !self.devices.powered() {
+            return Err(Reason::DeviceError);
+        }
         if !self.claims.try_claim(address, self.owner) {
             return Err(Reason::Busy);
         }
