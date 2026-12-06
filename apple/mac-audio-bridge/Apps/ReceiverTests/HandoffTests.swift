@@ -274,6 +274,19 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
         #expect(RouteNameMatcher.routeHas(deviceNamed: "", ports: [bluetoothPort("")]) == false)
         #expect(RouteNameMatcher.normalized("  Élan-vital  42! ") == "élanvital42")
     }
+
+    @Test func theAddressMatchesWhateverThePhoneCallsThem() {
+        let here = RoutePort(portName: "AirPods", sourceName: nil, kind: .bluetoothA2DP, uid: "A0:B1:C2:D3:E4:F5-tacl")
+        #expect(RouteNameMatcher.routeHas(deviceNamed: "AirPods 4 (ANC)", address: "a0:b1:c2:d3:e4:f5", ports: [here]))
+        #expect(RouteNameMatcher.routeHas(deviceNamed: "AirPods 4 (ANC)", address: "A0-B1-C2-D3-E4-F5", ports: [here]))
+        // Another pair, or a port that is not Bluetooth, is not them.
+        #expect(RouteNameMatcher.routeHas(deviceNamed: "AirPods 4 (ANC)", address: "a0:b1:c2:d3:e4:f6", ports: [here]) == false)
+        let wired = RoutePort(portName: "Headphones", sourceName: nil, kind: .other, uid: "A0:B1:C2:D3:E4:F5-tacl")
+        #expect(RouteNameMatcher.routeHas(deviceNamed: "AirPods 4 (ANC)", address: "a0:b1:c2:d3:e4:f5", ports: [wired]) == false)
+        // Without an address, the name decides as before.
+        #expect(RouteNameMatcher.routeHas(deviceNamed: "AirPods", address: "not an address", ports: [here]))
+        #expect(RouteNameMatcher.addressKey("A0:B1:C2:D3:E4") == nil)
+    }
 }
 
 // MARK: - The move coordinator

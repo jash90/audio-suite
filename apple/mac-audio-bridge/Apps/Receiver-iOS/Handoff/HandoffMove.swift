@@ -15,6 +15,9 @@ struct RoutePort: Equatable, Sendable {
     /// The name of the port's data source, when the system gives one.
     let sourceName: String?
     let kind: RoutePortKind
+    /// The port's UID: for Bluetooth, the device address and a suffix
+    /// ("AA:BB:CC:DD:EE:FF-tacl").
+    var uid: String = ""
 
     var isBluetooth: Bool { kind != .other }
 
@@ -34,6 +37,14 @@ enum RouteNameMatcher {
 
     /// Lower case, letters and digits only: "WH-1000XM5" and "wh-1000xm5",
     /// "AirPods Pro" and "airpods pro" are the same.
+    /// Twelve lower-case hex digits of a Bluetooth address, or nil for
+    /// anything else.
+    static func addressKey(_ text: String) -> String? {
+        let hex = text.lowercased().filter { $0 != ":" && $0 != "-" }
+        guard hex.count == 12, hex.allSatisfy(\.isHexDigit) else { return nil }
+        return hex
+    }
+
     static func normalized(_ name: String) -> String {
         String(name.lowercased().filter { $0.isLetter || $0.isNumber })
     }
@@ -43,6 +54,18 @@ enum RouteNameMatcher {
     /// ("Bluetooth Headset") is not the device: the move waits rather than
     /// reporting a guess.
     static func routeHas(deviceNamed deviceName: String, ports: [RoutePort]) -> Bool {
+        routeHas(deviceNamed: deviceName, address: nil, ports: ports)
+    }
+
+    /// The same, and first by the Bluetooth address: the phone may name
+    /// the headphones otherwise than the Mac ("AirPods" here, "AirPods 4
+    /// (ANC)" there), the address is theirs on both.
+    static func routeHas(deviceNamed deviceName: String, address: String?, ports: [RoutePort]) -> Bool {
+        if let wanted = address.flatMap(addressKey) {
+            if ports.contains(where: { $0.isBluetooth && addressKey(String($0.uid.prefix { $0 != "-" })) == wanted }) {
+                return true
+            }
+        }
         let wanted = normalized(deviceName)
         guard !wanted.isEmpty, wanted != normalized(placeholder) else { return false }
         return ports.contains { port in

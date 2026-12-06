@@ -532,7 +532,7 @@ final class HandoffModel: ObservableObject, Sendable {
         route = ports
         guard case .move(let move)? = coordinator.active else { return }
         logger.notice("handoff: the route is now \(ports.map { "\($0.portName) (\($0.kind))" }.joined(separator: ", "), privacy: .public)")
-        if RouteNameMatcher.routeHas(deviceNamed: move.deviceName, ports: ports) {
+        if RouteNameMatcher.routeHas(deviceNamed: move.deviceName, address: move.deviceID, ports: ports) {
             apply(coordinator.routeAppeared())
         }
     }
