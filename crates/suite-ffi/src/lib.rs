@@ -21,6 +21,7 @@ uniffi::setup_scaffolding!();
 
 pub mod events;
 pub mod handoff;
+pub mod logging;
 pub mod receiver;
 pub mod render;
 #[cfg(feature = "test-support")]

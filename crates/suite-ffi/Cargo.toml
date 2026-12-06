@@ -40,6 +40,8 @@ discovery = { path = "../discovery" }
 # compiles on Apple targets only and is a no-op elsewhere.
 peer-link = { path = "../peer-link", features = ["net", "os-rng", "keychain"] }
 serde_json = "1"
+# The records `logging` hands to the app.
+log = "0.4"
 
 [dev-dependencies]
 suite-ffi = { path = ".", features = ["test-support"] }

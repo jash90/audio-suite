@@ -38,7 +38,7 @@ fn live_backend() -> Result<(Arc<dyn Backend>, WindowSettingsStore), String> {
     // --background copy a new registration may start exits at once.
     let mut login = SystemLoginItem::for_current_exe().unwrap_or_else(SystemLoginItem::unavailable);
     if let Err(error) = login.migrate() {
-        eprintln!("suite-desktop-gpui: {error}");
+        log::warn!("login item: {error}");
     }
     let mut core = AppCore::new(engine, FileSettingsStore::new(settings.clone()), login);
     // As the Tauri shell: automatic mode starts, the Bluetooth idle
@@ -63,7 +63,7 @@ fn claim_instance(background: bool) -> Option<suite_desktop_gpui::instance::Guar
     use suite_desktop_gpui::instance::{self, Launch, SocketInstances, Start};
     let dir = FileSettingsStore::default_path()?.parent()?.to_path_buf();
     let launch = if background { Launch::Background } else { Launch::Window };
-    match instance::start(&SocketInstances::in_dir(&dir), launch, |w| eprintln!("suite-desktop-gpui: {w}")) {
+    match instance::start(&SocketInstances::in_dir(&dir), launch, |w| log::warn!("single instance: {w}")) {
         Start::Run(guard) => guard,
         Start::Exit { .. } => std::process::exit(0),
     }
@@ -73,13 +73,22 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let demo = args.iter().any(|a| a == "--demo");
     let background = args.iter().any(|a| a == "--background");
+    // Before anything that may fail: warnings and errors always reach the
+    // file; "Detailed logs" (read with the settings) adds the rest.
+    if !demo {
+        if let Some(dir) = suite_desktop_core::diagnostics::default_dir() {
+            if let Err(error) = suite_desktop_core::diagnostics::install(&dir, concat!("Audio Suite ", env!("CARGO_PKG_VERSION"))) {
+                eprintln!("suite-desktop-gpui: no log file: {error}");
+            }
+        }
+    }
     let instance = if demo { None } else { claim_instance(background) };
     let (show_requests, shown) = async_channel::unbounded::<()>();
     if let Some(guard) = instance {
         if let Err(error) = guard.serve(move || {
             let _ = show_requests.try_send(());
         }) {
-            eprintln!("suite-desktop-gpui: later launches cannot show this window: {error}");
+            log::warn!("later launches cannot show this window: {error}");
         }
     }
     let (backend, store) = if demo {
@@ -88,6 +97,7 @@ fn main() {
         match live_backend() {
             Ok(pair) => pair,
             Err(error) => {
+                log::error!("cannot start: {error}");
                 eprintln!("suite-desktop-gpui: {error}");
                 std::process::exit(1);
             }
@@ -119,7 +129,7 @@ fn main() {
         .detach();
         model.update(cx, |m, cx| m.start_polling(cx));
         if let Err(error) = tray::install(&model, cx, app::handle_app_command) {
-            eprintln!("suite-desktop-gpui: no menu-bar icon: {error}");
+            log::warn!("no menu-bar icon: {error}");
         }
         if !background {
             app::open_main_window(cx);

@@ -6,7 +6,7 @@ use gpui::{prelude::*, AnyElement, App, Entity};
 use gpui_kit::component::switch::Switch;
 
 use super::{button, group, muted, segmented, subheading};
-use crate::core::settings_area::{settings_vm, LATENCY_NOTE, LOGIN_APPROVAL_DETAIL, LOGIN_APPROVAL_TITLE, OPEN_LOGIN_ITEMS};
+use crate::core::settings_area::{settings_vm, DIAGNOSTIC_LOGS_NOTE, EXPORT_LOGS, LATENCY_NOTE, LOGIN_APPROVAL_DETAIL, LOGIN_APPROVAL_TITLE, OPEN_LOGIN_ITEMS};
 use crate::core::status::Status;
 use crate::ui::model::AppModel;
 use crate::ui::theme::Tokens;
@@ -30,6 +30,19 @@ pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> AnyElement {
         subheading("Latency", t),
         segmented(model, "latency", "Latency", &vm.latencies),
         muted(LATENCY_NOTE, t),
+    ]);
+    let logs_model = model.clone();
+    let logs_toggle = vm.logs_toggle.clone();
+    children.extend([
+        subheading("Logs", t),
+        Switch::new("logs-switch")
+            .checked(vm.diagnostic_logs)
+            .label("Detailed logs")
+            .accessibility_label("Detailed logs")
+            .on_click(move |_, _, cx| run_command(&logs_model, logs_toggle.clone(), cx))
+            .into_any_element(),
+        muted(DIAGNOSTIC_LOGS_NOTE, t),
+        button(model, "logs-export", EXPORT_LOGS, vm.export_logs.clone()).into_any_element(),
     ]);
     group("form-settings", "Settings", children)
 }

@@ -18,6 +18,10 @@ pub enum PreferenceAction {
     SetLatency(String),
     /// The idle disconnect on or off, after `minutes` (1 ..= 240).
     SetBtIdle { enabled: bool, minutes: f64 },
+    /// "Detailed logs": every step of the suite in the log file.
+    SetDiagnosticLogs(bool),
+    /// A ZIP of the logs in the Downloads folder, shown in Finder.
+    ExportLogs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -26,14 +30,18 @@ pub enum PreferenceActionKind {
     OpenLoginItems,
     SetLatency,
     SetBtIdle,
+    SetDiagnosticLogs,
+    ExportLogs,
 }
 
 impl PreferenceActionKind {
-    pub const ALL: [PreferenceActionKind; 4] = [
+    pub const ALL: [PreferenceActionKind; 6] = [
         PreferenceActionKind::SetLaunchAtLogin,
         PreferenceActionKind::OpenLoginItems,
         PreferenceActionKind::SetLatency,
         PreferenceActionKind::SetBtIdle,
+        PreferenceActionKind::SetDiagnosticLogs,
+        PreferenceActionKind::ExportLogs,
     ];
 }
 
@@ -48,6 +56,8 @@ impl PreferenceAction {
             PreferenceAction::OpenLoginItems => PreferenceActionKind::OpenLoginItems,
             PreferenceAction::SetLatency(_) => PreferenceActionKind::SetLatency,
             PreferenceAction::SetBtIdle { .. } => PreferenceActionKind::SetBtIdle,
+            PreferenceAction::SetDiagnosticLogs(_) => PreferenceActionKind::SetDiagnosticLogs,
+            PreferenceAction::ExportLogs => PreferenceActionKind::ExportLogs,
         }
     }
 
@@ -61,11 +71,17 @@ impl PreferenceAction {
             PreferenceAction::SetBtIdle { enabled: true, minutes } => {
                 format!("Disconnect idle Bluetooth headphones after {}", minutes_text(*minutes))
             }
+            PreferenceAction::SetDiagnosticLogs(true) => "Detailed logs: turn on".into(),
+            PreferenceAction::SetDiagnosticLogs(false) => "Detailed logs: turn off".into(),
+            PreferenceAction::ExportLogs => EXPORT_LOGS.into(),
         }
     }
 }
 
 pub const OPEN_LOGIN_ITEMS: &str = "Open Login Items";
+pub const EXPORT_LOGS: &str = "Export logs…";
+pub const DIAGNOSTIC_LOGS_NOTE: &str =
+    "Writes every step (moves between Macs, Bluetooth calls, streaming) to ~/Library/Logs/Audio Suite. Export logs makes a ZIP with them and the Mac's Bluetooth log, to send with a bug report.";
 
 /// The line while macOS waits for the user to allow the login item.
 pub const LOGIN_APPROVAL_TITLE: &str = "Launch at login waits for your approval";
@@ -104,6 +120,10 @@ pub struct SettingsVm {
     pub latencies: Vec<OptionVm>,
     /// `None` where this Mac has no idle listener.
     pub bt_idle: Option<BtIdleVm>,
+    /// "Detailed logs".
+    pub diagnostic_logs: bool,
+    pub logs_toggle: Command,
+    pub export_logs: Command,
 }
 
 pub const LATENCY_NOTE: &str = "Used when this Mac plays another Mac's stream; a running receiver restarts with it.";
@@ -159,6 +179,9 @@ pub fn settings_vm(snapshot: &Snapshot) -> SettingsVm {
         open_login_items: Command::Preference(PreferenceAction::OpenLoginItems),
         latencies,
         bt_idle,
+        diagnostic_logs: ui.settings.diagnostic_logs,
+        logs_toggle: Command::Preference(PreferenceAction::SetDiagnosticLogs(!ui.settings.diagnostic_logs)),
+        export_logs: Command::Preference(PreferenceAction::ExportLogs),
     }
 }
 
@@ -174,6 +197,8 @@ pub fn palette(snapshot: &Snapshot, out: &mut Vec<PaletteEntry>) {
                 .checked(option.selected),
         );
     }
+    out.push(entry(vm.logs_toggle.clone(), "Settings", "Detailed logs").keywords(&["log", "diagnostics", "debug", "bug report"]).checked(vm.diagnostic_logs));
+    out.push(entry(vm.export_logs.clone(), "Settings", EXPORT_LOGS).keywords(&["log", "diagnostics", "zip", "bug report", "send"]));
     if let Some(bt) = &vm.bt_idle {
         out.push(
             entry(bt.toggle.clone(), "Settings", "Disconnect idle Bluetooth headphones")
@@ -206,7 +231,10 @@ pub fn fallback(snapshot: &Snapshot, change: &(String, Command)) -> FallbackSect
     let latency = vm.latencies.iter().find(|l| l.selected).map(|l| l.label.clone()).unwrap_or_default();
     let mut latency = row("latency", Status::Info, format!("Latency: {latency}"), LATENCY_NOTE.into());
     latency.actions.push(change.clone());
-    let mut rows = vec![login, latency];
+    let mut logs = row("logs", Status::Info, format!("Detailed logs: {}", if vm.diagnostic_logs { "on" } else { "off" }), DIAGNOSTIC_LOGS_NOTE.into());
+    logs.actions.push((if vm.diagnostic_logs { "Turn off" } else { "Turn on" }.into(), vm.logs_toggle.clone()));
+    logs.actions.push((EXPORT_LOGS.into(), vm.export_logs.clone()));
+    let mut rows = vec![login, latency, logs];
     if let Some(bt) = &vm.bt_idle {
         let title = if bt.enabled {
             format!("Disconnect idle Bluetooth headphones after {}", minutes_text(bt.minutes))

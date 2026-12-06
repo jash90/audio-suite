@@ -1,6 +1,6 @@
 [package]
 name = "suite-desktop-gpui"
-version = "0.2.0"
+version = "0.3.0"
 description = "Audio Suite tray app with a native GPUI window (looks: P3 command centre, plain list)."
 edition = "2021"
 # GPUI (the gpui-pre snapshot that gpui-component pins) needs a newer
@@ -41,6 +41,7 @@ async-channel = "2"
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+log = "0.4"
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }

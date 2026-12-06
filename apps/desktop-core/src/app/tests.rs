@@ -1329,6 +1329,18 @@ fn the_stats_log_is_a_saved_setting_that_reaches_the_next_start() {
 }
 
 #[test]
+fn detailed_logs_are_a_saved_setting_that_takes_effect_at_once() {
+    let (mut core, store, _) = core();
+    assert!(!core.settings().diagnostic_logs, "off by default");
+    core.set_diagnostic_logs(true).unwrap();
+    assert!(saved(&store).diagnostic_logs);
+    assert!(core.diagnostic_info().contains(&("Detailed logs".into(), "on".into())));
+    assert!(core.engine().calls.is_empty(), "nothing restarts: {:?}", core.engine().calls);
+    core.set_diagnostic_logs(false).unwrap();
+    assert!(!saved(&store).diagnostic_logs);
+}
+
+#[test]
 fn the_tap_rate_follows_the_frame_count() {
     let (mut core, _, _) = core();
     core.start_sending(None).unwrap();

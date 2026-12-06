@@ -96,6 +96,7 @@ targets:
       - Apps/Receiver-iOS/Audio/PlaybackEngine.swift
       - Apps/Receiver-iOS/Audio/RustPlaybackEngine.swift
       - Apps/Receiver-iOS/Network/ReceiverAdvertisement.swift
+      - Apps/Receiver-iOS/Support/DiagnosticLogFile.swift
       # The phone handoff's logic (the model, the move coordinator, the
       # protocols and the types), tested with fakes for Core Bluetooth, the
       # audio session, Bonjour and the engine: none of them are touched in

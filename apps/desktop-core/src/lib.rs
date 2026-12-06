@@ -12,6 +12,7 @@ pub mod app;
 pub mod app_nap;
 pub mod apps;
 pub mod bt_idle;
+pub mod diagnostics;
 pub mod driver;
 pub mod engine;
 pub mod handoff;

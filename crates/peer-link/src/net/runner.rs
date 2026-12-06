@@ -237,7 +237,10 @@ impl Runner {
     /// Sends unless the link is gone (a lost link is reported by `step`).
     pub fn send(&mut self, message: &Message) {
         if !self.link_lost {
-            let _ = self.link.send(message);
+            log_message("send", message);
+            if let Err(error) = self.link.send(message) {
+                log::warn!("send failed: {error}");
+            }
         }
     }
 
@@ -265,6 +268,15 @@ impl Runner {
     /// the handoff starts when the answer says so, and is reported as
     /// refused otherwise (`docs/phone-handoff.md`, section 5.3).
     pub fn start(&mut self, id: HandoffId, address: DeviceAddress, kind: DeviceKind, plan: Plan) -> Result<(), Reason> {
+        log::info!("{id:?}: start {plan:?} of {address} ({kind:?})");
+        let started = self.start_inner(id, address, kind, plan);
+        if let Err(reason) = started {
+            log::warn!("{id:?}: {plan:?} of {address} not started: {reason}");
+        }
+        started
+    }
+
+    fn start_inner(&mut self, id: HandoffId, address: DeviceAddress, kind: DeviceKind, plan: Plan) -> Result<(), Reason> {
         if self.link_lost {
             return Err(Reason::Cancelled);
         }
@@ -297,6 +309,7 @@ impl Runner {
             return Err(Reason::DeviceError);
         }
         if !self.claims.try_claim(address, self.owner) {
+            log::warn!("{id:?}: {address} is claimed by another session or a call still running");
             return Err(Reason::Busy);
         }
         self.claimed.insert(address);
@@ -335,11 +348,14 @@ impl Runner {
         *self.in_flight.entry(address).or_default() += 1;
         let devices = Arc::clone(&self.devices);
         let tx = self.results_tx.clone();
+        log::info!("{id:?}: {op:?} {address} begins");
         std::thread::spawn(move || {
+            let begun = Instant::now();
             let result = match op {
                 DeviceOp::Connect => devices.connect(address),
                 DeviceOp::Disconnect => devices.disconnect(address),
             };
+            log::info!("{id:?}: {op:?} {address} returned {result:?} after {} ms", begun.elapsed().as_millis());
             let _ = tx.send(DeviceResult::Op(id, address, op, result));
         });
     }
@@ -644,6 +660,7 @@ impl Runner {
     }
 
     fn on_message(&mut self, message: Message) {
+        log_message("recv", &message);
         self.received += 1;
         let now = self.now_ms();
         match message {
@@ -703,6 +720,7 @@ impl Runner {
                 }
                 // Another session of this node, or a phone request, works on the device.
                 if !self.claims.try_claim(address, self.owner) || self.phone.as_ref().is_some_and(|p| p.machine.is_busy(address)) {
+                    log::warn!("{id:?}: the peer's request for {address} is refused: claimed by another session, a call still running or a phone request");
                     self.send(&Message::Refused { id, reason: Reason::Busy });
                     return;
                 }
@@ -779,6 +797,13 @@ impl Runner {
         self.run_deferred();
         self.expire_asks(now);
         self.release_idle_claims();
+        for event in &self.events {
+            match event {
+                RunnerEvent::Finished(Finished { outcome: Outcome::Moved, .. }) | RunnerEvent::Started { .. } => log::info!("{event:?}"),
+                RunnerEvent::Finished(_) => log::warn!("{event:?}"),
+                _ => log::debug!("{event:?}"),
+            }
+        }
         std::mem::take(&mut self.events)
     }
 
@@ -795,6 +820,7 @@ impl Runner {
 
     fn lose_link(&mut self) {
         if !self.link_lost {
+            log::warn!("the link to the peer is lost");
             self.link_lost = true;
             self.link.close();
             let now = self.now_ms();
@@ -904,5 +930,21 @@ pub fn describe(outcome: Outcome, role: Role) -> String {
         (Outcome::Conflict, _) => "the peer started a handoff of the same device at the same time and won".into(),
         (Outcome::Cancelled(reason), _) => format!("cancelled ({reason})"),
         (Outcome::LinkLost, _) => "the connection to the peer dropped before anything changed".into(),
+    }
+}
+
+/// Messages at debug level, without the keep-alive pings.
+fn log_message(direction: &str, message: &Message) {
+    if !matches!(message, Message::Ping { .. } | Message::Pong { .. }) && log::log_enabled!(log::Level::Debug) {
+        let mut text = format!("{message:?}");
+        if text.len() > 300 {
+            let mut end = 300;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+            text.push('…');
+        }
+        log::debug!("{direction} {text}");
     }
 }

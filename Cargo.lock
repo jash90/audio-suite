@@ -6654,6 +6654,7 @@ dependencies = [
  "getrandom 0.2.17",
  "hkdf",
  "hmac",
+ "log",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "objc2-io-bluetooth",
@@ -8721,6 +8722,7 @@ dependencies = [
  "bridge-proto",
  "bt-idle",
  "discovery",
+ "log",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "objc2-service-management",
@@ -8732,7 +8734,7 @@ dependencies = [
 
 [[package]]
 name = "suite-desktop-gpui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-channel",
  "bridge-core",
@@ -8740,6 +8742,7 @@ dependencies = [
  "bridge-proto",
  "gpui-kit",
  "gpui-pre",
+ "log",
  "png",
  "serde",
  "serde_json",
@@ -8757,6 +8760,7 @@ dependencies = [
  "bridge-opus",
  "bridge-proto",
  "discovery",
+ "log",
  "peer-link",
  "serde_json",
  "suite-ffi",

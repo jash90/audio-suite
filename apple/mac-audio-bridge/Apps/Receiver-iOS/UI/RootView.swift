@@ -17,6 +17,8 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        // The engine's log records reach the app's log from the start.
+        DiagnosticLog.shared.start()
         // Built here, on the main thread, rather than in the property's
         // initializer: the handoff's client starts with the app.
         let handoff = HandoffModel.makeDefault()
@@ -65,6 +67,8 @@ struct RootView: View {
             if phase == .active {
                 model.mic.appBecameActive()
                 handoff.appBecameActive()
+            } else if phase == .background {
+                DiagnosticLog.shared.appWentToBackground()
             }
         }
     }
