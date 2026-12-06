@@ -274,6 +274,31 @@ fn a_failed_take_over_rolls_back_on_the_releaser() {
     b.node.shutdown();
 }
 
+#[test]
+fn with_bluetooth_off_here_nothing_is_taken_from_the_peer() {
+    let a = side(LOW, "Laptop", vec![keyboard(false)]);
+    let b = side(HIGH, "Desk", vec![keyboard(true)]);
+    a.devices.set_powered(false);
+    pair(&b, &a);
+    eventually("A sees the keyboard on B", || remote(&a, HIGH, KB).is_some_and(|d| d.connected));
+    // "Bring here" on A: refused at once, the peer is never asked.
+    let err = a.node.start_handoff(HIGH, KB, Plan::Take).unwrap_err();
+    assert!(err.contains("Bluetooth is off on this Mac"), "{err}");
+    assert!(a.node.snapshot().handoffs.is_empty());
+    // "Move to Laptop" on B: A refuses before B releases.
+    let id = b.node.start_handoff(LOW, KB, Plan::Give).unwrap();
+    assert_eq!(b.node.wait_handoff(id, WAIT).unwrap().state, HandoffState::Done(Outcome::Refused(Reason::DeviceError)));
+    assert!(b.devices.is_connected(KB));
+    assert!(!b.devices.calls().iter().any(|c| c.starts_with("disconnect")), "B never released: {:?}", b.devices.calls());
+    assert!(a.devices.calls().is_empty(), "A never tried to connect: {:?}", a.devices.calls());
+    // Bluetooth on again: the move works.
+    a.devices.set_powered(true);
+    let back = a.node.start_handoff(HIGH, KB, Plan::Take).unwrap();
+    assert_eq!(a.node.wait_handoff(back, WAIT).unwrap().state, HandoffState::Done(Outcome::Moved));
+    a.node.shutdown();
+    b.node.shutdown();
+}
+
 /// Connects slowly, so the link can drop between `Released` and `Taken`.
 struct SlowConnect(Arc<FakeDevices>, Duration);
 

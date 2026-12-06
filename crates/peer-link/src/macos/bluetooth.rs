@@ -18,6 +18,8 @@ pub trait BluetoothApi: Send + Sync {
     fn open_connection(&self, address: DeviceAddress) -> i32;
     /// `-closeConnection`; returns the `IOReturn`.
     fn close_connection(&self, address: DeviceAddress) -> i32;
+    /// The host controller's power state is on.
+    fn powered(&self) -> bool;
 }
 
 /// [`DeviceControl`] over a [`BluetoothApi`].
@@ -66,7 +68,16 @@ impl<A: BluetoothApi> DeviceControl for IoBluetoothControl<A> {
         })
     }
 
+    fn powered(&self) -> bool {
+        self.api.powered()
+    }
+
     fn connect(&self, address: DeviceAddress) -> Result<(), DeviceError> {
+        // With Bluetooth off `-openConnection` waits out its whole page
+        // timeout (about 20 s) and then fails: say so at once instead.
+        if !self.api.powered() {
+            return Err(DeviceError::PoweredOff);
+        }
         if !self.api.is_paired(address).ok_or(DeviceError::Unknown)? {
             return Err(DeviceError::NotPaired);
         }
@@ -104,7 +115,7 @@ pub struct SystemBluetooth;
 mod system {
     use objc2::rc::Retained;
     use objc2_foundation::NSString;
-    use objc2_io_bluetooth::IOBluetoothDevice;
+    use objc2_io_bluetooth::{BluetoothHCIPowerState, IOBluetoothDevice, IOBluetoothHostController};
 
     use super::{BluetoothApi, SystemBluetooth};
     use crate::device::DeviceAddress;
@@ -172,6 +183,13 @@ mod system {
             // SAFETY: synchronous call on a live device object.
             device(address).map_or(-1, |d| unsafe { d.closeConnection() })
         }
+
+        fn powered(&self) -> bool {
+            // SAFETY: class method without arguments, then a plain getter
+            // on the controller it returns. No controller: no Bluetooth.
+            unsafe { IOBluetoothHostController::defaultController() }
+                .is_some_and(|c| unsafe { c.powerState() } == BluetoothHCIPowerState::ON)
+        }
     }
 }
 
@@ -191,6 +209,7 @@ mod tests {
         close_status: Mutex<i32>,
         open_connects: Mutex<bool>,
         calls: Mutex<Vec<&'static str>>,
+        powered_off: Mutex<bool>,
     }
 
     const KB: DeviceAddress = DeviceAddress([0, 0, 0, 0, 0, 1]);
@@ -228,6 +247,9 @@ mod tests {
                 }
             }
             *self.open_status.lock().unwrap()
+        }
+        fn powered(&self) -> bool {
+            !*self.powered_off.lock().unwrap()
         }
         fn close_connection(&self, a: DeviceAddress) -> i32 {
             self.calls.lock().unwrap().push("close");
@@ -275,6 +297,17 @@ mod tests {
         *c.api.open_status.lock().unwrap() = -536_870_186;
         *c.api.open_connects.lock().unwrap() = false;
         assert_eq!(c.connect(KB), Err(DeviceError::Os(-536_870_186)));
+    }
+
+    #[test]
+    fn with_bluetooth_off_a_connect_fails_at_once_without_calling_the_radio() {
+        let c = control(&[(KB, true, false, "K", 5)]);
+        *c.api.powered_off.lock().unwrap() = true;
+        assert!(!c.powered());
+        assert_eq!(c.connect(KB), Err(DeviceError::PoweredOff));
+        assert!(c.api.calls.lock().unwrap().is_empty(), "no -openConnection");
+        *c.api.powered_off.lock().unwrap() = false;
+        c.connect(KB).unwrap();
     }
 
     #[test]

@@ -689,6 +689,12 @@ impl Runner {
             Message::ConnectThere { id, device } => self.phone_ask(Waiting::Connect { id, device }),
             Message::ReleaseReport { id, device, got } => self.phone_report(id, device, got),
             Message::TakeRequest { id, address, .. } | Message::GiveOffer { id, address, .. } => {
+                // An offer this Mac could only take by connecting: with
+                // Bluetooth off it is refused before the peer releases.
+                if matches!(message, Message::GiveOffer { .. }) && !self.devices.powered() {
+                    self.send(&Message::Refused { id, reason: Reason::DeviceError });
+                    return;
+                }
                 // Another session of this node, or a phone request, works on the device.
                 if !self.claims.try_claim(address, self.owner) || self.phone.as_ref().is_some_and(|p| p.machine.is_busy(address)) {
                     self.send(&Message::Refused { id, reason: Reason::Busy });

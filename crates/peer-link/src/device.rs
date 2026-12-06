@@ -244,6 +244,8 @@ pub enum DeviceError {
     Os(i32),
     /// Device control is not available on this platform or build.
     Unsupported,
+    /// Bluetooth is turned off on this computer: nothing can connect.
+    PoweredOff,
 }
 
 impl fmt::Display for DeviceError {
@@ -254,6 +256,7 @@ impl fmt::Display for DeviceError {
             DeviceError::NotConnected => f.write_str("device is not connected here"),
             DeviceError::Os(code) => write!(f, "Bluetooth call failed (0x{:08x})", *code as u32),
             DeviceError::Unsupported => f.write_str("device control is not supported here"),
+            DeviceError::PoweredOff => f.write_str("Bluetooth is off on this computer"),
         }
     }
 }
@@ -270,6 +273,11 @@ pub trait DeviceControl: Send + Sync {
     fn device(&self, address: DeviceAddress) -> Result<DeviceInfo, DeviceError>;
     fn connect(&self, address: DeviceAddress) -> Result<(), DeviceError>;
     fn disconnect(&self, address: DeviceAddress) -> Result<(), DeviceError>;
+    /// Bluetooth is on here, so a connect can work. Cheap: asked before a
+    /// handoff that would connect a device here.
+    fn powered(&self) -> bool {
+        true
+    }
 }
 
 /// Finds a paired device by address text or by a case-insensitive name
@@ -324,9 +332,15 @@ impl<D: DeviceControl> DeviceControl for DryRunDevices<D> {
     fn device(&self, address: DeviceAddress) -> Result<DeviceInfo, DeviceError> {
         self.inner.device(address)
     }
-    /// Answers as the real call would from the current state (not paired,
-    /// unknown), without changing it.
+    fn powered(&self) -> bool {
+        self.inner.powered()
+    }
+    /// Answers as the real call would from the current state (Bluetooth
+    /// off, not paired, unknown), without changing it.
     fn connect(&self, address: DeviceAddress) -> Result<(), DeviceError> {
+        if !self.inner.powered() {
+            return Err(DeviceError::PoweredOff);
+        }
         if !self.inner.device(address)?.paired {
             return Err(DeviceError::NotPaired);
         }
@@ -358,6 +372,7 @@ struct FakeState {
     fail_connect: BTreeMap<DeviceAddress, DeviceError>,
     fail_disconnect: BTreeMap<DeviceAddress, DeviceError>,
     calls: Vec<String>,
+    powered_off: bool,
 }
 
 impl FakeDevices {
@@ -371,6 +386,10 @@ impl FakeDevices {
     }
     pub fn fail_disconnect(&self, address: DeviceAddress, error: DeviceError) {
         self.state.lock().unwrap().fail_disconnect.insert(address, error);
+    }
+    /// Turns this computer's Bluetooth off (`false`) or on again.
+    pub fn set_powered(&self, on: bool) {
+        self.state.lock().unwrap().powered_off = !on;
     }
     pub fn is_connected(&self, address: DeviceAddress) -> bool {
         self.state.lock().unwrap().devices.get(&address).is_some_and(|d| d.connected)
@@ -387,9 +406,15 @@ impl DeviceControl for FakeDevices {
     fn device(&self, address: DeviceAddress) -> Result<DeviceInfo, DeviceError> {
         self.state.lock().unwrap().devices.get(&address).cloned().ok_or(DeviceError::Unknown)
     }
+    fn powered(&self) -> bool {
+        !self.state.lock().unwrap().powered_off
+    }
     fn connect(&self, address: DeviceAddress) -> Result<(), DeviceError> {
         let mut s = self.state.lock().unwrap();
         s.calls.push(format!("connect {address}"));
+        if s.powered_off {
+            return Err(DeviceError::PoweredOff);
+        }
         if let Some(e) = s.fail_connect.get(&address).cloned() {
             return Err(e);
         }
