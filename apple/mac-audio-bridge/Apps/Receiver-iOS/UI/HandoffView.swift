@@ -281,8 +281,9 @@ struct HandoffView: View {
     }
 }
 
-/// One device of the Mac: its state there, the two actions, and how the
-/// last move ended.
+/// One device of the Mac: its state there, the one action that state
+/// allows (move it here, or back to the Mac), the Bluetooth link in a menu,
+/// and how the last move ended.
 private struct DeviceRow: View {
     @ObservedObject var model: HandoffModel
     let device: HandoffDevice
@@ -291,7 +292,7 @@ private struct DeviceRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Image(systemName: device.kind.symbol)
                     .font(.title3)
                     .foregroundStyle(Brand.blue)
@@ -302,40 +303,43 @@ private struct DeviceRow: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                Spacer()
+                Spacer(minLength: 8)
                 if model.hasLink(device) {
                     Image(systemName: "antenna.radiowaves.left.and.right")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .accessibilityLabel("Linked over Bluetooth")
                 }
+                Menu {
+                    Button {
+                        linking = device
+                        model.startLinking(device)
+                    } label: {
+                        Label(model.hasLink(device) ? "Link again over Bluetooth" : "Link over Bluetooth", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                    .disabled(busy)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                }
+                .accessibilityLabel("More for \(device.name)")
             }
-            HStack(spacing: 12) {
-                Button {
+            // One action: the one the device's place allows.
+            Button {
+                if device.connected {
                     model.move(device)
-                } label: {
-                    Label("Move to iPhone", systemImage: "iphone")
-                }
-                .buttonStyle(.bordered)
-                .disabled(busy || !device.connected)
-                Button {
+                } else {
                     model.takeBack(device)
-                } label: {
-                    Label("Back on the Mac", systemImage: "laptopcomputer")
                 }
-                .buttonStyle(.bordered)
-                .disabled(busy || device.connected)
-                Spacer()
-                Button {
-                    linking = device
-                    model.startLinking(device)
-                } label: {
-                    Label(model.hasLink(device) ? "Relink" : "Link", systemImage: "antenna.radiowaves.left.and.right")
-                }
-                .buttonStyle(.borderless)
-                .disabled(busy)
+            } label: {
+                Label(device.connected ? "Move to iPhone" : "Back on the Mac", systemImage: device.connected ? "iphone" : "laptopcomputer")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(maxWidth: .infinity)
             }
-            .font(.subheadline)
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(busy)
             if let outcome = model.outcomes[device.id] {
                 outcomeLine(outcome)
             }
