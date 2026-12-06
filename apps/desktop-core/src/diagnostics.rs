@@ -3,9 +3,10 @@
 //! [`OLDER_FILES`] older files beside it), and "Export logs…", a ZIP of
 //! them with the system's Bluetooth and audio log of the same hours.
 //!
-//! Warnings and errors are always written. "Detailed logs" in Settings
-//! ([`set_verbose`]) adds this suite's info and debug records: each step
-//! of a handoff, the Bluetooth calls and how long they took.
+//! Nothing is written while "Detailed logs" in Settings ([`set_verbose`])
+//! is off. On, it writes every warning and error and this suite's info and
+//! debug records: each step of a handoff, the Bluetooth calls and how long
+//! they took.
 
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
@@ -63,18 +64,23 @@ pub fn is_ours(target: &str) -> bool {
     OUR_CRATES.contains(&root)
 }
 
-/// Whether a record is written: warnings and errors always, this suite's
-/// info and debug records with "Detailed logs" on.
+/// Whether a record is written: nothing with "Detailed logs" off; with it
+/// on, every warning and error and this suite's info and debug records.
 pub fn wanted(level: log::Level, target: &str, verbose: bool) -> bool {
-    level <= log::Level::Warn || (verbose && level <= log::Level::Debug && is_ours(target))
+    // Off means off: nothing is written, not even warnings.
+    verbose && (level <= log::Level::Warn || (level <= log::Level::Debug && is_ours(target)))
 }
 
 /// "Detailed logs" on or off; takes effect for the next record.
 pub fn set_verbose(on: bool) {
+    // The file says when the detail starts and ends: the last line before
+    // it is turned off, the first after it is turned on.
+    if !on && verbose() && INSTALLED.get().is_some() {
+        log::warn!("detailed logs turned off");
+    }
     let was = VERBOSE.swap(on, Ordering::SeqCst);
-    if was != on && INSTALLED.get().is_some() {
-        // Written either way: the file says when the detail starts and ends.
-        log::warn!("detailed logs turned {}", if on { "on" } else { "off" });
+    if on && !was && INSTALLED.get().is_some() {
+        log::warn!("detailed logs turned on, process {}", std::process::id());
     }
 }
 
@@ -489,9 +495,11 @@ mod tests {
     #[test]
     fn only_this_suites_detail_is_written_and_only_when_asked() {
         use log::Level::*;
-        assert!(wanted(Warn, "gpui::window", false));
-        assert!(wanted(Error, "peer_link::net::runner", false));
+        assert!(!wanted(Warn, "gpui::window", false), "off writes nothing");
+        assert!(!wanted(Error, "peer_link::net::runner", false), "off writes nothing");
         assert!(!wanted(Info, "peer_link::net::runner", false));
+        assert!(wanted(Warn, "gpui::window", true));
+        assert!(wanted(Error, "peer_link::net::runner", true));
         assert!(wanted(Info, "peer_link::net::runner", true));
         assert!(wanted(Debug, "suite_desktop_core::handoff", true));
         assert!(!wanted(Trace, "suite_desktop_core::handoff", true));
