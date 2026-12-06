@@ -377,16 +377,17 @@ fn set_system_device(input: bool, uid: &str) -> Result<(), String> {
 }
 
 fn capture_devices() -> Vec<CaptureDevice> {
-    let mut inputs = audio_io::input_device_names().unwrap_or_default();
-    let mut outputs = audio_io::output_device_names().unwrap_or_default();
+    let inputs = audio_io::input_device_names().unwrap_or_default();
+    let outputs = audio_io::output_device_names().unwrap_or_default();
     // As macOS Sound settings list them (helper devices left out).
     #[cfg(target_os = "macos")]
-    {
-        let listed_inputs = audio_io::macos_output::sound_settings_device_names(true);
-        let listed_outputs = audio_io::macos_output::sound_settings_device_names(false);
-        inputs.retain(|name| listed_inputs.contains(name));
-        outputs.retain(|name| listed_outputs.contains(name));
-    }
+    let (inputs, outputs) = {
+        let listed = |names: Vec<String>, input| {
+            let offered = audio_io::macos_output::sound_settings_device_names(input);
+            names.into_iter().filter(|name| offered.contains(name)).collect::<Vec<_>>()
+        };
+        (listed(inputs, true), listed(outputs, false))
+    };
     capture_device_list(inputs, outputs)
 }
 
