@@ -240,6 +240,10 @@ impl AppModel {
                     self.feed.mark_all_done();
                     cx.notify();
                 }
+                Command::ClearDone => {
+                    self.feed.clear_done();
+                    cx.notify();
+                }
                 other => cx.emit(ModelEvent::Intent(other)),
             },
         }

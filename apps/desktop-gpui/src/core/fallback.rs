@@ -57,7 +57,7 @@ pub fn fallback_sections(snapshot: &Snapshot, feed: &ActivityFeed) -> Vec<Fallba
         .iter()
         .filter(|e| e.status.needs_look() && !e.done)
         .map(|e| {
-            let mut r = row(format!("event-{}", e.id), e.area, e.status, e.title.clone(), e.detail.clone());
+            let mut r = row(format!("event-{}", e.id), e.area, e.status, e.label(), e.detail.clone());
             r.actions.extend(e.primary.clone());
             r.actions.extend(e.secondary.clone());
             r
@@ -167,11 +167,14 @@ pub fn fallback_sections(snapshot: &Snapshot, feed: &ActivityFeed) -> Vec<Fallba
         .iter()
         .filter(|e| !(e.status.needs_look() && !e.done))
         .take(RECENT)
-        .map(|e| row(format!("event-{}", e.id), e.area, e.status, e.title.clone(), e.detail.clone()))
+        .map(|e| row(format!("event-{}", e.id), e.area, e.status, e.label(), e.detail.clone()))
         .collect();
     if !recent.is_empty() {
         let mut rows = recent;
         rows[0] = rows[0].clone().action("Mark all done", Command::MarkAllDone);
+        if feed.done_count() > 0 {
+            rows[0] = rows[0].clone().action("Clear done", Command::ClearDone);
+        }
         sections.push(FallbackSection { id: "recent", title: "Recent", rows });
     }
 
