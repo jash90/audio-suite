@@ -22,16 +22,19 @@ pub enum LookId {
     /// One scrolling list of sections; the accessible fallback and the
     /// proof that a second look reuses the same layers.
     PlainList,
+    /// W2: a 19-inch rack of hardware units with drawn knobs and meters.
+    Rack,
 }
 
 impl LookId {
-    pub const ALL: [LookId; 2] = [LookId::CommandCentre, LookId::PlainList];
+    pub const ALL: [LookId; 3] = [LookId::CommandCentre, LookId::PlainList, LookId::Rack];
 
     /// The id written to the settings file.
     pub fn key(self) -> &'static str {
         match self {
             LookId::CommandCentre => "command-centre",
             LookId::PlainList => "plain-list",
+            LookId::Rack => "rack",
         }
     }
 
@@ -43,6 +46,7 @@ impl LookId {
         match self {
             LookId::CommandCentre => "Command centre",
             LookId::PlainList => "Plain list",
+            LookId::Rack => "Rack",
         }
     }
 
@@ -50,6 +54,7 @@ impl LookId {
         match self {
             LookId::CommandCentre => "Activity inbox, inspector and status bar; ⌘K for everything.",
             LookId::PlainList => "Everything in one list, top to bottom.",
+            LookId::Rack => "Hardware units in a rack: knobs, meters and displays.",
         }
     }
 }

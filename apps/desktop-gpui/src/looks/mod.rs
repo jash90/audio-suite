@@ -16,6 +16,7 @@ use crate::ui::theme::Tokens;
 
 pub mod command_centre;
 pub mod plain_list;
+pub mod rack;
 
 /// What the shell hosts: the look's root view and the element to focus
 /// when the window (or the palette's dismissal) hands focus back.
@@ -55,6 +56,7 @@ pub fn look(id: LookId) -> &'static dyn Look {
     match id {
         LookId::CommandCentre => &command_centre::CommandCentreLook,
         LookId::PlainList => &plain_list::PlainListLook,
+        LookId::Rack => &rack::RackLook,
     }
 }
 
@@ -91,6 +93,10 @@ mod tests {
             ("ui/forms/mic_meter.rs", include_str!("../ui/forms/mic_meter.rs")),
             ("ui/forms/permission.rs", include_str!("../ui/forms/permission.rs")),
             ("ui/prompt.rs", include_str!("../ui/prompt.rs")),
+            ("rack/mod.rs", include_str!("rack/mod.rs")),
+            ("rack/palette.rs", include_str!("rack/palette.rs")),
+            ("rack/parts.rs", include_str!("rack/parts.rs")),
+            ("rack/units.rs", include_str!("rack/units.rs")),
         ];
         let forbidden = ["suite_desktop", "_core::", "bridge_"];
         // Built at run time so this test's own source does not match.

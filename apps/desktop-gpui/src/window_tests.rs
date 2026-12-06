@@ -428,6 +428,7 @@ fn long_secondary_text_wraps_inside_its_form(cx: &mut TestAppContext) {
             let (container, name) = match look {
                 LookId::CommandCentre => (window.find("main-list").bounds(), "the main panel"),
                 LookId::PlainList => (window.find("form-devices").bounds(), "the form"),
+                LookId::Rack => (window.find("unit-devices").bounds(), "the unit"),
             };
             assert!(detail.right() <= container.right(), "the text ends at {:?}, {name} at {:?} in {look:?}", detail.right(), container.right());
         })
