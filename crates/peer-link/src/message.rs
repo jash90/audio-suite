@@ -120,8 +120,19 @@ impl std::fmt::Display for Reason {
 }
 
 /// A 128-bit handoff id, unique per handoff attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HandoffId(pub [u8; 16]);
+
+/// The first four bytes in hex: enough to follow one handoff through a log.
+impl std::fmt::Debug for HandoffId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HandoffId(")?;
+        for byte in &self.0[..4] {
+            write!(f, "{byte:02x}")?;
+        }
+        write!(f, ")")
+    }
+}
 
 impl HandoffId {
     pub fn to_hex(&self) -> String {

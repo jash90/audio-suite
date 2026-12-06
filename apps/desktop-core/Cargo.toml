@@ -18,6 +18,8 @@ bt-idle = { path = "../../crates/bt-idle" }
 app-audio = { path = "../../crates/app-audio" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Diagnostic records of every crate, written by `diagnostics`.
+log = { version = "0.4", features = ["std"] }
 # Reads the HAL driver bundles' Info.plist (XML or binary).
 plist = "1"
 peer-link = { path = "../../crates/peer-link", features = ["os-rng", "net"] }

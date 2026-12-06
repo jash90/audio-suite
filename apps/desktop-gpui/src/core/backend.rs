@@ -7,6 +7,7 @@
 //! thread only. The driver has its own lock, so an open password prompt
 //! never holds up the state polls or Stop and Quit.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -117,6 +118,21 @@ impl<E: Engine + 'static, S: SettingsStore + 'static, L: LoginItem + 'static> Co
         }
     }
 
+    /// "Export logs…": a ZIP in the Downloads folder, shown in Finder.
+    fn export_logs(&self) -> Result<(), String> {
+        use suite_desktop_core::diagnostics::{self, ExportRequest};
+        let mut info = vec![("App".to_owned(), format!("Audio Suite {}", env!("CARGO_PKG_VERSION")))];
+        let driver = lock(&self.driver_view).clone();
+        info.push(("Audio driver".into(), format!("{:?}, installed {}, bundled {}", driver.state, driver.installed.as_deref().unwrap_or("none"), driver.bundled.as_deref().unwrap_or("none"))));
+        info.extend(lock(&self.core).diagnostic_info());
+        let log_dir = diagnostics::installed_dir().map(Path::to_path_buf).or_else(diagnostics::default_dir).ok_or("no log folder")?;
+        let out_dir = diagnostics::downloads_dir().ok_or("no Downloads folder")?;
+        let request = ExportRequest { log_dir: &log_dir, extra_files: diagnostics::stats_files(), info, out_dir: &out_dir };
+        let zip = diagnostics::export(&request)?;
+        log::info!("logs exported to {}", zip.display());
+        diagnostics::reveal_in_finder(&zip)
+    }
+
     fn driver_action(&self, install: bool) -> Result<Snapshot, String> {
         let view = {
             let _guard = lock(&self.driver_lock);
@@ -173,6 +189,11 @@ where
             }
             Command::Handoff(action) => {
                 self.services.handoff.run(action)?;
+                return Ok(self.snapshot());
+            }
+            // Outside the core lock: `log show` takes seconds.
+            Command::Preference(PreferenceAction::ExportLogs) => {
+                self.export_logs()?;
                 return Ok(self.snapshot());
             }
             Command::InstallDriver => return self.driver_action(true),
@@ -235,6 +256,7 @@ where
                 Command::Preference(PreferenceAction::OpenLoginItems) => core.open_login_items(),
                 Command::Preference(PreferenceAction::SetLatency(raw)) => core.set_latency(raw),
                 Command::Preference(PreferenceAction::SetBtIdle { enabled, minutes }) => core.set_bt_idle(*enabled, *minutes),
+                Command::Preference(PreferenceAction::SetDiagnosticLogs(enabled)) => core.set_diagnostic_logs(*enabled),
                 _ => unreachable!("every backend command is handled above"),
             }
         }?;

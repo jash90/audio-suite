@@ -139,6 +139,7 @@ fn join_notes(reason: Option<String>, hint: Option<String>) -> Option<String> {
 impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     pub fn new(engine: E, store: S, login: L) -> Self {
         let settings = store.load().sanitized();
+        crate::diagnostics::set_verbose(settings.diagnostic_logs);
         let login_enabled = login.is_enabled();
         let login_needs_approval = login.needs_approval();
         Self {
@@ -1072,6 +1073,31 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         self.settings.stats_log = enabled;
         self.save();
         Ok(self.state())
+    }
+
+    /// "Detailed logs" in Settings: the log file gets this suite's info and
+    /// debug records from now on.
+    pub fn set_diagnostic_logs(&mut self, enabled: bool) -> CommandResult {
+        self.settings.diagnostic_logs = enabled;
+        crate::diagnostics::set_verbose(enabled);
+        self.save();
+        Ok(self.state())
+    }
+
+    /// The switches an exported log's `info.txt` names.
+    pub fn diagnostic_info(&mut self) -> Vec<(String, String)> {
+        let on = |b: bool| if b { "on" } else { "off" }.to_owned();
+        let sending = self.sending();
+        let receiving = self.receiving();
+        let s = &self.settings;
+        vec![
+            ("Detailed logs".into(), on(s.diagnostic_logs)),
+            ("Stats log".into(), on(s.stats_log)),
+            ("Follow the output".into(), on(s.follow_output)),
+            ("Disconnect idle Bluetooth headphones".into(), if s.bt_idle_enabled { format!("after {} min", s.bt_idle_minutes) } else { on(false) }),
+            ("Streaming".into(), on(sending)),
+            ("Listening".into(), on(receiving)),
+        ]
     }
 
     // MARK: - Receiver

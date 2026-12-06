@@ -102,8 +102,8 @@ mod mac {
     impl HostSink for Sink {
         fn log(&self, message: &str) {
             // Always: the grace-window notice and a failed disconnect leave
-            // a trace in the app log, not only in dry run.
-            eprintln!("bt-idle: {message}");
+            // a trace in the log file, not only with detailed logs.
+            log::warn!("bt-idle: {message}");
         }
         fn status(&self, status: IdleStatus) {
             self.shared.lock().unwrap_or_else(|e| e.into_inner()).status = status;

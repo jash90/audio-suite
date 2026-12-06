@@ -364,6 +364,15 @@ impl Node {
     /// [`Plan::Take`] brings it here from `peer`. Returns at once; the
     /// progress shows in [`snapshot`](Self::snapshot).
     pub fn start_handoff(&self, peer: PeerId, address: DeviceAddress, plan: Plan) -> Result<HandoffId, String> {
+        let started = self.start_handoff_inner(peer, address, plan);
+        match &started {
+            Ok(id) => log::info!("{id:?}: {plan:?} of {address} with peer {peer:?} requested"),
+            Err(error) => log::warn!("{plan:?} of {address} with peer {peer:?} refused here: {error}"),
+        }
+        started
+    }
+
+    fn start_handoff_inner(&self, peer: PeerId, address: DeviceAddress, plan: Plan) -> Result<HandoffId, String> {
         let inner = &self.inner;
         let info = inner.cfg.devices.device(address).map_err(|e| format!("{address}: {e}"))?;
         if plan == Plan::Give && !info.connected {
@@ -392,6 +401,7 @@ impl Node {
                 false
             }
             None => {
+                log::info!("{id:?}: no session with {peer_name} yet: queued until one is up");
                 slot.pending.push(Pending { id, address, kind: info.kind, plan, deadline: now + inner.cfg.connect_wait_ms });
                 slot.sup.request_now(now);
                 true
@@ -889,6 +899,7 @@ fn session_loop(inner: Arc<Inner>, peer: PeerId, serial: u64, link: Link, rx: Re
         Runner::with_claims(link, manager, Arc::clone(&inner.cfg.devices), inner.claims.clone(), serial).phone_handoff(inner.holdoffs.clone(), inner.cfg.timeouts, inner.cfg.phone_timings);
     let wait = Duration::from_millis(inner.cfg.tick_ms.clamp(5, 50));
     let mut seen = 0;
+    log::info!("session {serial} with peer {peer:?} is up");
     loop {
         // Once the link is gone, commands stay queued: starts move to the
         // next session (`session_closed`).
@@ -929,6 +940,7 @@ fn session_loop(inner: Arc<Inner>, peer: PeerId, serial: u64, link: Link, rx: Re
             break;
         }
     }
+    log::info!("session {serial} with peer {peer:?} is closed");
     inner.session_closed(peer, serial, &rx);
 }
 

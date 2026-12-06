@@ -49,6 +49,10 @@ pub struct Settings {
     /// log folder (`suite send --log-dir`). Off by default; read at the
     /// next start of the sender.
     pub stats_log: bool,
+    /// "Detailed logs": this suite's info and debug records go to the log
+    /// file too (`diagnostics`), not only warnings and errors. Off by
+    /// default; takes effect at once.
+    pub diagnostic_logs: bool,
     /// Disconnect idle Bluetooth headphones (`bt-idle`) while the app runs.
     /// Off by default; resumed at launch when it was left on.
     pub bt_idle_enabled: bool,
@@ -91,6 +95,7 @@ impl Default for Settings {
             use_manual_address: false,
             media_control: true,
             stats_log: false,
+            diagnostic_logs: false,
             bt_idle_enabled: false,
             bt_idle_minutes: BT_IDLE_DEFAULT_MINUTES,
             follow_output: true,
@@ -300,6 +305,7 @@ mod tests {
             use_manual_address: true,
             media_control: false,
             stats_log: true,
+            diagnostic_logs: true,
             bt_idle_enabled: true,
             bt_idle_minutes: 25.0,
             follow_output: false,

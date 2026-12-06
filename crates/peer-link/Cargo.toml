@@ -34,6 +34,8 @@ chacha20poly1305.workspace = true
 getrandom = { workspace = true, optional = true }
 rand_core.workspace = true
 zeroize.workspace = true
+# Diagnostic records; the host app picks where they go (a file on the Mac).
+log = "0.4"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 security-framework = { workspace = true, optional = true }

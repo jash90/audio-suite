@@ -253,6 +253,7 @@ impl AppModel {
     }
 
     fn run_backend(&mut self, command: Command, cx: &mut Context<Self>) {
+        log::debug!("command: {}", command.title());
         let backend = self.backend.clone();
         let toggles = usize::from(command.is_send_toggle());
         self.pending += 1;
@@ -267,6 +268,7 @@ impl AppModel {
                 match result {
                     Ok(snapshot) => model.apply(snapshot, cx),
                     Err(error) => {
+                        log::warn!("command \"{}\" failed: {error}", command.title());
                         let at = model.now();
                         model.feed.record_error(&command, &error, at);
                         cx.emit(ModelEvent::Failed { command, error });

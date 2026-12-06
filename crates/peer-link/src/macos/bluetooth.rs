@@ -82,12 +82,16 @@ impl<A: BluetoothApi> DeviceControl for IoBluetoothControl<A> {
             return Err(DeviceError::NotPaired);
         }
         if self.api.is_connected(address) == Some(true) {
+            log::info!("connect {address}: already connected");
             return Ok(());
         }
+        let begun = std::time::Instant::now();
         let status = self.api.open_connection(address);
+        let connected = self.api.is_connected(address);
+        log::info!("openConnection {address}: status {status:#x} after {} ms, connected now {connected:?}", begun.elapsed().as_millis());
         // Since 10.7 an existing connection is reported as an error; check
         // the state instead of decoding that status.
-        if status == IO_RETURN_SUCCESS || self.api.is_connected(address) == Some(true) {
+        if status == IO_RETURN_SUCCESS || connected == Some(true) {
             Ok(())
         } else {
             Err(DeviceError::Os(status))
@@ -100,8 +104,11 @@ impl<A: BluetoothApi> DeviceControl for IoBluetoothControl<A> {
             Some(false) => return Err(DeviceError::NotConnected),
             Some(true) => {}
         }
+        let begun = std::time::Instant::now();
         let status = self.api.close_connection(address);
-        if status == IO_RETURN_SUCCESS || self.api.is_connected(address) == Some(false) {
+        let connected = self.api.is_connected(address);
+        log::info!("closeConnection {address}: status {status:#x} after {} ms, connected now {connected:?}", begun.elapsed().as_millis());
+        if status == IO_RETURN_SUCCESS || connected == Some(false) {
             Ok(())
         } else {
             Err(DeviceError::Os(status))
