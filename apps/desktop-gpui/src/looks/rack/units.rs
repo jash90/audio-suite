@@ -18,6 +18,7 @@ use crate::looks::rack::parts::{self, control_colors, key, led, legend, note, MO
 use crate::looks::rack::Rack;
 use crate::ui::draw::controls::{keyed_focus, option_cap, Dial, DetentKnob, LeverSwitch};
 use crate::ui::draw::geometry::ValueRange;
+use crate::ui::forms;
 use crate::ui::levels::LevelMeter;
 use crate::ui::model::AppModel;
 use crate::ui::theme::{hsla, tokens};
@@ -270,6 +271,17 @@ fn transmitter(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx:
             .child(div().flex().items_center().gap(px(8.)).child(led(p, send.status, 8.)).child(send.headline.clone()))
             .when(!send.detail.is_empty(), |d| d.child(div().text_color(hsla(p.lcd_dim)).text_size(px(12.)).child(send.detail.clone())))
             .into_any_element(),
+    ];
+    // A permission in the way (Local Network, System Audio Recording) with
+    // its fix, and the track Now Playing: the shared forms.
+    let t = tokens(cx);
+    if let Some(permission) = crate::core::permission::permission_vm(rack.model.read(cx).snapshot()) {
+        children.push(div().mt(px(8.)).child(crate::ui::forms::permission::permission_banner(&permission, &rack.model, &t)).into_any_element());
+    }
+    if let Some(track) = forms::now_playing::render(&rack.model, &t, cx) {
+        children.push(div().mt(px(8.)).child(track).into_any_element());
+    }
+    children.extend([
         div()
             .mt(px(12.))
             .flex()
@@ -288,7 +300,7 @@ fn transmitter(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx:
                     .child(note(p, send.device_note)),
             )
             .into_any_element(),
-    ];
+    ]);
 
     // Knobs: where to, how loud, mute.
     let volume_model = model.clone();
@@ -382,6 +394,7 @@ fn transmitter(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx:
                 .child(mic.text.clone())
                 .when_some(mic.note.clone(), |d, n| d.child(note(p, n))),
         );
+        levers = levers.child(rack.mic_meter.clone());
     }
     children.push(levers.into_any_element());
 
@@ -488,9 +501,10 @@ fn system(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx: &mut
         )
         .children(keys)
         .into_any_element()];
-    let rows: Vec<&FallbackRow> = f.rows_in(Area::Settings).into_iter().filter(|r| r.id != "driver").collect();
-    if !rows.is_empty() {
-        children.push(div().mt(px(8.)).flex().flex_col().children(row_unit_body(rack, p, &rows, window, cx)).into_any_element());
+    let t = tokens(cx);
+    children.push(div().mt(px(12.)).child(forms::settings::render(&rack.model, &t, cx)).into_any_element());
+    if let Some(bt) = forms::bt_idle::render(&rack.model, &t, cx) {
+        children.push(div().mt(px(12.)).child(bt).into_any_element());
     }
     let focus = rack.focus_for(Area::Settings).clone();
     parts::unit(p, "unit-settings", "SYS-1", "System", p.led_off, Some(&focus), unit_focused(rack, Area::Settings, window), children)
@@ -531,7 +545,7 @@ fn printer(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx: &mu
             div()
                 .id(SharedString::from(format!("event-{id}")))
                 .role(Role::ListItem)
-                .aria_label(SharedString::from(format!("{}: {}. {}", e.status.label(), e.title, e.detail)))
+                .aria_label(SharedString::from(format!("{}: {}. {}", e.status.label(), e.label(), e.detail)))
                 .test_support()
                 .flex()
                 .items_center()
@@ -547,7 +561,7 @@ fn printer(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx: &mu
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .child(e.title.clone())
+                        .child(e.label())
                         .when(!e.detail.is_empty(), |d| d.child(div().text_size(px(11.)).child(e.detail.clone()))),
                 )
                 .children(keys)
@@ -559,13 +573,23 @@ fn printer(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx: &mu
     }
     let needs = f.feed.needs_look();
     let title = if needs == 0 { "ACTIVITY".to_owned() } else { format!("ACTIVITY · {needs} NEED A LOOK") };
-    let children = vec![div()
+    let mut children = vec![div()
         .id("activity-log")
         .role(Role::List)
         .aria_label(SharedString::from(format!("Activity, {needs} need a look")))
         .test_support()
         .child(parts::receipt(p, &title, lines))
         .into_any_element()];
+    let mut feed_keys: Vec<AnyElement> = Vec::new();
+    if needs > 0 {
+        feed_keys.push(key(p, "key-mark-all-done", "Mark all done", None, None, false, window, cx, runner(&rack.model, Command::MarkAllDone)));
+    }
+    if f.feed.done_count() > 0 {
+        feed_keys.push(key(p, "key-clear-done", "Clear done", None, None, false, window, cx, runner(&rack.model, Command::ClearDone)));
+    }
+    if !feed_keys.is_empty() {
+        children.push(div().mt(px(8.)).flex().justify_end().gap(px(8.)).children(feed_keys).into_any_element());
+    }
     let focus = rack.focus_for(Area::Activity).clone();
     parts::unit(p, "unit-activity", "LG-1", "Printer", p.led_amber, Some(&focus), unit_focused(rack, Area::Activity, window), children)
 }
@@ -582,9 +606,19 @@ fn expansion(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let rows = f.rows_in(area);
+    let t = tokens(cx);
+    let body: Vec<AnyElement> = match area {
+        Area::Receive => vec![rack.listen_form.clone().into_any_element()],
+        Area::Network => vec![rack.network_form.clone().into_any_element()],
+        Area::Apps => vec![rack.apps_form.clone().into_any_element()],
+        Area::Devices => vec![rack.sound_form.clone().into_any_element(), forms::devices::render(&rack.model, &t, cx)],
+        _ => {
+            let rows = f.rows_in(area);
+            vec![div().flex().flex_col().children(row_unit_body(rack, p, &rows, window, cx)).into_any_element()]
+        }
+    };
     let mut children = vec![note(p, area.subtitle())];
-    children.push(div().mt(px(8.)).flex().flex_col().children(row_unit_body(rack, p, &rows, window, cx)).into_any_element());
+    children.push(div().mt(px(8.)).flex().flex_col().gap(px(12.)).children(body).into_any_element());
     let focus = rack.focus_for(area).clone();
     let id = format!("unit-{}", area.label().to_lowercase());
     parts::unit(p, &id, model, name, tint, Some(&focus), unit_focused(rack, area, window), children)

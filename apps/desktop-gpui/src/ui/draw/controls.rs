@@ -655,6 +655,9 @@ impl RenderOnce for DetentKnob {
 
 // MARK: - Switch and key
 
+/// What a lever runs when it is flipped (the new position).
+type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
 /// A lever switch: an accessible switch.
 #[derive(IntoElement)]
 pub struct LeverSwitch {
@@ -663,7 +666,7 @@ pub struct LeverSwitch {
     on: bool,
     colors: ControlColors,
     disabled: bool,
-    on_toggle: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
+    on_toggle: Option<ToggleHandler>,
 }
 
 impl LeverSwitch {

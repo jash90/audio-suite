@@ -79,6 +79,7 @@ fn screw(p: &RackPalette) -> impl IntoElement {
 /// One rack unit: a brushed plate with screws, the model number, its name
 /// in silkscreen, a tint stripe, and the unit's controls. `focus` makes the
 /// whole unit a navigation target (⌘1…⌘7 scroll to it and focus it).
+#[allow(clippy::too_many_arguments)]
 pub fn unit(
     p: &RackPalette,
     id: &str,

@@ -68,6 +68,13 @@ pub struct Rack {
     pub(crate) model: Entity<AppModel>,
     pub(crate) vu: Entity<units::MeterView>,
     pub(crate) bars: Entity<units::MeterView>,
+    // The shared forms (`ui::forms`) the units host: a look never rebuilds
+    // an area's controls.
+    pub(crate) listen_form: Entity<crate::ui::forms::listen::ListenForm>,
+    pub(crate) network_form: Entity<crate::ui::forms::network::NetworkForm>,
+    pub(crate) apps_form: Entity<crate::ui::forms::apps::AppsForm>,
+    pub(crate) sound_form: Entity<crate::ui::forms::sound::SoundForm>,
+    pub(crate) mic_meter: Entity<crate::ui::forms::mic_meter::MicMeter>,
     focus: FocusHandle,
     /// One focus target per area's unit (⌘1…⌘7).
     pub(crate) unit_focus: Vec<(Area, FocusHandle)>,
@@ -83,6 +90,11 @@ impl Rack {
         let meter = cx.new(|cx| LevelMeter::new(model.clone(), cx));
         let vu = cx.new(|cx| units::MeterView::new(meter.clone(), units::MeterKind::Vu, cx));
         let bars = cx.new(|cx| units::MeterView::new(meter.clone(), units::MeterKind::Bars, cx));
+        let listen_form = cx.new(|cx| crate::ui::forms::listen::ListenForm::new(model.clone(), window, cx));
+        let network_form = cx.new(|cx| crate::ui::forms::network::NetworkForm::new(model.clone(), window, cx));
+        let apps_form = cx.new(|cx| crate::ui::forms::apps::AppsForm::new(model.clone(), crate::core::apps_area::NOTE, window, cx));
+        let sound_form = cx.new(|cx| crate::ui::forms::sound::SoundForm::new(model.clone(), window, cx));
+        let mic_meter = cx.new(|cx| crate::ui::forms::mic_meter::MicMeter::new(model.clone(), cx));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe_in(&model, window, Self::on_intent),
@@ -97,6 +109,11 @@ impl Rack {
             model,
             vu,
             bars,
+            listen_form,
+            network_form,
+            apps_form,
+            sound_form,
+            mic_meter,
             focus: cx.focus_handle(),
             unit_focus: Area::ALL.iter().map(|a| (*a, cx.focus_handle())).collect(),
             left: ScrollHandle::new(),

@@ -133,3 +133,22 @@ fn navigation_focuses_the_areas_unit(cx: &mut TestAppContext) {
     run(cx, &model, Command::Cancel);
     on_window(cx, window, |window, _| assert_ne!(window.find("unit-network").focused(), Some(true)));
 }
+
+#[gpui::test]
+fn the_printer_marks_everything_done_and_clears_it(cx: &mut TestAppContext) {
+    let (window, model) = open(cx);
+    assert!(model.read_with(cx, |m, _| m.feed().needs_look()) > 0, "the demo starts with something to look at");
+    on_window(cx, window, |window, cx| {
+        assert!(window.try_find("key-clear-done").is_none(), "nothing is done yet");
+        window.click("key-mark-all-done", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(model.read_with(cx, |m, _| m.feed().needs_look()), 0);
+    on_window(cx, window, |window, cx| {
+        assert!(window.try_find("key-mark-all-done").is_none(), "nothing left to mark");
+        window.click("key-clear-done", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(model.read_with(cx, |m, _| m.feed().done_count()), 0, "done events are gone");
+    on_window(cx, window, |window, _| assert!(window.try_find("key-clear-done").is_none()));
+}
