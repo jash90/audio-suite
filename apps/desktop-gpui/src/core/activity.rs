@@ -181,17 +181,24 @@ impl ActivityFeed {
 
     pub(crate) fn push(&mut self, draft: Draft, at: f64) {
         let mut count = 1;
+        let mut id = None;
         if let Some(key) = draft.key {
             self.events.retain(|e| e.key != Some(key));
         } else if let Some(i) = self.events.iter().position(|e| e.key.is_none() && e.status == draft.status && e.area == draft.area && e.title == draft.title) {
-            // The same thing again: one line, counted, open and on top.
-            count += self.events.remove(i).count;
+            // The same thing again: one line, counted, open and on top. It
+            // keeps its id, so a selection on it stays.
+            let earlier = self.events.remove(i);
+            count += earlier.count;
+            id = Some(earlier.id);
         }
-        self.next_id += 1;
+        let id = id.unwrap_or_else(|| {
+            self.next_id += 1;
+            self.next_id
+        });
         self.events.insert(
             0,
             ActivityEvent {
-                id: self.next_id,
+                id,
                 key: draft.key,
                 status: draft.status,
                 title: draft.title,
@@ -810,6 +817,7 @@ mod tests {
         feed.record_error(&Command::StartSending, "Port 49002 is in use.", 3.0);
         assert_eq!(feed.events().len(), 2, "repeats do not pile up");
         let repeat = &feed.events()[0];
+        assert_eq!(repeat.id, first, "a repeat keeps its line's id (a selection on it stays)");
         assert_eq!(repeat.count, 3);
         assert_eq!(repeat.label(), "Start sending did not work · 3×");
         assert_eq!(repeat.detail, "Port 49002 is in use.", "the latest reason");
