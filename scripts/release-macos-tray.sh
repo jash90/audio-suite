@@ -194,7 +194,9 @@ cp "$APPLE/ThirdParty/mediaremote-adapter/bin/mediaremote-adapter.pl" "$APP/Cont
 # derived data, a home path that -ffile-prefix-map does not reach: strip it
 # (they are signed again below).
 strip -S "$APP/Contents/Resources/MacAudioBridge.driver/Contents/MacOS/MacAudioBridge" \
-    "$APP/Contents/Frameworks/MediaRemoteAdapter.framework/Versions/A/MediaRemoteAdapter" 2>/dev/null
+    "$APP/Contents/Frameworks/MediaRemoteAdapter.framework/Versions/A/MediaRemoteAdapter" \
+    2> >(grep -v 'invalidate the code signature' >&2) \
+    || { echo "strip failed on the driver or the adapter" >&2; exit 1; }
 DRIVER_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Resources/MacAudioBridge.driver/Contents/Info.plist")
 DRIVER_BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Resources/MacAudioBridge.driver/Contents/Info.plist")
 echo "    driver $DRIVER_VERSION ($DRIVER_BUILD)"
@@ -300,7 +302,8 @@ for BIN in "$APP/Contents/MacOS/$EXE" \
     "$APP/Contents/Frameworks/MediaRemoteAdapter.framework/MediaRemoteAdapter"; do
     # grep over the raw bytes: `strings` skips parts of a universal binary.
     users=$(LC_ALL=C grep -a -c '/Users/' "$BIN" || true)
-    name=$(LC_ALL=C grep -a -c -F "$(id -un)" "$BIN" || true)
+    # As a path segment: a short name alone can match machine code.
+    name=$(LC_ALL=C grep -a -c -F "/$(id -un)/" "$BIN" || true)
     echo "    $(basename "$BIN") bytes: /Users/ hits $users, username hits $name"
     [ "$users" = 0 ] && [ "$name" = 0 ] || { echo "home path leaks into $BIN" >&2; fail=1; }
 done
