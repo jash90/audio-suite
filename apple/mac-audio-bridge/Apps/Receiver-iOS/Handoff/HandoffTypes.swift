@@ -167,8 +167,8 @@ enum HandoffFailure: Error, Equatable, Sendable {
         case .needsUpdate(let version): return "The Mac's app speaks protocol version \(version); version 2 is needed. Update Mac Audio Bridge on the Mac."
         case .refused(let reason):
             switch reason {
-            case .badCode: return "That code is wrong. The Mac shows a new one under “Pair a Mac”."
-            case .notPairing: return "The Mac is not showing a code. On the Mac, tap “Pair a Mac” first."
+            case .badCode: return "That code is wrong. The Mac shows a new one under “Pair a Mac or iPhone”."
+            case .notPairing: return "The Mac is not showing a code. On the Mac, click “Pair a Mac or iPhone” first."
             case .notPaired: return "The Mac no longer knows this iPhone. Pair again."
             case .versionMismatch: return "The Mac speaks another protocol version; update Mac Audio Bridge on both."
             default: return "The Mac refused: \(reason.text)."

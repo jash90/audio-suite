@@ -634,7 +634,7 @@ impl PeerPanel {
         };
         let target = match open.as_slice() {
             [one] => one.clone(),
-            [] => return Err("No Mac is showing a pairing code. Choose \"Pair a Mac\" on the other Mac first.".into()),
+            [] => return Err("No Mac is showing a pairing code. Choose \"Pair a Mac or iPhone\" on the other Mac first.".into()),
             _ => return Err("Several Macs show a code; pick one.".into()),
         };
         node.pair_with(&socket_addrs(&target), code)?;

@@ -584,7 +584,7 @@ The steps and expected results of the live test are in
    code, list, release, report, take back, forget, wake; events for
    `Devices`, `DeviceEvent`, the link's state and a request the Mac did
    not answer).
-3. **The screen**: Settings › Devices › Bluetooth Devices in the Receiver
+3. **The screen**: the Devices tab (Bluetooth Devices) in the Receiver
    (`HandoffView`, `HandoffModel`): the Mac's devices (audio first), Move
    to iPhone, Back on the Mac, the pairing flow, and the status of each
    request from the events and the route.

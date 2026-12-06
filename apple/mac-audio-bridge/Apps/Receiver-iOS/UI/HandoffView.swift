@@ -86,7 +86,7 @@ struct HandoffView: View {
             }
         } else {
             Section {
-                Text("On the Mac, open Mac Audio Bridge, go to Devices and tap “Pair a Mac” to show a code.")
+                Text("On the Mac, open Audio Suite, go to Devices and click “Pair a Mac or iPhone” to show a code.")
                 ForEach(model.peers) { peer in
                     HStack(spacing: 12) {
                         Image(systemName: "laptopcomputer")
@@ -394,7 +394,7 @@ private struct PairingSheet: View {
                 } header: {
                     Text("Pair with \(peer.name)")
                 } footer: {
-                    Text("The code is on the Mac, under Devices, after “Pair a Mac”. It works once and for two minutes.")
+                    Text("The code is on the Mac, under Devices, after “Pair a Mac or iPhone”. It works once and for two minutes.")
                 }
             }
             .navigationTitle("Pairing Code")
