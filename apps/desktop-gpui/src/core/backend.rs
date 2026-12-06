@@ -60,6 +60,12 @@ pub trait Backend: Send + Sync + 'static {
     fn bt_idle_line(&self) -> Option<String> {
         None
     }
+    /// `[left, right]` peaks of what was sent since the last call (0 ..= 1)
+    /// for the output meters; cheap, read several times a second only while
+    /// a look shows a meter.
+    fn send_level(&self) -> [f32; 2] {
+        [0.0; 2]
+    }
 }
 
 pub struct CoreBackend<E, S, L> {
@@ -243,6 +249,16 @@ where
         core.mic_level().db as f32
     }
 
+    fn send_level(&self) -> [f32; 2] {
+        let mut core = lock(&self.core);
+        // Never after shutdown, and never through `state()` (a state read
+        // would start the automatic-mode sender again).
+        if self.closed.load(Ordering::SeqCst) {
+            return [0.0; 2];
+        }
+        core.send_level()
+    }
+
     fn shutdown(&self) {
         let mut core = lock(&self.core);
         if !self.closed.swap(true, Ordering::SeqCst) {
@@ -388,6 +404,20 @@ mod tests {
         assert_eq!(b.activity(), (false, false));
         assert!(b.run(&Command::UseIphoneOutput).is_err());
         assert!(!b.snapshot().ui.sender.running);
+    }
+
+    #[test]
+    fn the_send_level_moves_only_while_the_phone_listens() {
+        let b = demo::backend_with(Some("1.0"), false, |e| e.connect_after = 0.0);
+        assert_eq!(b.send_level(), [0.0; 2], "no sender");
+        b.run(&Command::StartSending).unwrap();
+        let level = b.send_level();
+        assert!(level.iter().all(|v| *v > 0.0 && *v <= 1.0), "{level:?}");
+        b.run(&Command::ToggleMute).unwrap();
+        assert_eq!(b.send_level(), [0.0; 2], "muted");
+        b.run(&Command::ToggleMute).unwrap();
+        b.shutdown();
+        assert_eq!(b.send_level(), [0.0; 2], "nothing after shutdown");
     }
 
     #[test]

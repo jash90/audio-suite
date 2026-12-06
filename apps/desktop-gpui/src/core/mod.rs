@@ -24,6 +24,7 @@ pub mod now_playing;
 pub mod services;
 pub mod settings_area;
 pub mod status;
+pub mod telemetry;
 pub mod tray_model;
 pub mod view_model;
 pub mod window_place;
