@@ -451,9 +451,9 @@ pub fn backend_with(installed: Option<&'static str>, automatic: bool, tune: impl
     let mut engine = DemoEngine::with_driver(driver.flag());
     tune(&mut engine);
     let settings = Settings { follow_output: automatic, ..Settings::default() };
-    let mut core = AppCore::new(engine, MemoryStore::with(settings), NoLoginItem);
+    let mut core = AppCore::new(engine, MemoryStore::with(settings), DemoLoginItem::default());
     core.launch();
-    CoreBackend::new(core, Box::new(driver))
+    CoreBackend::new(core, Box::new(driver)).with_services(crate::core::demo_services::services())
 }
 
 const DEMO_DRIVER_VERSION: &str = "1.1";

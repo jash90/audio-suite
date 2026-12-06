@@ -220,9 +220,9 @@ impl SenderFramer {
         let flags = if self.pending_discontinuity { AudioPacketFlags::DISCONTINUITY } else { AudioPacketFlags::NONE };
         // Interleaved stereo: even samples are left, odd ones right.
         let (mut left, mut right) = (0f32, 0f32);
-        for pair in frame.chunks_exact(2) {
-            left = left.max(pair[0].abs());
-            right = right.max(pair[1].abs());
+        for [l, r] in frame.as_chunks::<2>().0 {
+            left = left.max(l.abs());
+            right = right.max(r.abs());
         }
         if left.max(right) > AUDIBLE_THRESHOLD {
             self.last_audible_frame = Some(self.counters.frames);
