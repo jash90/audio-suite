@@ -204,7 +204,16 @@ fn the_feed_lists_events_and_the_keys_work_on_it(cx: &mut TestAppContext) {
     cx.update_window(o.window, |_, window, cx| window.press("escape", cx)).unwrap();
     cx.update_window(o.window, |_, window, cx| window.press("escape", cx)).unwrap();
     assert!(!exists(cx, o.window, "inspector-title"), "nothing selected");
-    assert!(exists(cx, o.window, "summary"), "the summary shows");
+    assert!(!exists(cx, o.window, "inspector"), "the inspector is for a selected line only");
+}
+
+#[gpui::test]
+fn slash_on_another_area_opens_activity_with_its_filter(cx: &mut TestAppContext) {
+    let o = open(cx, LookId::CommandCentre);
+    run(cx, &o.model, Command::Navigate(Area::Send));
+    assert!(!exists(cx, o.window, "search"), "the filter is for Activity only");
+    run(cx, &o.model, Command::FocusSearch);
+    assert!(exists(cx, o.window, "search"), "`/` shows the filter it focuses");
 }
 
 #[gpui::test]
@@ -267,7 +276,14 @@ fn controls_have_accessible_names(cx: &mut TestAppContext) {
         assert_eq!(tabs.len(), Area::ALL.len());
         assert!(tabs.iter().all(|t| t.label().is_some_and(|l| !l.is_empty())));
         assert!(window.try_find_by_label("Send volume").is_some());
+    })
+    .unwrap();
+    // Set once, so in Settings.
+    run(cx, &o.model, Command::Navigate(Area::Settings));
+    cx.update_window(o.window, |_, window, cx| {
+        window.render_frame(cx);
         assert!(window.try_find_by_label("The phone controls this Mac's player").is_some());
+        assert!(window.try_find_by_label("Look").is_some(), "the look picker");
     })
     .unwrap();
 }

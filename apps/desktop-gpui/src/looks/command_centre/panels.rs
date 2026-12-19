@@ -5,6 +5,7 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::TestSupportExt as _;
 
 use super::{CommandCentre, Frame, INSPECTOR_WIDTH};
@@ -15,7 +16,7 @@ use crate::core::keymap::{display, shortcut_for};
 use crate::core::status::Status;
 use crate::ui::forms::segmented;
 use crate::ui::theme::{hsla, Tokens};
-use crate::ui::widgets::{banner, fallback_row, kbd, run_command, status_glyph};
+use crate::ui::widgets::{banner, fallback_row, run_command, status_glyph};
 
 fn heading(text: impl Into<SharedString>, t: &Tokens) -> AnyElement {
     let text: SharedString = text.into();
@@ -56,14 +57,13 @@ impl CommandCentre {
         }
     }
 
-    pub(crate) fn inspector_panel(&self, f: &Frame, cx: &mut Context<Self>) -> AnyElement {
+    /// The selected Activity line in full (the render shows the inspector
+    /// only while one is selected).
+    pub(crate) fn inspector_panel(&self, f: &Frame, _cx: &mut Context<Self>) -> AnyElement {
         let t = &f.t;
-        let body = match self.area {
-            Area::Send => self.send_inspector(f, cx),
-            _ => match self.selected_event.and_then(|id| f.feed.get(id)) {
-                Some(event) => self.event_inspector(event, f),
-                None => self.summary(f),
-            },
+        let body = match self.selected_event.and_then(|id| f.feed.get(id)) {
+            Some(event) => self.event_inspector(event, f),
+            None => div().into_any_element(),
         };
         div()
             .id("inspector")
@@ -78,16 +78,6 @@ impl CommandCentre {
             .border_l_1()
             .border_color(hsla(t.line))
             .child(div().id("inspector-scroll").flex_1().overflow_y_scroll().px(px(16.)).pb(px(12.)).child(body))
-            .child(
-                div()
-                    .px(px(16.))
-                    .py(px(6.))
-                    .border_t_1()
-                    .border_color(hsla(t.line))
-                    .text_size(px(11.))
-                    .text_color(hsla(t.muted_text))
-                    .child("↩ primary · ⌥↩ secondary · All actions ⌘K"),
-            )
             .into_any_element()
     }
 
@@ -227,36 +217,6 @@ impl CommandCentre {
             .into_any_element()
     }
 
-    fn summary(&self, f: &Frame) -> AnyElement {
-        let t = &f.t;
-        let counts = Status::ALL.into_iter().filter(|s| f.feed.open_count(*s) > 0).map(|status| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(status_glyph(status, t, 12.))
-                .child(div().flex_1().child(status.group_label()))
-                .child(div().child(f.feed.open_count(status).to_string()))
-        });
-        div()
-            .id("summary")
-            .role(Role::Group)
-            .aria_label("Summary")
-            .test_support()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(heading("Summary", t))
-            .children(counts)
-            .when(f.feed.events().iter().all(|e| e.done), |d| d.child(muted("Nothing open.", t)))
-            .child(heading("Live stats", t))
-            .children(f.send.stats.iter().map(|s| div().flex().child(div().w(px(90.)).child(muted(s.label, t))).child(s.value.clone())))
-            .when(f.send.stats.is_empty(), |d| d.child(muted("Shows while sending.", t)))
-            .child(heading("Now", t))
-            .child(div().flex().items_center().gap(px(8.)).child(status_glyph(f.send.status, t, 12.)).child(f.send.headline.clone()))
-            .into_any_element()
-    }
-
     fn send_panel(&self, f: &Frame, list_focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = &f.t;
         let send = &f.send;
@@ -317,7 +277,7 @@ impl CommandCentre {
                         .flex_col()
                         .gap(px(2.))
                         .child(auto.output_line.clone())
-                        .child(muted(auto.note.clone().unwrap_or_else(|| "Streams while the Mac's output is iPhone (Mac Audio Bridge).".into()), t)),
+                        .children(auto.note.clone().map(|n| muted(n, t))),
                 );
             if auto.can_resume {
                 card = card.child(self.command_button("resume", "Resume streaming to iPhone", Command::ResumeStreaming).primary());
@@ -332,19 +292,17 @@ impl CommandCentre {
             col = col.child(banner("follow-note", Status::Attention, "Automatic streaming is not running", note.clone(), t));
         }
         if let Some(problem) = &send.problem {
-            col = col.child(banner("send-problem", Status::Problem, problem.clone(), "Audio Suite keeps the stream ready and resumes when the phone answers. Check that the phone is on the same Wi-Fi or on Tailscale.", t));
+            col = col.child(banner("send-problem", Status::Problem, problem.clone(), "It resumes when the phone answers: same Wi-Fi or Tailscale.", t));
         }
         if let Some(error) = &send.save_error {
             col = col.child(banner("save-error", Status::Attention, "Settings were not saved", error.clone(), t));
         }
-        if f.driver.status != Status::Ok && f.driver.status != Status::Off {
+        // Without the driver nothing reaches the phone: that one stays here.
+        // An update waits in Activity and Settings.
+        if f.driver.status == Status::Problem {
             col = col.child(self.driver_card(f));
         }
         col = col.child(heading("Send from", t));
-        col = col.child(muted("What the phone hears. It does not change the Mac's output or input: pick those in Devices.", t));
-        if send.automatic.is_some() {
-            col = col.child(muted("Automatic streaming captures iPhone (Mac Audio Bridge). Picking another source turns it off and streams that source.", t));
-        }
         let output_start = send.output_start;
         let has_outputs = output_start < send.devices.len();
         let devices = send.devices.iter().enumerate().flat_map(|(i, option)| {
@@ -382,9 +340,95 @@ impl CommandCentre {
             });
             group.into_iter().chain([row.into_any_element()])
         });
-        col.child(div().id("devices").role(Role::RadioGroup).aria_label("Send from").flex().flex_col().children(devices))
-            .child(muted(send.device_note, t))
-            .into_any_element()
+        col = col.child(div().id("devices").role(Role::RadioGroup).aria_label("Send from").flex().flex_col().children(devices));
+        col = col.child(self.stream_controls(f, cx));
+        col.into_any_element()
+    }
+
+    /// Where to, how loud, automatic mode; the phone's mic while it talks;
+    /// the link's numbers behind Details. Quality, media control and the
+    /// stats log are set once: they are in Settings.
+    fn stream_controls(&self, f: &Frame, cx: &mut Context<Self>) -> AnyElement {
+        let t = &f.t;
+        let send = &f.send;
+        let mute_keys = shortcut_for(&Command::ToggleMute).map(display).unwrap_or_default();
+        let mut col = div().flex().flex_col();
+        if !send.receivers.is_empty() {
+            col = col.child(heading("Stream to", t)).child(segmented(&self.model, "receiver", "Stream to", &send.receivers));
+        }
+        col = col.child(heading("Volume", t)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(div().flex_1().child(Slider::new(&self.volume).accessibility_label("Send volume")))
+                .child(div().w(px(40.)).child(format!("{} %", send.volume_percent)))
+                .child(
+                    self.command_button("mute", if send.muted { "Unmute" } else { "Mute" }, Command::ToggleMute)
+                        .ghost()
+                        .toggled(send.muted)
+                        .disabled(!send.can_mute)
+                        .accessibility_label(SharedString::from(format!("{} ({mute_keys})", if send.muted { "Unmute" } else { "Mute" }))),
+                ),
+        );
+        if send.follow_supported {
+            let model = self.model.clone();
+            col = col.child(div().pt(px(12.)).child(
+                Switch::new("follow-switch")
+                    .checked(send.follow_on)
+                    .label("Stream automatically when the output is iPhone")
+                    .accessibility_label("Stream automatically when the Mac's output is iPhone (Mac Audio Bridge)")
+                    .on_click(move |checked, _, cx| run_command(&model, Command::SetFollowOutput(*checked), cx)),
+            ));
+        }
+        if let Some(mic) = &send.mic {
+            let label = match &mic.note {
+                Some(note) => format!("{}. {note}", mic.text),
+                None => mic.text.clone(),
+            };
+            col = col.child(heading("Talk through iPhone", t)).child(
+                div()
+                    .id("mic")
+                    .role(Role::Status)
+                    .aria_label(SharedString::from(label))
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(div().flex().items_center().gap(px(8.)).child(status_glyph(mic.status, t, 11.)).child(mic.text.clone()))
+                    .children(mic.note.clone().map(|n| muted(n, t)))
+                    .child(self.mic_meter.clone()),
+            );
+        }
+        // The link's numbers: for a closer look, while sending.
+        if !send.stats.is_empty() {
+            let open = self.stream_details;
+            col = col.child(
+                div().pt(px(12.)).child(
+                    gpui_kit::component::button::Button::new("stream-details")
+                        .label(if open { "Hide details" } else { "Show details" })
+                        .ghost()
+                        .small()
+                        .toggled(open)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.stream_details = !this.stream_details;
+                            cx.notify();
+                        })),
+                ),
+            );
+            if open {
+                let mut rows: Vec<AnyElement> = send
+                    .stats
+                    .iter()
+                    .map(|s| div().flex().py(px(2.)).child(div().w(px(90.)).child(muted(s.label, t))).child(s.value.clone()).into_any_element())
+                    .collect();
+                rows.extend(f.bar.items.iter().filter(|i| i.label == "Path").map(|i| {
+                    div().flex().py(px(2.)).child(div().w(px(90.)).child(muted("Path", t))).child(i.value.clone()).into_any_element()
+                }));
+                col = col.child(div().id("stream-stats").role(Role::Group).aria_label("Link").test_support().flex().flex_col().pt(px(6.)).children(rows));
+            }
+        }
+        col.into_any_element()
     }
 
     pub(crate) fn driver_card(&self, f: &Frame) -> AnyElement {
@@ -413,96 +457,6 @@ impl CommandCentre {
             .child(div().flex().items_center().gap(px(8.)).child(status_glyph(d.status, t, 13.)).child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(d.headline.clone())))
             .when(!d.detail.is_empty(), |c| c.child(muted(d.detail.clone(), t)))
             .child(actions)
-            .into_any_element()
-    }
-
-    fn send_inspector(&self, f: &Frame, _cx: &mut Context<Self>) -> AnyElement {
-        let t = &f.t;
-        let send = &f.send;
-        let mute_keys = shortcut_for(&Command::ToggleMute).map(display).unwrap_or_default();
-        let model = self.model.clone();
-        let media = send.media_control;
-        let stats_log = send.stats_log;
-        let model_stats = self.model.clone();
-        div()
-            .flex()
-            .flex_col()
-            .child(heading("Stream to", t))
-            .child(segmented(&self.model, "receiver", "Stream to", &send.receivers))
-            .child(heading("Quality", t))
-            .child(segmented(&self.model, "quality", "Quality", &send.qualities))
-            .child(heading("Volume", t))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(div().flex_1().child(Slider::new(&self.volume).accessibility_label("Send volume")))
-                    .child(div().w(px(40.)).child(format!("{} %", send.volume_percent))),
-            )
-            .child(
-                div().flex().items_center().gap(px(8.)).pt(px(6.)).child(
-                    self.command_button("mute", if send.muted { "Unmute" } else { "Mute" }, Command::ToggleMute)
-                        .ghost()
-                        .toggled(send.muted)
-                        .disabled(!send.can_mute),
-                )
-                .child(kbd(mute_keys, t))
-                .when(!send.can_mute, |d| d.child(muted("While sending", t))),
-            )
-            .when(send.follow_supported, |d| {
-                let model = self.model.clone();
-                d.child(heading("Automatic streaming", t)).child(
-                    Switch::new("follow-switch")
-                        .checked(send.follow_on)
-                        .label("Stream when the output is iPhone")
-                        .accessibility_label("Stream automatically when the Mac's output is iPhone (Mac Audio Bridge)")
-                        .on_click(move |checked, _, cx| run_command(&model, Command::SetFollowOutput(*checked), cx)),
-                )
-            })
-            .child(heading("Media control", t))
-            .child(
-                Switch::new("media-switch")
-                    .checked(media)
-                    .label("The phone controls this Mac's player")
-                    .accessibility_label("The phone controls this Mac's player")
-                    .on_click(move |checked, _, cx| run_command(&model, Command::SetMediaControl(*checked), cx)),
-            )
-            .children(send.media_note.clone().map(|n| muted(n, t)))
-            .child(heading("Stats log", t))
-            .child(
-                Switch::new("stats-log-switch")
-                    .checked(stats_log)
-                    .label("Write the stream's stats log")
-                    .accessibility_label("Write the stream's stats log (from the next start)")
-                    .on_click(move |checked, _, cx| run_command(&model_stats, Command::SetStatsLog(*checked), cx)),
-            )
-            .child(muted(crate::core::view_model::STATS_LOG_HINT, t))
-            .child(heading("Link", t))
-            .children(send.stats.iter().map(|s| div().flex().py(px(2.)).child(div().w(px(90.)).child(muted(s.label, t))).child(s.value.clone())))
-            .when(send.stats.is_empty(), |d| d.child(muted("Shows while sending.", t)))
-            .child(heading("Talk through iPhone", t))
-            .child(match &send.mic {
-                Some(mic) => {
-                    let label = match &mic.note {
-                        Some(note) => format!("{}. {note}", mic.text),
-                        None => mic.text.clone(),
-                    };
-                    div()
-                        .id("mic")
-                        .role(Role::Status)
-                        .aria_label(SharedString::from(label))
-                        .test_support()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(div().flex().items_center().gap(px(8.)).child(status_glyph(mic.status, t, 11.)).child(mic.text.clone()))
-                        .children(mic.note.clone().map(|n| muted(n, t)))
-                        .child(self.mic_meter.clone())
-                        .into_any_element()
-                }
-                None => muted("Shows while sending: the phone's mic reaches calls on this Mac as \"iPhone Mic\".", t),
-            })
             .into_any_element()
     }
 
