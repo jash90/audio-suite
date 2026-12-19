@@ -23,6 +23,7 @@ pub mod peers;
 pub mod permissions;
 pub mod settings;
 pub mod tray;
+pub mod updater;
 
 #[path = "../../cli/src/identity.rs"]
 mod identity;

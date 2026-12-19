@@ -6,6 +6,7 @@ use suite_desktop_core::apps::AppsView;
 use suite_desktop_core::driver::{DriverState, DriverView};
 use suite_desktop_core::handoff::PeersView;
 use suite_desktop_core::model::{latency_choices, quality_choices, UiState};
+use suite_desktop_core::updater::UpdateView;
 use suite_desktop_core::Settings;
 
 use crate::core::command::{receiver_names, selected_device, Command};
@@ -20,6 +21,8 @@ pub struct Snapshot {
     pub apps: AppsView,
     /// Handoff between Macs (its own lock in the backend).
     pub peers: PeersView,
+    /// Updates of the app itself (its own lock in the backend).
+    pub update: UpdateView,
 }
 
 impl Snapshot {
@@ -50,6 +53,7 @@ impl Snapshot {
             },
             apps: AppsView::default(),
             peers: PeersView::default(),
+            update: UpdateView::default(),
         }
     }
 

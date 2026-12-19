@@ -9,9 +9,10 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use suite_desktop_core::driver::{DriverManager, DriverView, Osascript};
+use suite_desktop_core::updater::{UpdateView, Updater};
 use suite_desktop_core::{AppCore, Engine, LoginItem, SettingsStore};
 
 use crate::core::command::{Command, Target};
@@ -83,6 +84,8 @@ pub struct CoreBackend<E, S, L> {
     last: Mutex<Option<suite_desktop_core::model::UiState>>,
     /// Per-app audio and handoff, each under its own lock.
     services: Services,
+    /// Updates of the app (`None`: the demo and the tests never look).
+    updater: Option<Arc<Updater>>,
     /// "Export logs…" writes a ZIP to the Downloads folder: only the app
     /// does ([`Self::with_log_export`]); the demo and the tests never touch
     /// the user's files.
@@ -104,6 +107,7 @@ impl<E: Engine + 'static, S: SettingsStore + 'static, L: LoginItem + 'static> Co
             closed: AtomicBool::new(false),
             last: Mutex::new(None),
             services: Services::default(),
+            updater: None,
             log_export: false,
         }
     }
@@ -112,6 +116,30 @@ impl<E: Engine + 'static, S: SettingsStore + 'static, L: LoginItem + 'static> Co
     pub fn with_log_export(mut self) -> Self {
         self.log_export = true;
         self
+    }
+
+    /// The same backend checking for and installing updates.
+    pub fn with_updater(mut self, updater: Updater) -> Self {
+        self.updater = Some(Arc::new(updater));
+        self
+    }
+
+    /// A check is due (at start, then daily): it runs on its own thread,
+    /// and the next state read shows what it found.
+    fn check_in_background(&self) {
+        let Some(updater) = &self.updater else { return };
+        if !updater.check_due() {
+            return;
+        }
+        let updater = Arc::clone(updater);
+        let started = std::thread::Builder::new().name("update-check".into()).spawn(move || {
+            if let Err(error) = updater.check() {
+                log::info!("update check: {error}");
+            }
+        });
+        if let Err(error) = started {
+            log::warn!("update check did not start: {error}");
+        }
     }
 
     /// The same backend with per-app audio and handoff.
@@ -126,6 +154,10 @@ impl<E: Engine + 'static, S: SettingsStore + 'static, L: LoginItem + 'static> Co
             driver: lock(&self.driver_view).clone(),
             apps: self.services.apps.view(),
             peers: self.services.handoff.view(),
+            update: self.updater.as_ref().map(|u| u.view()).unwrap_or_else(|| UpdateView {
+                current: env!("CARGO_PKG_VERSION").to_owned(),
+                ..UpdateView::default()
+            }),
         }
     }
 
@@ -178,6 +210,7 @@ where
         let ui = core.state();
         drop(core);
         *lock(&self.last) = Some(ui.clone());
+        self.check_in_background();
         self.with_state(ui)
     }
 
@@ -209,6 +242,20 @@ where
             // Outside the core lock: `log show` takes seconds.
             Command::Preference(PreferenceAction::ExportLogs) => {
                 self.export_logs()?;
+                return Ok(self.snapshot());
+            }
+            // The network and the tools, outside every other lock.
+            Command::Preference(PreferenceAction::CheckForUpdates) => {
+                let updater = self.updater.as_ref().ok_or("This build of Audio Suite does not update itself.")?;
+                updater.check()?;
+                return Ok(self.snapshot());
+            }
+            // On success the state says Restarting and the model quits; the
+            // swap script waits for that.
+            Command::Preference(PreferenceAction::InstallUpdate) => {
+                let updater = self.updater.as_ref().ok_or("This build of Audio Suite does not update itself.")?;
+                let version = updater.install(std::process::id())?;
+                log::info!("update to {version} staged; quitting to install it");
                 return Ok(self.snapshot());
             }
             Command::InstallDriver => return self.driver_action(true),
@@ -272,6 +319,9 @@ where
                 Command::Preference(PreferenceAction::SetLatency(raw)) => core.set_latency(raw),
                 Command::Preference(PreferenceAction::SetBtIdle { enabled, minutes }) => core.set_bt_idle(*enabled, *minutes),
                 Command::Preference(PreferenceAction::SetDiagnosticLogs(enabled)) => core.set_diagnostic_logs(*enabled),
+                Command::Preference(PreferenceAction::CheckForUpdates | PreferenceAction::InstallUpdate | PreferenceAction::ExportLogs) => {
+                    unreachable!("handled before the core lock")
+                }
                 _ => unreachable!("every backend command is handled above"),
             }
         }?;

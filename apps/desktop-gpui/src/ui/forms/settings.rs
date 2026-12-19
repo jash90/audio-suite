@@ -4,6 +4,7 @@
 //! idle form sit beside it.
 
 use gpui::{prelude::*, AnyElement, App, Entity};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::switch::Switch;
 
 use super::{button, group, muted, segmented, subheading};
@@ -55,5 +56,13 @@ pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> AnyElement {
         muted(DIAGNOSTIC_LOGS_NOTE, t),
         button(model, "logs-export", EXPORT_LOGS, vm.export_logs.clone()).into_any_element(),
     ]);
+    if let Some(update) = &vm.update {
+        children.push(subheading("Updates", t));
+        children.push(muted(update.line.clone(), t));
+        if let Some((label, command)) = &update.action {
+            let b = button(model, "update-action", label.clone(), command.clone());
+            children.push(if update.available { b.primary() } else { b }.into_any_element());
+        }
+    }
     group("form-settings", "Settings", children)
 }

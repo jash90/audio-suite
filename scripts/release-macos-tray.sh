@@ -16,6 +16,8 @@
 #                  (apps/desktop-gpui/bundle/dev.audiosuite.desktop.login.plist).
 #                  The signed .app is left in OUT_DIR next to the DMG or zip.
 #   --zip          a zip instead of a DMG
+#                  (--gpui always adds the zip and its .sha256 for the
+#                  in-app updater)
 #   --app-only     no DMG or zip: only the signed (and notarized) .app in OUT_DIR
 #   --no-notarize  skip notarization even when NOTARY_PROFILE is set
 #
@@ -259,6 +261,17 @@ if [ "$FORMAT" = dmg ]; then
 elif [ "$FORMAT" = zip ]; then
     ditto -c -k --keepParent "$APP" "$ARTIFACT"
 fi
+# The in-app updater (GPUI) downloads the app as a zip and checks it
+# against its .sha256: both ship beside the DMG.
+UPDATE_ZIP=""
+if [ "$SHELL_KIND" = gpui ] && [ "$FORMAT" != app ]; then
+    UPDATE_ZIP="$OUT_DIR/$ARTIFACT_STEM-$VERSION-macos-$ARCH.zip"
+    if [ "$FORMAT" != zip ]; then
+        rm -f "$UPDATE_ZIP"
+        ditto -c -k --keepParent "$APP" "$UPDATE_ZIP"
+    fi
+    (cd "$OUT_DIR" && shasum -a 256 "$(basename "$UPDATE_ZIP")" > "$(basename "$UPDATE_ZIP").sha256")
+fi
 # The .app itself, for a live test without mounting the DMG (GPUI; --app-only).
 if [ "$FORMAT" = app ] || [ "$SHELL_KIND" = gpui ]; then
     rm -rf "${OUT_DIR:?}/$APP_NAME.app"
@@ -314,3 +327,6 @@ done
 
 echo
 echo "Artifact: $ARTIFACT (notarized: $NOTARIZED)"
+if [ -n "$UPDATE_ZIP" ]; then
+    echo "Update:   $UPDATE_ZIP (+ .sha256)"
+fi

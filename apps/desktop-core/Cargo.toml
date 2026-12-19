@@ -35,3 +35,4 @@ objc2-service-management = { version = "0.3", default-features = false, features
 
 [dev-dependencies]
 peer-link = { path = "../../crates/peer-link", features = ["net", "test-support"] }
+tempfile = "3"

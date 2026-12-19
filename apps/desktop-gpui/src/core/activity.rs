@@ -9,8 +9,10 @@
 //! the same command failing again) replaces it too and counts the repeats.
 
 use suite_desktop_core::driver::DriverState;
+use suite_desktop_core::updater::UpdateState;
 
 use crate::core::command::{Area, Command};
+use crate::core::settings_area::PreferenceAction;
 use crate::core::status::Status;
 use crate::core::view_model::Snapshot;
 
@@ -405,6 +407,30 @@ fn diff(previous: Option<&Snapshot>, next: &Snapshot) -> Vec<Draft> {
         }
     }
 
+    // Updates: a newer version waits, or an install stopped. A check that
+    // got no answer stays on the Settings line (offline is no alert).
+    let update_changed = previous.is_none_or(|p| p.update.state != next.update.state);
+    if update_changed {
+        match &next.update.state {
+            UpdateState::Available(release) => out.push(
+                draft(
+                    Status::Attention,
+                    Area::Settings,
+                    format!("Audio Suite {} is available", release.version),
+                    "Downloads, checks and installs it, then restarts Audio Suite.",
+                )
+                .key("update")
+                .primary("Update", Command::Preference(PreferenceAction::InstallUpdate)),
+            ),
+            UpdateState::Failed(error) => out.push(
+                draft(Status::Problem, Area::Settings, "The update did not install", error.clone())
+                    .key("update")
+                    .primary("Check again", Command::Preference(PreferenceAction::CheckForUpdates)),
+            ),
+            _ => {}
+        }
+    }
+
     let tailscale_before = previous.map(|p| p.ui.internet.tailscale.as_str());
     let tailscale = next.ui.internet.tailscale.as_str();
     if tailscale_before != Some(tailscale) {
@@ -487,6 +513,30 @@ mod tests {
     use super::*;
     use crate::core::view_model::tests::rich_snapshot;
     use suite_desktop_core::handoff::PhoneActivityView;
+
+    #[test]
+    fn a_waiting_update_is_one_line_with_its_key_and_offline_is_none() {
+        use crate::core::settings_area::tests::with_update;
+        let before = rich_snapshot();
+        let mut feed = ActivityFeed::new();
+        feed.observe(None, &before, 0.0);
+        let mut offline = before.clone();
+        offline.update.supported = true;
+        offline.update.state = UpdateState::CheckFailed("offline".into());
+        feed.observe(Some(&before), &offline, 1.0);
+        assert!(!feed.has_key("update"), "a check without an answer is no alert");
+        let waiting = with_update(before.clone());
+        feed.observe(Some(&offline), &waiting, 2.0);
+        let line = feed.events().iter().find(|e| e.key == Some("update")).expect("the update line");
+        assert_eq!(line.title, "Audio Suite 0.4.0 is available");
+        assert_eq!(line.primary, Some(("Update".into(), Command::Preference(PreferenceAction::InstallUpdate))));
+        let mut failed = waiting.clone();
+        failed.update.state = UpdateState::Failed("the download's checksum does not match".into());
+        feed.observe(Some(&waiting), &failed, 3.0);
+        let lines: Vec<_> = feed.events().iter().filter(|e| e.key == Some("update")).collect();
+        assert_eq!(lines.len(), 1, "the same line, now the failure");
+        assert_eq!(lines[0].status, Status::Problem);
+    }
 
     #[test]
     fn counts_are_pluralised() {

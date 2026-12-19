@@ -93,7 +93,7 @@ impl Backend for FixedBackend {
 /// The state that fills every form (a track playing, handoff on, an app
 /// list, Bluetooth idle here); the forms are checked in it.
 fn every_form_state() -> Snapshot {
-    crate::core::view_model::tests::with_sound(crate::core::view_model::tests::rich_snapshot())
+    crate::core::settings_area::tests::with_update(crate::core::view_model::tests::with_sound(crate::core::view_model::tests::rich_snapshot()))
 }
 
 fn states() -> Vec<Snapshot> {
