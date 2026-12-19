@@ -90,6 +90,14 @@ impl Tools for FakeTools {
                 format!("{name} {}", args[0])
             }
             "codesign" if args[0] == "-dv" && args[2].contains("/update/") => "codesign -dv new".to_owned(),
+            "codesign" if args[0] == "--verify" => {
+                // The requirement names the running app's team.
+                assert_eq!(args[3], "-R");
+                let team = self.answers.get("codesign -dv").and_then(|a| a.clone().ok()).unwrap_or_default();
+                let team = team.lines().find_map(|l| l.strip_prefix("TeamIdentifier=")).unwrap_or_default().to_owned();
+                assert_eq!(args[4], requirement(&team), "anchored to Apple and the team");
+                "codesign --verify".to_owned()
+            }
             _ => format!("{name} {}", args[0]),
         };
         self.ran.lock().unwrap().push(key.clone());
@@ -150,7 +158,7 @@ fn a_wrong_checksum_team_or_version_stops_the_install() {
     for (tools, why) in [
         (good_tools().answer("shasum -a", Ok(&format!("{}  update.zip", "c".repeat(64)))), "checksum"),
         (good_tools().answer("codesign -dv new", Ok("TeamIdentifier=OTHER99\n")), "signed by OTHER99"),
-        (good_tools().answer("codesign --verify", Err("invalid")), "signature"),
+        (good_tools().answer("codesign --verify", Err("invalid")), "not signed by Audio Suite"),
         (good_tools().answer("PlistBuddy Print :CFBundleShortVersionString", Ok("0.3.9")), "version 0.3.9"),
         (good_tools().answer("PlistBuddy Print :CFBundleIdentifier", Ok("com.other.app")), "not Audio Suite"),
     ] {

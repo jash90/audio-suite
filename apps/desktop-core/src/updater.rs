@@ -186,10 +186,21 @@ pub fn expected_sha(text: &str) -> Option<String> {
     (word.len() == 64 && word.chars().all(|c| c.is_ascii_hexdigit())).then_some(word)
 }
 
+/// The code requirement an update must meet: a certificate chain to Apple
+/// whose leaf belongs to `team`. (A signature's own `TeamIdentifier` is
+/// written by whoever signed it; the requirement is checked against the
+/// certificates.)
+pub fn requirement(team: &str) -> String {
+    format!("=anchor apple generic and certificate leaf[subject.OU] = \"{team}\"")
+}
+
 /// Checks the unpacked `app` before it replaces the running one.
 pub fn verify_app(tools: &dyn Tools, app: &Path, team: &str, version: Version) -> Result<(), String> {
     let path = app.to_string_lossy();
-    tools.run("/usr/bin/codesign", &["--verify", "--deep", "--strict", &path]).map_err(|e| format!("the download's signature is not valid: {e}"))?;
+    let requirement = requirement(team);
+    tools
+        .run("/usr/bin/codesign", &["--verify", "--deep", "--strict", "-R", &requirement, &path])
+        .map_err(|e| format!("the download is not signed by Audio Suite's developer: {e}"))?;
     let signed_by = team_of(tools, app)?;
     if signed_by != team {
         return Err(format!("the download is signed by {signed_by}, not by {team}"));
@@ -437,6 +448,14 @@ fn writable(folder: &Path) -> bool {
 
 /// Starts `/bin/sh script args` in its own process group, so it outlives
 /// the app.
+#[cfg(not(unix))]
+fn spawn_detached(_: &Path, _: &[&str]) -> Result<(), String> {
+    Err("updates install on macOS only".into())
+}
+
+/// Starts `/bin/sh script args` in its own process group, so it outlives
+/// the app.
+#[cfg(unix)]
 fn spawn_detached(script: &Path, args: &[&str]) -> Result<(), String> {
     use std::os::unix::process::CommandExt as _;
     use std::process::Stdio;
@@ -452,5 +471,6 @@ fn spawn_detached(script: &Path, args: &[&str]) -> Result<(), String> {
         .map_err(|e| format!("the update could not start: {e}"))
 }
 
-#[cfg(test)]
+// The tools, the bundle layout and the swap script are macOS's.
+#[cfg(all(test, target_os = "macos"))]
 mod tests;
