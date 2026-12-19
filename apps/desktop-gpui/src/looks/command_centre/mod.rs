@@ -201,7 +201,15 @@ impl CommandCentre {
                 window.focus(&self.list_focus, cx);
             }
             Command::ToggleDetails => self.inspector = !self.inspector,
-            Command::FocusSearch => self.search.update(cx, |s, cx| s.focus(window, cx)),
+            Command::FocusSearch => {
+                // The filter lives on Activity only, so `/` goes there first.
+                if self.area != Area::Activity {
+                    self.clear_form_rows(cx);
+                    self.area = Area::Activity;
+                    self.peek = false;
+                }
+                self.search.update(cx, |s, cx| s.focus(window, cx));
+            }
             Command::ListNext | Command::ListPrevious => {
                 let step: isize = if *command == Command::ListNext { 1 } else { -1 };
                 let step_in = |len: usize, at: Option<usize>| -> Option<usize> {

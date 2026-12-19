@@ -208,6 +208,15 @@ fn the_feed_lists_events_and_the_keys_work_on_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn slash_on_another_area_opens_activity_with_its_filter(cx: &mut TestAppContext) {
+    let o = open(cx, LookId::CommandCentre);
+    run(cx, &o.model, Command::Navigate(Area::Send));
+    assert!(!exists(cx, o.window, "search"), "the filter is for Activity only");
+    run(cx, &o.model, Command::FocusSearch);
+    assert!(exists(cx, o.window, "search"), "`/` shows the filter it focuses");
+}
+
+#[gpui::test]
 fn automatic_mode_puts_the_output_buttons_on_the_primary_action(cx: &mut TestAppContext) {
     let o = open_with(cx, LookId::CommandCentre, true);
     run(cx, &o.model, Command::Navigate(Area::Send));
