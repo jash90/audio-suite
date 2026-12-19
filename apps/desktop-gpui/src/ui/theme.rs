@@ -80,6 +80,16 @@ impl Tokens {
         c.primary_hover = h(self.accent);
         c.primary_active = h(self.accent);
         c.primary_foreground = h(self.on_accent);
+        // gpui-component's buttons read their own colours: without these a
+        // selected option keeps the stock (white or black) fill.
+        c.button_primary = h(self.accent);
+        c.button_primary_hover = h(self.accent);
+        c.button_primary_active = h(self.accent);
+        c.button_primary_foreground = h(self.on_accent);
+        c.button = h(self.field);
+        c.button_hover = h(self.hover);
+        c.button_active = h(self.selection);
+        c.button_foreground = h(self.text);
         c.accent = h(self.selection);
         c.accent_foreground = h(self.text);
         c.secondary = h(self.field);

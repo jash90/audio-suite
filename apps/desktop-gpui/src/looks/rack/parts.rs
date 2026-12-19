@@ -88,6 +88,7 @@ pub fn unit(
     tint: u32,
     focus: Option<&FocusHandle>,
     focused: bool,
+    header_key: Option<AnyElement>,
     children: Vec<AnyElement>,
 ) -> AnyElement {
     let stripe_end = tint & 0xffffff00;
@@ -98,7 +99,8 @@ pub fn unit(
         .mb(px(12.))
         .child(div().font_family(MONO).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.silk)).child(model.to_owned()))
         .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.silk_dim)).child(name.to_uppercase()))
-        .child(div().flex_1().h(px(2.)).bg(linear_gradient(90., linear_color_stop(hsla(tint), 0.0), linear_color_stop(hsla(stripe_end), 1.0))));
+        .child(div().flex_1().h(px(2.)).bg(linear_gradient(90., linear_color_stop(hsla(tint), 0.0), linear_color_stop(hsla(stripe_end), 1.0))))
+        .children(header_key);
     let mut plate = div()
         .id(ElementId::Name(id.to_owned().into()))
         .role(Role::Region)

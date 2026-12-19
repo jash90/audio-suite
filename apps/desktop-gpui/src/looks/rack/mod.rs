@@ -1,19 +1,25 @@
-//! The W2 "Rack" look: the app as a 19-inch rack of hardware units. A
-//! master unit stays on top (status display, ⌘K key, the power key); below
-//! it two columns of units scroll, one unit per job: TX-192 sends, SA-64
-//! shows the packets and levels, SYS-1 holds the driver, LG-1 prints the
+//! The W2 "Rack" look, the default: the app as a 19-inch rack of hardware
+//! units. A master unit stays on top (the one status display, ⌘K key, the
+//! power key); below it two columns of units scroll, one unit per job:
+//! TX-192 sends, SYS-1 holds the driver and the settings, LG-1 prints the
 //! activity, and expansion units host the other areas' shared forms
 //! (`ui::forms`). Every knob, fader, lever and key is a drawn control from
 //! `ui::draw` with its own accessibility role, label and value.
 //!
+//! Progressive disclosure: what is used every day is on the plates; the
+//! rest waits behind a unit's Details key. The transmitter's Details add
+//! its readouts and the SA-64 analyzer; SYS-1, RX-2, MX-5 and NW-1 open on
+//! their key. Problems, permissions and the driver's action are never
+//! behind one.
+//!
 //! Logic-free: everything comes from the view models and every action is a
-//! [`Command`]. ⌘1…⌘7 scroll to the area's unit and focus it.
+//! [`Command`]. ⌘1…⌘7 scroll to the area's unit, open it and focus it.
 
 mod parts;
 mod units;
 pub mod palette;
 
-use gpui::{div, prelude::*, px, App, Context, Entity, FocusHandle, Role, ScrollHandle, Subscription, Window};
+use gpui::{div, prelude::*, px, App, Context, Entity, FocusHandle, Role, ScrollHandle, Subscription, WeakEntity, Window};
 use gpui_kit::TestSupportExt as _;
 
 use crate::core::command::{Area, Command};
@@ -55,7 +61,8 @@ pub(crate) enum Column {
 pub(crate) fn unit_place(area: Area) -> (Column, usize) {
     match area {
         Area::Send => (Column::Left, 0),
-        Area::Settings => (Column::Left, 2),
+        // The analyzer, when its Details are on, comes after it.
+        Area::Settings => (Column::Left, 1),
         Area::Activity => (Column::Right, 0),
         Area::Receive => (Column::Right, 1),
         Area::Apps => (Column::Right, 2),
@@ -63,6 +70,11 @@ pub(crate) fn unit_place(area: Area) -> (Column, usize) {
         Area::Network => (Column::Right, 4),
     }
 }
+
+/// Units that are closed until their Details key (or ⌘1…⌘7) opens them;
+/// Devices starts open (moving headphones is an everyday job).
+pub(crate) const COLLAPSIBLE: [Area; 5] = [Area::Settings, Area::Receive, Area::Apps, Area::Devices, Area::Network];
+const OPEN_AT_START: [Area; 1] = [Area::Devices];
 
 pub struct Rack {
     pub(crate) model: Entity<AppModel>,
@@ -82,6 +94,11 @@ pub struct Rack {
     right: ScrollHandle,
     /// The unit ⌘1…⌘7 last went to; it keeps a ring until Escape.
     pub(crate) spot: Option<Area>,
+    /// The transmitter's Details: its readouts and the analyzer.
+    pub(crate) details: bool,
+    /// The units that open on a key ([`COLLAPSIBLE`]) and are open now.
+    pub(crate) open: Vec<Area>,
+    pub(crate) this: WeakEntity<Rack>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -119,7 +136,23 @@ impl Rack {
             left: ScrollHandle::new(),
             right: ScrollHandle::new(),
             spot: None,
+            details: false,
+            open: OPEN_AT_START.to_vec(),
+            this: cx.entity().downgrade(),
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// The unit's body shows: always for a unit without a Details key.
+    pub(crate) fn is_open(&self, area: Area) -> bool {
+        !COLLAPSIBLE.contains(&area) || self.open.contains(&area)
+    }
+
+    pub(crate) fn toggle(&mut self, area: Area) {
+        if let Some(at) = self.open.iter().position(|a| *a == area) {
+            self.open.remove(at);
+        } else {
+            self.open.push(area);
         }
     }
 
@@ -132,6 +165,9 @@ impl Rack {
         match command {
             Command::Navigate(area) => {
                 self.spot = Some(*area);
+                if !self.is_open(*area) {
+                    self.open.push(*area);
+                }
                 let (column, index) = unit_place(*area);
                 match column {
                     Column::Left => self.left.scroll_to_item(index),

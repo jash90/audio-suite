@@ -17,12 +17,13 @@ use crate::core::window_place::Rect;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum LookId {
     /// P3: activity inbox, ⌘K-first, inspector, status bar.
-    #[default]
     CommandCentre,
     /// One scrolling list of sections; the accessible fallback and the
     /// proof that a second look reuses the same layers.
     PlainList,
     /// W2: a 19-inch rack of hardware units with drawn knobs and meters.
+    /// The default look.
+    #[default]
     Rack,
 }
 
@@ -132,8 +133,8 @@ mod tests {
             assert_eq!(LookId::from_key(look.key()), Some(look));
         }
         let settings = WindowSettings { windows: BTreeMap::new(), look: Some("orbit-map".into()) };
-        assert_eq!(settings.look(), LookId::CommandCentre);
-        assert_eq!(WindowSettings::default().look(), LookId::CommandCentre);
+        assert_eq!(settings.look(), LookId::Rack);
+        assert_eq!(WindowSettings::default().look(), LookId::Rack);
     }
 
     #[test]
