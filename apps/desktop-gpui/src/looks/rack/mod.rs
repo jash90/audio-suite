@@ -1,5 +1,4 @@
-//! The W2 "Rack" look, the default: the app as a 19-inch rack of hardware
-//! units. A master unit stays on top (the one status display, ⌘K key, the
+//! The W2 "Rack" look: the app as a 19-inch rack of hardware units. A master unit stays on top (the one status display, ⌘K key, the
 //! power key); below it two columns of units scroll, one unit per job:
 //! TX-192 sends, SYS-1 holds the driver and the settings, LG-1 prints the
 //! activity, and expansion units host the other areas' shared forms
