@@ -202,3 +202,50 @@ fn the_swap_script_replaces_the_bundle_after_the_app_quits() {
     let left: Vec<_> = std::fs::read_dir(dir.path().join("Apps")).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(left, vec![std::ffi::OsString::from("Audio Suite.app")], "no staged or previous copy left");
 }
+
+/// The real tools on a real signed app: `AUDIO_SUITE_TEST_APP=<path to a
+/// signed Audio Suite.app> cargo test -p suite-desktop-core updater -- --ignored`.
+/// A local feed points at a zip of it (`file://`); the check finds it, the
+/// download, checksum and signature checks pass; an ad-hoc re-signed copy
+/// fails the Apple requirement. Nothing is swapped or launched.
+#[test]
+#[ignore]
+fn a_real_signed_app_passes_and_an_ad_hoc_copy_does_not() {
+    let Some(app) = std::env::var_os("AUDIO_SUITE_TEST_APP").map(std::path::PathBuf::from) else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let tools = SystemTools;
+    let version = tools.run("/usr/libexec/PlistBuddy", &["-c", "Print :CFBundleShortVersionString", &app.join("Contents/Info.plist").to_string_lossy()]).unwrap();
+    let version = Version::parse(&version).unwrap();
+    let serve = |bundle: &Path, name: &str| -> String {
+        let zip = dir.path().join(format!("{name}-macos-{}.zip", arch()));
+        tools.run("/usr/bin/ditto", &["-c", "-k", "--keepParent", &bundle.to_string_lossy(), &zip.to_string_lossy()]).unwrap();
+        let sha = tools.run("/usr/bin/shasum", &["-a", "256", &zip.to_string_lossy()]).unwrap();
+        std::fs::write(format!("{}.sha256", zip.display()), sha).unwrap();
+        let url = format!("file://{}", zip.display());
+        serde_json::json!([{
+            "tag_name": format!("{TAG_PREFIX}{version}"), "draft": false, "prerelease": false, "html_url": "https://example.test",
+            "assets": [
+                {"name": format!("{name}-macos-{}.zip", arch()), "browser_download_url": url},
+                {"name": format!("{name}-macos-{}.zip.sha256", arch()), "browser_download_url": format!("{url}.sha256")},
+            ]
+        }])
+        .to_string()
+    };
+    let run = |feed_json: String, label: &str| -> Result<PathBuf, String> {
+        let feed = dir.path().join(format!("{label}.json"));
+        std::fs::write(&feed, feed_json).unwrap();
+        let mut u = Updater::new("0.0.1", Some(app.clone()), dir.path().join(format!("cache-{label}")), Box::new(Curl), Box::new(SystemTools));
+        u.feed = feed.to_string_lossy().into_owned();
+        let view = u.check()?;
+        let UpdateState::Available(release) = view.state else { return Err(format!("{label}: nothing found")) };
+        u.prepare(&release)
+    };
+    let staged = run(serve(&app, "good"), "good").expect("the signed app passes every check");
+    assert!(staged.join("Contents/Info.plist").exists());
+
+    let copy = dir.path().join("adhoc/Audio Suite.app");
+    tools.run("/usr/bin/ditto", &[&app.to_string_lossy(), &copy.to_string_lossy()]).unwrap();
+    tools.run("/usr/bin/codesign", &["--force", "--deep", "--sign", "-", &copy.to_string_lossy()]).unwrap();
+    let error = run(serve(&copy, "adhoc"), "adhoc").unwrap_err();
+    assert!(error.contains("not signed by Audio Suite") || error.contains("signing team") || error.contains("signed by"), "{error}");
+}
