@@ -123,7 +123,8 @@ fn both_looks_render_the_same_view_models(cx: &mut TestAppContext) {
 
     run(cx, &o.model, Command::SwitchLook(LookId::CommandCentre));
     assert!(!exists(cx, o.window, "row-send"));
-    assert!(label(cx, o.window, "status-bar").unwrap().starts_with("Send "));
+    assert!(label(cx, o.window, "state-pill").unwrap().starts_with("Stream: "), "the stream's state is in the title bar");
+    assert!(!exists(cx, o.window, "status-bar"), "no status bar repeats it");
 }
 
 #[gpui::test]
@@ -177,7 +178,9 @@ fn every_palette_command_runs_in_each_look(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_feed_lists_events_and_the_keys_work_on_it(cx: &mut TestAppContext) {
     let o = open(cx, LookId::CommandCentre);
+    assert!(exists(cx, o.window, "send-headline"), "the window opens on Stream");
     run(cx, &o.model, Command::StartSending);
+    run(cx, &o.model, Command::Navigate(Area::Activity));
     let started = o.model.read_with(cx, |m, _| m.feed().events()[0].clone());
     assert_eq!(started.title, "Sending started");
     assert_eq!(label(cx, o.window, &format!("event-{}", started.id)).as_deref(), Some("In progress: Sending started"));
@@ -199,12 +202,32 @@ fn the_feed_lists_events_and_the_keys_work_on_it(cx: &mut TestAppContext) {
     assert!(exists(cx, o.window, "send-headline"));
     cx.update_window(o.window, |_, window, cx| window.press("cmd-1", cx)).unwrap();
     assert!(exists(cx, o.window, &row));
+    let opened = format!("peek-done-{id}");
+    assert!(exists(cx, o.window, &opened), "the selected line is open in place");
     cx.update_window(o.window, |_, window, cx| window.press("space", cx)).unwrap();
-    assert!(exists(cx, o.window, &format!("peek-done-{id}")), "Space peeks at the selected line");
+    assert!(!exists(cx, o.window, &opened), "Space closes it");
+    cx.update_window(o.window, |_, window, cx| window.press("space", cx)).unwrap();
+    assert!(exists(cx, o.window, &opened), "and opens it again");
     cx.update_window(o.window, |_, window, cx| window.press("escape", cx)).unwrap();
     cx.update_window(o.window, |_, window, cx| window.press("escape", cx)).unwrap();
-    assert!(!exists(cx, o.window, "inspector-title"), "nothing selected");
-    assert!(!exists(cx, o.window, "inspector"), "the inspector is for a selected line only");
+    assert!(!exists(cx, o.window, &opened), "nothing selected, nothing open");
+    assert!(!exists(cx, o.window, "inspector"), "no inspector beside the list");
+}
+
+#[gpui::test]
+fn the_sidebar_groups_the_areas_and_command_comma_opens_settings(cx: &mut TestAppContext) {
+    let o = open(cx, LookId::CommandCentre);
+    for id in ["nav-group-audio", "nav-group-connections", "nav-group-history", "nav-stream", "nav-listen", "nav-activity", "nav-settings"] {
+        assert!(exists(cx, o.window, id), "{id}");
+    }
+    let stream = label(cx, o.window, "nav-stream").unwrap();
+    assert!(stream.starts_with("Stream, "), "Stream says its state: {stream}");
+    for id in ["where-it-goes", "what-is-sent", "recent"] {
+        assert!(exists(cx, o.window, id), "the Stream page's {id} group");
+    }
+    cx.update_window(o.window, |_, window, cx| window.press("cmd-,", cx)).unwrap();
+    assert_eq!(label(cx, o.window, "title").as_deref(), Some("Settings"));
+    assert!(exists(cx, o.window, "stream-settings"), "the stream's set-once switches are in Settings");
 }
 
 #[gpui::test]
@@ -247,6 +270,7 @@ fn the_header_stays_put_while_an_app_volume_change_runs(cx: &mut TestAppContext)
     // (its spinner) moves the Filter field. Only the toggle's own commands
     // may show the spinner.
     let o = open(cx, LookId::CommandCentre);
+    run(cx, &o.model, Command::Navigate(Area::Activity));
     let filter_x = |cx: &mut TestAppContext| {
         cx.update_window(o.window, |_, window, cx| {
             window.render_frame(cx);

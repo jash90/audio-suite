@@ -104,7 +104,7 @@ fn now_playing_buttons_work_while_the_automatic_sender_waits() {
 fn manual_sender_commands_are_refused_in_automatic_mode() {
     let (mut core, store) = core_with(BridgeOutput::Present, Settings::default());
     core.launch();
-    assert!(core.start_sending(None).unwrap_err().contains("Automatic streaming is on"));
+    assert!(core.start_sending(None).unwrap_err().contains("Start by itself is on"));
     assert!(core.stop_sending().is_err());
     // The bridge is what automatic mode captures: picking it changes nothing.
     core.set_capture_device(Some("iPhone (Mac Audio Bridge)".into())).unwrap();

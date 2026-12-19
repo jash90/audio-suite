@@ -92,7 +92,7 @@ pub fn fallback_sections(snapshot: &Snapshot, feed: &ActivityFeed) -> Vec<Fallba
                 "follow",
                 Area::Send,
                 if send.follow_note.is_some() { Status::Attention } else { Status::Info },
-                format!("Stream automatically when the output is iPhone: {}", if send.follow_on { "on" } else { "off" }),
+                format!("Start by itself when the output is iPhone: {}", if send.follow_on { "on" } else { "off" }),
                 send.follow_note.clone().unwrap_or_default(),
             )
             .action(if send.follow_on { "Turn off" } else { "Turn on" }, Command::SetFollowOutput(!send.follow_on)),

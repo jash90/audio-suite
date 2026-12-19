@@ -348,10 +348,10 @@ fn transmitter(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx:
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(LeverSwitch::new("automatic", "Automatic mode", send.follow_on).colors(colors).on_toggle(move |on, _, cx| {
+                .child(LeverSwitch::new("automatic", "Start by itself", send.follow_on).colors(colors).on_toggle(move |on, _, cx| {
                     run_command(&m, Command::SetFollowOutput(on), cx)
                 }))
-                .child(legend(p, "Automatic mode", send.follow_on)),
+                .child(legend(p, "Start by itself", send.follow_on)),
         );
     }
     if let Some(auto) = &send.automatic {

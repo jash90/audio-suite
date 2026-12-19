@@ -582,7 +582,7 @@ impl Worker {
         if request.follow_output {
             hooks.output = output_link(true, request.remembered_output.clone());
             if hooks.output.is_none() {
-                return Err("Automatic streaming needs macOS and the audio driver.".into());
+                return Err("Start by itself needs macOS and the audio driver.".into());
             }
             let jobs = self.jobs.clone();
             hooks.on_run = Some(Box::new(move |running| {

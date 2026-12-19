@@ -475,7 +475,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
 
     fn output_action(&mut self, action: OutputAction) -> CommandResult {
         if !self.follow_running {
-            return Err("Automatic streaming is off: pick what to send and Start instead.".into());
+            return Err("Start by itself is off: pick what to send and Start instead.".into());
         }
         self.engine.sender_output_action(action);
         Ok(self.state())
@@ -539,11 +539,11 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
         }
         match (self.bridge, &self.follow_error) {
             (Some(BridgeOutput::Missing), _) => Some(
-                "Automatic streaming needs the audio driver (install it above). Until then, pick what to send and Start."
+                "Start by itself needs the audio driver (install it above). Until then, pick what to send and Start."
                     .into(),
             ),
             (Some(BridgeOutput::Present), Some(error)) => {
-                Some(format!("Automatic streaming could not start ({error}). Pick what to send and Start, or turn it off and on again."))
+                Some(format!("Start by itself could not begin ({error}). Pick what to send and Start, or turn Start by itself off and on again."))
             }
             _ => None,
         }
@@ -804,7 +804,7 @@ impl<E: Engine, S: SettingsStore, L: LoginItem> AppCore<E, S, L> {
     /// Refuses the manual sender commands while automatic mode runs.
     fn manual_only(&self) -> Result<(), String> {
         if self.follow_running {
-            Err("Automatic streaming is on: it streams while the Mac's output is iPhone (Mac Audio Bridge). Turn it off to pick a device and Start.".into())
+            Err("Start by itself is on: it sends while the Mac's output is iPhone (Mac Audio Bridge). Turn it off to pick a device and Start.".into())
         } else {
             Ok(())
         }

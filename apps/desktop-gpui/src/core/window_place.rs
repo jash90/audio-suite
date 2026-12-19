@@ -50,7 +50,7 @@ pub struct WindowSize {
 }
 
 impl WindowSize {
-    /// The command centre's (sidebar, list and inspector side by side).
+    /// The Standard look's (a sidebar beside the page).
     pub const WIDE: WindowSize = WindowSize { default: (1180.0, 760.0), min: (880.0, 540.0) };
     /// One column.
     pub const NARROW: WindowSize = WindowSize { default: (560.0, 760.0), min: (420.0, 480.0) };

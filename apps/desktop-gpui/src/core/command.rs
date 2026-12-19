@@ -467,8 +467,8 @@ impl Command {
             Command::SetStatsLog(true) => "Write the stream's stats log".into(),
             Command::SetStatsLog(false) => "Stop writing the stream's stats log".into(),
             Command::RefreshDevices => "Look for devices again".into(),
-            Command::SetFollowOutput(true) => "Stream automatically when the output is iPhone (Mac Audio Bridge)".into(),
-            Command::SetFollowOutput(false) => "Stop streaming automatically".into(),
+            Command::SetFollowOutput(true) => "Start by itself: turn on (sends while the output is iPhone)".into(),
+            Command::SetFollowOutput(false) => "Start by itself: turn off".into(),
             Command::UseIphoneOutput => "Use iPhone as output".into(),
             Command::SwitchBackOutput => "Switch the output back".into(),
             Command::ResumeStreaming => "Resume streaming to iPhone".into(),
@@ -492,7 +492,7 @@ impl Command {
             Command::SwitchLook(look) => format!("Switch look: {}", look.name()),
             Command::Quit => "Quit Audio Suite".into(),
             Command::Navigate(area) => format!("Go to {}", area.label()),
-            Command::ToggleDetails => "Show or hide the inspector".into(),
+            Command::ToggleDetails => "Show or hide the stream's details".into(),
             Command::FocusSearch => "Search this list".into(),
             Command::ListNext => "Next item".into(),
             Command::ListPrevious => "Previous item".into(),
@@ -587,8 +587,8 @@ pub fn palette_entries(snapshot: &Snapshot, current_look: LookId) -> Vec<Palette
     if sender.follow_supported {
         let on = ui.settings.follow_output;
         out.push(
-            entry(Command::SetFollowOutput(!on), "Stream", "Stream automatically when the output is iPhone")
-                .keywords(&["automatic", "follow", "output", "bridge"])
+            entry(Command::SetFollowOutput(!on), "Stream", "Start by itself when the output is iPhone")
+                .keywords(&["start by itself", "automatic", "follow", "output", "bridge"])
                 .checked(on),
         );
     }
@@ -722,7 +722,7 @@ pub fn palette_entries(snapshot: &Snapshot, current_look: LookId) -> Vec<Palette
     }
 
     // View
-    out.push(entry(Command::ToggleDetails, "View", "Show or hide the inspector").keywords(&["details", "panel"]));
+    out.push(entry(Command::ToggleDetails, "View", "Show or hide the stream's details").keywords(&["details", "stats", "numbers"]));
 
     // Look
     for look in LookId::ALL {

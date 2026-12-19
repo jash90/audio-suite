@@ -16,7 +16,7 @@ use crate::core::window_place::Rect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum LookId {
-    /// P3: activity inbox, ⌘K-first, inspector, status bar.
+    /// Standard: grouped sidebar, the stream's state on top, ⌘K-first.
     #[default]
     CommandCentre,
     /// One scrolling list of sections; the accessible fallback and the
@@ -52,7 +52,7 @@ impl LookId {
 
     pub fn description(self) -> &'static str {
         match self {
-            LookId::CommandCentre => "Activity inbox, inspector and status bar; ⌘K for everything.",
+            LookId::CommandCentre => "A sidebar of areas in groups, the stream's state on top; ⌘K for everything.",
             LookId::PlainList => "Everything in one list, top to bottom.",
             LookId::Rack => "Hardware units in a rack: knobs, meters and displays.",
         }
