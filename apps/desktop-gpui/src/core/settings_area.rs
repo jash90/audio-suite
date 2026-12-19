@@ -80,8 +80,7 @@ impl PreferenceAction {
 
 pub const OPEN_LOGIN_ITEMS: &str = "Open Login Items";
 pub const EXPORT_LOGS: &str = "Export logs…";
-pub const DIAGNOSTIC_LOGS_NOTE: &str =
-    "Writes every step (moves between Macs, Bluetooth calls, streaming) to ~/Library/Logs/Audio Suite. Export logs makes a ZIP with them and the Mac's Bluetooth log, to send with a bug report.";
+pub const DIAGNOSTIC_LOGS_NOTE: &str = "Every step goes to ~/Library/Logs/Audio Suite; Export logs zips them for a bug report.";
 
 /// The line while macOS waits for the user to allow the login item.
 pub const LOGIN_APPROVAL_TITLE: &str = "Launch at login waits for your approval";
@@ -126,7 +125,7 @@ pub struct SettingsVm {
     pub export_logs: Command,
 }
 
-pub const LATENCY_NOTE: &str = "Used when this Mac plays another Mac's stream; a running receiver restarts with it.";
+pub const LATENCY_NOTE: &str = "For playing another Mac's stream here.";
 
 pub fn settings_vm(snapshot: &Snapshot) -> SettingsVm {
     let ui = &snapshot.ui;

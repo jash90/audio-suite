@@ -1,19 +1,28 @@
-//! The Settings form: launch at login (with the approval macOS may ask
-//! for) and the latency a receiver starts with. The driver card and the
-//! Bluetooth idle form sit beside it.
+//! The Settings form: the look (the main one, the Rack, the plain list),
+//! launch at login (with the approval macOS may ask for), the latency a
+//! receiver starts with and the logs. The driver card and the Bluetooth
+//! idle form sit beside it.
 
 use gpui::{prelude::*, AnyElement, App, Entity};
 use gpui_kit::component::switch::Switch;
 
 use super::{button, group, muted, segmented, subheading};
 use crate::core::settings_area::{settings_vm, DIAGNOSTIC_LOGS_NOTE, EXPORT_LOGS, LATENCY_NOTE, LOGIN_APPROVAL_DETAIL, LOGIN_APPROVAL_TITLE, OPEN_LOGIN_ITEMS};
+use crate::core::command::Command;
+use crate::core::look_id::LookId;
 use crate::core::status::Status;
+use crate::core::view_model::OptionVm;
 use crate::ui::model::AppModel;
 use crate::ui::theme::Tokens;
 use crate::ui::widgets::{banner, run_command};
 
 pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> AnyElement {
     let vm = settings_vm(model.read(cx).snapshot());
+    let current = model.read(cx).look();
+    let looks: Vec<OptionVm> = LookId::ALL
+        .into_iter()
+        .map(|look| OptionVm { label: look.name().to_owned(), note: None, selected: look == current, command: Command::SwitchLook(look) })
+        .collect();
     let toggle_model = model.clone();
     let toggle = vm.login_toggle.clone();
     let mut children = vec![Switch::new("login-switch")
@@ -27,6 +36,8 @@ pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> AnyElement {
         children.push(button(model, "login-approval-open", OPEN_LOGIN_ITEMS, vm.open_login_items.clone()).into_any_element());
     }
     children.extend([
+        subheading("Look", t),
+        segmented(model, "look", "Look", &looks),
         subheading("Latency", t),
         segmented(model, "latency", "Latency", &vm.latencies),
         muted(LATENCY_NOTE, t),

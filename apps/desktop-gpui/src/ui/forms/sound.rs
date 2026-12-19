@@ -74,7 +74,7 @@ impl Render for SoundForm {
                 volume,
                 subheading("Input", &t),
                 segmented(&self.model, "sound-input", "Mac input", &vm.inputs),
-                muted("As in System Settings > Sound: a pick here changes it for every app.", &t),
+                muted("Changes it for every app, as System Settings does.", &t),
             ],
         ))
     }

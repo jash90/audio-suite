@@ -1,6 +1,14 @@
-//! The P3 command-centre look: a title bar with search, the primary action
-//! and ⌘K; a sidebar of areas with problem counts; the area's list; an
-//! inspector for the selection; a status bar with the live numbers.
+//! The P3 command-centre look, the main one: a title bar with the primary
+//! action and ⌘K; a sidebar of areas with problem counts (Settings at its
+//! foot); the area's page; an inspector for a selected Activity line; a
+//! status bar that names only what is not the usual.
+//!
+//! Each thing is said once: the stream's state on the Stream page (and as
+//! one status-bar item), the driver in Activity and Settings, the live
+//! numbers behind the Stream page's Details. Controls set once (quality,
+//! media control, the stats log) live in Settings; everything is also in
+//! ⌘K.
+//!
 //! Keyboard first: J/K move, Space peeks, ↩ runs the primary action, ⌥↩
 //! the secondary, E marks done, ⌘1…⌘7 switch areas. Listen and Network
 //! show the shared forms (`ui::forms`); J/K and ↩ go to their lists.
@@ -72,6 +80,8 @@ pub struct CommandCentre {
     pub(crate) selected_device: Option<usize>,
     pub(crate) peek: bool,
     pub(crate) inspector: bool,
+    /// The Stream page's Details: the link's numbers.
+    pub(crate) stream_details: bool,
     pub(crate) list_focus: FocusHandle,
     pub(crate) search: Entity<InputState>,
     pub(crate) query: String,
@@ -122,6 +132,7 @@ impl CommandCentre {
             selected_device: None,
             peek: false,
             inspector: true,
+            stream_details: false,
             list_focus: cx.focus_handle(),
             search,
             query: String::new(),
@@ -295,7 +306,8 @@ impl CommandCentre {
                     .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(self.area.label())),
             )
             .child(div().flex_1())
-            .child(div().w(px(200.)).child(Input::new(&self.search).id("search").aria_label("Filter the list").small()))
+            // The filter filters Activity: it shows there only.
+            .when(self.area == Area::Activity, |d| d.child(div().w(px(200.)).child(Input::new(&self.search).id("search").aria_label("Filter the list").small())))
             .child(self.command_button("title-commands", format!("Commands {palette_keys}"), Command::OpenPalette).ghost())
             .child(
                 self.command_button("title-toggle", format!("{}  {toggle_keys}", f.send.toggle_label), f.send.toggle_command.clone())
@@ -309,7 +321,7 @@ impl CommandCentre {
 
     fn sidebar(&self, f: &Frame, cx: &mut Context<Self>) -> AnyElement {
         let t = &f.t;
-        let items = Area::ALL.into_iter().enumerate().map(|(i, area)| {
+        let item = |i: usize, area: Area| {
             let selected = area == self.area;
             let (count, worst) = f.feed.needs_look_in(area);
             let count = if area == Area::Activity { f.feed.needs_look() } else { count };
@@ -341,20 +353,11 @@ impl CommandCentre {
                     d.child(status_glyph(status, t, 11.)).child(div().text_size(px(12.)).child(count.to_string()))
                 })
                 .child(div().text_size(px(11.)).text_color(hsla(t.muted_text)).child(if i < 9 { keys } else { String::new() }))
-        });
-        let running: Vec<AnyElement> = {
-            let mut rows = Vec::new();
-            if f.send.running {
-                rows.push(self.running_row("running-send", f.send.status, &f.send.headline, t));
-            }
-            if f.bar.items[1].status != Some(Status::Off) {
-                rows.push(self.running_row("running-listen", Status::Progress, &format!("Listen: {}", f.bar.items[1].value), t));
-            }
-            if rows.is_empty() {
-                rows.push(div().px(px(18.)).text_color(hsla(t.muted_text)).text_size(px(12.)).child("Nothing running").into_any_element());
-            }
-            rows
         };
+        // Settings sits at the sidebar's foot, as in macOS apps; the rest
+        // keep their order (and their ⌘1…⌘7).
+        let items: Vec<_> = Area::ALL.into_iter().enumerate().filter(|(_, a)| *a != Area::Settings).map(|(i, a)| item(i, a)).collect();
+        let settings_at = Area::ALL.iter().position(|a| *a == Area::Settings).unwrap_or(Area::ALL.len() - 1);
         div()
             .id("sidebar")
             .role(Role::Navigation)
@@ -367,35 +370,19 @@ impl CommandCentre {
             .bg(hsla(t.side))
             .border_r_1()
             .border_color(hsla(t.line))
-            .child(div().id("areas").role(Role::TabList).aria_label("Areas").flex().flex_col().gap(px(1.)).children(items))
-            .child(div().mx(px(14.)).my(px(10.)).h(px(1.)).bg(hsla(t.line)))
-            .child(div().px(px(18.)).pb(px(4.)).text_size(px(11.)).text_color(hsla(t.muted_text)).child("RUNNING NOW"))
-            .children(running)
-            .child(div().flex_1())
             .child(
                 div()
-                    .px(px(14.))
-                    .text_size(px(11.))
-                    .text_color(hsla(t.muted_text))
-                    .child("↑↓ or J K to move · Space to peek · ↩ to act"),
+                    .id("areas")
+                    .role(Role::TabList)
+                    .aria_label("Areas")
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .children(items)
+                    .child(div().flex_1())
+                    .child(item(settings_at, Area::Settings)),
             )
-            .into_any_element()
-    }
-
-    fn running_row(&self, id: &str, status: Status, text: &str, t: &Tokens) -> AnyElement {
-        div()
-            .id(ElementId::Name(id.to_owned().into()))
-            .role(Role::Status)
-            .aria_label(SharedString::from(text.to_owned()))
-            .test_support()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(18.))
-            .py(px(3.))
-            .text_size(px(12.))
-            .child(status_glyph(status, t, 11.))
-            .child(div().truncate().child(text.to_owned()))
             .into_any_element()
     }
 
@@ -410,7 +397,21 @@ impl CommandCentre {
                 .child(div().text_color(hsla(t.muted_text)).child(label.to_owned()))
                 .child(div().child(value.to_owned()))
         };
-        let details_keys = shortcut_for(&Command::ToggleDetails).map(display).unwrap_or_default();
+        // Send always; the rest only when it is not the usual: listening,
+        // or the network wanting something. The driver is in Activity and
+        // Settings; the path and the live numbers on the Stream page's
+        // Details.
+        let shown: Vec<_> = f
+            .bar
+            .items
+            .iter()
+            .filter(|item| match item.label {
+                "Send" => true,
+                "Listen" => item.status != Some(Status::Off),
+                "Network" => matches!(item.status, Some(Status::Problem | Status::Attention)),
+                _ => false,
+            })
+            .collect();
         div()
             .id("status-bar")
             .role(Role::Group)
@@ -428,20 +429,8 @@ impl CommandCentre {
             .bg(hsla(t.side))
             .border_t_1()
             .border_color(hsla(t.line))
-            .children(f.bar.items.iter().map(|i| item(i.label, &i.value, i.status)))
-            .when(!f.bar.live.is_empty(), |d| d.child(div().w(px(1.)).h(px(14.)).bg(hsla(t.line))))
-            .children(f.bar.live.iter().map(|i| item(i.label, &i.value, None)))
+            .children(shown.into_iter().map(|i| item(i.label, &i.value, i.status)))
             .child(div().flex_1())
-            .child(
-                self.command_button("status-activity", "Activity", Command::Navigate(Area::Activity))
-                    .ghost()
-                    .toggled(self.area == Area::Activity),
-            )
-            .child(
-                self.command_button("status-inspector", format!("Inspector {details_keys}"), Command::ToggleDetails)
-                    .ghost()
-                    .toggled(self.inspector),
-            )
             .into_any_element()
     }
 }
@@ -452,7 +441,9 @@ impl Render for CommandCentre {
         let t = f.t;
         let list_focused = self.list_focus.is_focused(window);
         let main = self.main_panel(&f, list_focused, cx);
-        let inspector = self.inspector.then(|| self.inspector_panel(&f, cx));
+        // The inspector is for a selected Activity line (⌘I hides it).
+        let selected = self.area == Area::Activity && self.selected_event.is_some_and(|id| f.feed.get(id).is_some());
+        let inspector = (self.inspector && selected).then(|| self.inspector_panel(&f, cx));
         div()
             .id("command-centre")
             .size_full()

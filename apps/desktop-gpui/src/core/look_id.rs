@@ -44,7 +44,7 @@ impl LookId {
 
     pub fn name(self) -> &'static str {
         match self {
-            LookId::CommandCentre => "Command centre",
+            LookId::CommandCentre => "Standard",
             LookId::PlainList => "Plain list",
             LookId::Rack => "Rack",
         }

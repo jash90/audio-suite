@@ -8,7 +8,9 @@ use gpui::{div, prelude::*, px, AnyElement, App, Context, ElementId, Window};
 use super::{CommandCentre, Frame};
 use crate::core::command::{Area, Command};
 use crate::ui::forms;
-use crate::ui::theme::hsla;
+use crate::ui::forms::{segmented, subheading};
+use crate::ui::widgets::run_command;
+use gpui_kit::component::switch::Switch;
 
 impl CommandCentre {
     pub(crate) fn form_panel(&self, area: Area) -> AnyElement {
@@ -60,6 +62,40 @@ impl CommandCentre {
         self.network_form.update(cx, |f, cx| f.clear_row(cx));
     }
 
+    /// What the stream does, set once: quality, the phone's control of the
+    /// player, the stats log. (The Rack has its own knob and lever for the
+    /// first two, so this section is the command centre's.)
+    fn stream_settings(&self, f: &Frame) -> AnyElement {
+        let t = &f.t;
+        let send = &f.send;
+        let media_model = self.model.clone();
+        let stats_model = self.model.clone();
+        let media = send.media_control;
+        let stats_log = send.stats_log;
+        let mut children = vec![subheading("Stream", t)];
+        if !send.qualities.is_empty() {
+            children.push(segmented(&self.model, "quality", "Quality", &send.qualities));
+        }
+        children.push(
+            Switch::new("media-switch")
+                .checked(media)
+                .label("The phone controls this Mac's player")
+                .accessibility_label("The phone controls this Mac's player")
+                .on_click(move |checked, _, cx| run_command(&media_model, Command::SetMediaControl(*checked), cx))
+                .into_any_element(),
+        );
+        children.extend(send.media_note.clone().map(|n| forms::muted(n, t)));
+        children.push(
+            Switch::new("stats-log-switch")
+                .checked(stats_log)
+                .label("Write the stream's stats log")
+                .accessibility_label("Write the stream's stats log (from the next start)")
+                .on_click(move |checked, _, cx| run_command(&stats_model, Command::SetStatsLog(*checked), cx))
+                .into_any_element(),
+        );
+        div().id("stream-settings").flex().flex_col().gap(px(8.)).children(children).into_any_element()
+    }
+
     /// The area's forms, or `None` for an area without one yet.
     pub(crate) fn area_panel(&self, area: Area, f: &Frame, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = &f.t;
@@ -67,8 +103,9 @@ impl CommandCentre {
             Area::Apps => vec![self.apps_form.clone().into_any_element()],
             Area::Devices => vec![self.sound_form.clone().into_any_element(), forms::devices::render(&self.model, t, cx)],
             Area::Settings => {
-                let mut body = vec![self.driver_card(f), forms::settings::render(&self.model, t, cx)];
+                let mut body = vec![forms::settings::render(&self.model, t, cx), self.stream_settings(f)];
                 body.extend(forms::bt_idle::render(&self.model, t, cx));
+                body.push(div().pt(px(6.)).child(self.driver_card(f)).into_any_element());
                 body
             }
             _ => return None,
@@ -81,7 +118,6 @@ impl CommandCentre {
                 .gap(px(12.))
                 .p(px(16.))
                 .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD).child(area.label()))
-                .child(div().text_size(px(12.)).text_color(hsla(t.muted_text)).child(area.subtitle()))
                 .children(body)
                 .into_any_element(),
         )
