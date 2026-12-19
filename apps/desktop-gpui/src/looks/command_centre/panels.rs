@@ -135,7 +135,7 @@ impl CommandCentre {
         let id = event.id;
         let selected = self.selected_event == Some(id);
         // The selected line is open (Space closes and opens it again).
-        let peek = selected && !self.peek;
+        let peek = selected && !self.collapsed;
         div()
             .id(ElementId::Name(format!("event-{id}").into()))
             .role(Role::ListItem)
@@ -153,6 +153,7 @@ impl CommandCentre {
             .hover(|d| d.bg(hsla(t.hover)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.selected_event = Some(id);
+                this.collapsed = false;
                 this.area = Area::Activity;
                 window.focus(&this.list_focus, cx);
                 cx.notify();
@@ -457,14 +458,19 @@ impl CommandCentre {
     /// The two newest Activity lines, and the way to the rest.
     fn recent(&self, f: &Frame) -> AnyElement {
         let t = &f.t;
+        // `events()` is newest first; `order()` would put the worst first.
         let mut rows: Vec<AnyElement> = f
             .feed
-            .order()
-            .into_iter()
-            .filter_map(|id| f.feed.get(id))
+            .events()
+            .iter()
             .take(2)
-            .map(|e| {
+            .enumerate()
+            .map(|(i, e)| {
                 div()
+                    .id(ElementId::Name(format!("recent-{i}").into()))
+                    .role(Role::ListItem)
+                    .aria_label(SharedString::from(e.label()))
+                    .test_support()
                     .flex()
                     .items_center()
                     .gap(px(10.))

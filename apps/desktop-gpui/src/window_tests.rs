@@ -208,6 +208,9 @@ fn the_feed_lists_events_and_the_keys_work_on_it(cx: &mut TestAppContext) {
     assert!(!exists(cx, o.window, &opened), "Space closes it");
     cx.update_window(o.window, |_, window, cx| window.press("space", cx)).unwrap();
     assert!(exists(cx, o.window, &opened), "and opens it again");
+    cx.update_window(o.window, |_, window, cx| window.press("space", cx)).unwrap();
+    cx.update_window(o.window, |_, window, cx| window.press("escape", cx)).unwrap();
+    assert!(!exists(cx, o.window, &opened), "Escape after Space does not open the line again");
     cx.update_window(o.window, |_, window, cx| window.press("escape", cx)).unwrap();
     cx.update_window(o.window, |_, window, cx| window.press("escape", cx)).unwrap();
     assert!(!exists(cx, o.window, &opened), "nothing selected, nothing open");
@@ -225,6 +228,10 @@ fn the_sidebar_groups_the_areas_and_command_comma_opens_settings(cx: &mut TestAp
     for id in ["where-it-goes", "what-is-sent", "recent"] {
         assert!(exists(cx, o.window, id), "the Stream page's {id} group");
     }
+    // Recent is the newest lines, not the worst: a start comes before the
+    // older driver line that needs attention.
+    run(cx, &o.model, Command::StartSending);
+    assert_eq!(label(cx, o.window, "recent-0").as_deref(), Some("Sending started"));
     cx.update_window(o.window, |_, window, cx| window.press("cmd-,", cx)).unwrap();
     assert_eq!(label(cx, o.window, "title").as_deref(), Some("Settings"));
     assert!(exists(cx, o.window, "stream-settings"), "the stream's set-once switches are in Settings");

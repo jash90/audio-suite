@@ -11,7 +11,8 @@
 //! (quality, media control, the stats log) live in Settings; everything is
 //! also in ⌘K.
 //!
-//! Keyboard first: J/K move, Space opens a line, ↩ runs the primary action,
+//! Keyboard first: J/K move (the selected line opens), Space closes and
+//! opens it, ↩ runs the primary action,
 //! ⌥↩ the secondary, E marks done, ⌘1…⌘6 switch areas and ⌘, opens
 //! Settings. Listen and Network show the shared forms (`ui::forms`); J/K
 //! and ↩ go to their lists.
@@ -103,7 +104,9 @@ pub struct CommandCentre {
     pub(crate) selected_event: Option<u64>,
     /// The keyboard row in the Send area's device list.
     pub(crate) selected_device: Option<usize>,
-    pub(crate) peek: bool,
+    /// The selected Activity line is closed (Space); a newly selected
+    /// line opens.
+    pub(crate) collapsed: bool,
     /// The Stream page's Details: the link's numbers (⌘I).
     pub(crate) stream_details: bool,
     pub(crate) list_focus: FocusHandle,
@@ -154,7 +157,7 @@ impl CommandCentre {
             area: Area::Send,
             selected_event: None,
             selected_device: None,
-            peek: false,
+            collapsed: false,
             stream_details: false,
             list_focus: cx.focus_handle(),
             search,
@@ -220,7 +223,7 @@ impl CommandCentre {
             Command::Navigate(area) => {
                 self.clear_form_rows(cx);
                 self.area = *area;
-                self.peek = false;
+                self.collapsed = false;
                 window.focus(&self.list_focus, cx);
             }
             Command::ToggleDetails => self.stream_details = !self.stream_details,
@@ -229,7 +232,7 @@ impl CommandCentre {
                 if self.area != Area::Activity {
                     self.clear_form_rows(cx);
                     self.area = Area::Activity;
-                    self.peek = false;
+                    self.collapsed = false;
                 }
                 self.search.update(cx, |s, cx| s.focus(window, cx));
             }
@@ -244,11 +247,12 @@ impl CommandCentre {
                         let order = self.visible_events(&feed);
                         let at = self.selected_event.and_then(|id| order.iter().position(|o| *o == id));
                         self.selected_event = step_in(order.len(), at).map(|p| order[p]);
+                        self.collapsed = false;
                         self.area = Area::Activity;
                     }
                 }
             }
-            Command::Peek => self.peek = !self.peek && self.selected_event.is_some(),
+            Command::Peek => self.collapsed = !self.collapsed && self.selected_event.is_some(),
             Command::MarkDone => {
                 if let Some(id) = self.selected_event {
                     model.update(cx, |m, cx| m.toggle_done(id, cx));
@@ -271,14 +275,13 @@ impl CommandCentre {
                 }
             }
             Command::Cancel => {
-                if self.peek {
-                    self.peek = false;
-                } else if !self.query.is_empty() {
+                if !self.query.is_empty() {
                     self.query.clear();
                     self.search.update(cx, |s, cx| s.set_value("", window, cx));
                 } else {
                     self.selected_event = None;
                     self.selected_device = None;
+                    self.collapsed = false;
                     self.clear_form_rows(cx);
                 }
                 window.focus(&self.list_focus, cx);
