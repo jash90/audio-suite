@@ -1,22 +1,27 @@
-//! The P3 command-centre look, the main one: a title bar with the primary
-//! action and ⌘K; a sidebar of areas with problem counts (Settings at its
-//! foot); the area's page; an inspector for a selected Activity line; a
-//! status bar that names only what is not the usual.
+//! The Standard look, the main one, laid out like a Mac app: a sidebar of
+//! areas in groups (Audio, Connections, History) with an icon and the
+//! area's state or problem count, Settings at its foot; a title bar with
+//! the area's name, the stream's state and the primary action; the area's
+//! page in grouped rows. It opens on Stream.
 //!
-//! Each thing is said once: the stream's state on the Stream page (and as
-//! one status-bar item), the driver in Activity and Settings, the live
-//! numbers behind the Stream page's Details. Controls set once (quality,
-//! media control, the stats log) live in Settings; everything is also in
-//! ⌘K.
+//! Each thing is said once: the stream's state in the title bar (and as
+//! Stream's state in the sidebar), the driver in Activity and Settings, the
+//! live numbers behind the Stream page's Details (⌘I). An Activity line
+//! opens in place to show its detail and actions. Controls set once
+//! (quality, media control, the stats log) live in Settings; everything is
+//! also in ⌘K.
 //!
-//! Keyboard first: J/K move, Space peeks, ↩ runs the primary action, ⌥↩
-//! the secondary, E marks done, ⌘1…⌘7 switch areas. Listen and Network
-//! show the shared forms (`ui::forms`); J/K and ↩ go to their lists.
+//! Keyboard first: J/K move (the selected line opens), Space closes and
+//! opens it, ↩ runs the primary action,
+//! ⌥↩ the secondary, E marks done, ⌘1…⌘6 switch areas and ⌘, opens
+//! Settings. Listen and Network show the shared forms (`ui::forms`); J/K
+//! and ↩ go to their lists.
 
 mod areas;
 mod panels;
 
 use gpui::{div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, FocusHandle, Role, SharedString, Subscription, Window};
+use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
@@ -39,10 +44,31 @@ use crate::ui::model::{AppModel, ModelEvent};
 use crate::ui::theme::{hsla, tokens, Tokens};
 use crate::ui::widgets::{run_command, status_glyph};
 
-pub const SIDEBAR_WIDTH: f32 = 212.;
-pub const INSPECTOR_WIDTH: f32 = 344.;
-pub const TITLE_BAR_HEIGHT: f32 = 46.;
-pub const STATUS_BAR_HEIGHT: f32 = 30.;
+pub const SIDEBAR_WIDTH: f32 = 220.;
+pub const TITLE_BAR_HEIGHT: f32 = 50.;
+/// The page's column: grouped rows read best at about this width.
+pub const PAGE_WIDTH: f32 = 680.;
+
+/// The sidebar's groups, in order. `Area::ALL` keeps its own order (the
+/// palette, ⌘1…⌘6 and the other looks use it); Settings is at the foot.
+const GROUPS: [(&str, &[Area]); 3] = [
+    ("Audio", &[Area::Send, Area::Receive, Area::Apps]),
+    ("Connections", &[Area::Devices, Area::Network]),
+    ("History", &[Area::Activity]),
+];
+
+/// The area's icon (Lucide, ISC licence: `assets/icons/LICENSE-LUCIDE`).
+fn area_icon(area: Area) -> &'static [u8] {
+    match area {
+        Area::Send => include_bytes!("../../../assets/icons/audio-lines.svg"),
+        Area::Receive => include_bytes!("../../../assets/icons/headphones.svg"),
+        Area::Apps => include_bytes!("../../../assets/icons/layout-grid.svg"),
+        Area::Devices => include_bytes!("../../../assets/icons/bluetooth.svg"),
+        Area::Network => include_bytes!("../../../assets/icons/globe.svg"),
+        Area::Activity => include_bytes!("../../../assets/icons/list.svg"),
+        Area::Settings => include_bytes!("../../../assets/icons/settings.svg"),
+    }
+}
 
 pub struct CommandCentreLook;
 
@@ -78,9 +104,10 @@ pub struct CommandCentre {
     pub(crate) selected_event: Option<u64>,
     /// The keyboard row in the Send area's device list.
     pub(crate) selected_device: Option<usize>,
-    pub(crate) peek: bool,
-    pub(crate) inspector: bool,
-    /// The Stream page's Details: the link's numbers.
+    /// The selected Activity line is closed (Space); a newly selected
+    /// line opens.
+    pub(crate) collapsed: bool,
+    /// The Stream page's Details: the link's numbers (⌘I).
     pub(crate) stream_details: bool,
     pub(crate) list_focus: FocusHandle,
     pub(crate) search: Entity<InputState>,
@@ -127,11 +154,10 @@ impl CommandCentre {
         let apps_form = cx.new(|cx| AppsForm::new(model.clone(), crate::core::apps_area::NOTE, window, cx));
         Self {
             model,
-            area: Area::Activity,
+            area: Area::Send,
             selected_event: None,
             selected_device: None,
-            peek: false,
-            inspector: true,
+            collapsed: false,
             stream_details: false,
             list_focus: cx.focus_handle(),
             search,
@@ -197,16 +223,16 @@ impl CommandCentre {
             Command::Navigate(area) => {
                 self.clear_form_rows(cx);
                 self.area = *area;
-                self.peek = false;
+                self.collapsed = false;
                 window.focus(&self.list_focus, cx);
             }
-            Command::ToggleDetails => self.inspector = !self.inspector,
+            Command::ToggleDetails => self.stream_details = !self.stream_details,
             Command::FocusSearch => {
                 // The filter lives on Activity only, so `/` goes there first.
                 if self.area != Area::Activity {
                     self.clear_form_rows(cx);
                     self.area = Area::Activity;
-                    self.peek = false;
+                    self.collapsed = false;
                 }
                 self.search.update(cx, |s, cx| s.focus(window, cx));
             }
@@ -221,11 +247,12 @@ impl CommandCentre {
                         let order = self.visible_events(&feed);
                         let at = self.selected_event.and_then(|id| order.iter().position(|o| *o == id));
                         self.selected_event = step_in(order.len(), at).map(|p| order[p]);
+                        self.collapsed = false;
                         self.area = Area::Activity;
                     }
                 }
             }
-            Command::Peek => self.peek = !self.peek && self.selected_event.is_some(),
+            Command::Peek => self.collapsed = !self.collapsed && self.selected_event.is_some(),
             Command::MarkDone => {
                 if let Some(id) = self.selected_event {
                     model.update(cx, |m, cx| m.toggle_done(id, cx));
@@ -248,14 +275,13 @@ impl CommandCentre {
                 }
             }
             Command::Cancel => {
-                if self.peek {
-                    self.peek = false;
-                } else if !self.query.is_empty() {
+                if !self.query.is_empty() {
                     self.query.clear();
                     self.search.update(cx, |s, cx| s.set_value("", window, cx));
                 } else {
                     self.selected_event = None;
                     self.selected_device = None;
+                    self.collapsed = false;
                     self.clear_form_rows(cx);
                 }
                 window.focus(&self.list_focus, cx);
@@ -287,10 +313,20 @@ impl CommandCentre {
             .on_click(move |_, _, cx| run_command(&model, command.clone(), cx))
     }
 
+    /// The stream's state in a few words: the title bar's pill and Stream's
+    /// line in the sidebar.
+    fn send_state(f: &Frame) -> (String, Option<Status>) {
+        f.bar.items.iter().find(|i| i.label == "Send").map_or_else(
+            || ("Off".to_owned(), Some(Status::Off)),
+            |i| (if i.value == "Off" { "Not sending".to_owned() } else { i.value.clone() }, i.status),
+        )
+    }
+
     fn title_bar(&self, f: &Frame) -> AnyElement {
         let t = &f.t;
         let toggle_keys = shortcut_for(&Command::ToggleSending).map(display).unwrap_or_default();
         let palette_keys = shortcut_for(&Command::OpenPalette).map(display).unwrap_or_default();
+        let (state, status) = Self::send_state(f);
         div()
             .id("title-bar")
             .role(Role::Toolbar)
@@ -300,23 +336,41 @@ impl CommandCentre {
             .flex()
             .items_center()
             .gap(px(10.))
-            .px(px(14.))
-            .bg(hsla(t.side))
+            .px(px(18.))
+            .bg(hsla(t.window))
             .border_b_1()
             .border_color(hsla(t.line))
             .child(
                 div()
                     .id("title")
                     .role(Role::Heading)
+                    .aria_label(SharedString::from(self.area.label()))
+                    .test_support()
+                    .text_size(px(15.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(self.area.label()),
+            )
+            .child(
+                div()
+                    .id("state-pill")
+                    .role(Role::Status)
+                    .aria_label(SharedString::from(format!("Stream: {state}")))
+                    .test_support()
                     .flex()
+                    .items_center()
                     .gap(px(6.))
-                    .child(div().text_color(hsla(t.muted_text)).child("Audio Suite /"))
-                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(self.area.label())),
+                    .h(px(22.))
+                    .px(px(9.))
+                    .rounded(px(11.))
+                    .bg(hsla(t.surface))
+                    .text_size(px(11.))
+                    .when_some(status, |d, s| d.child(status_glyph(s, t, 9.)))
+                    .child(state),
             )
             .child(div().flex_1())
             // The filter filters Activity: it shows there only.
             .when(self.area == Area::Activity, |d| d.child(div().w(px(200.)).child(Input::new(&self.search).id("search").aria_label("Filter the list").small())))
-            .child(self.command_button("title-commands", format!("Commands {palette_keys}"), Command::OpenPalette).ghost())
+            .child(self.command_button("title-commands", palette_keys, Command::OpenPalette).ghost().accessibility_label("Commands"))
             .child(
                 self.command_button("title-toggle", format!("{}  {toggle_keys}", f.send.toggle_label), f.send.toggle_command.clone())
                     .primary()
@@ -327,45 +381,84 @@ impl CommandCentre {
             .into_any_element()
     }
 
+    /// What a sidebar item says on its right: a problem count first, else
+    /// the area's state where it has one.
+    fn nav_state(&self, area: Area, f: &Frame) -> (Option<Status>, String) {
+        let (count, worst) = f.feed.needs_look_in(area);
+        let (count, worst) = if area == Area::Activity {
+            (f.feed.needs_look(), [Status::Problem, Status::Attention].into_iter().find(|s| f.feed.open_count(*s) > 0))
+        } else {
+            (count, worst)
+        };
+        if let Some(status) = worst.filter(|_| count > 0) {
+            return (Some(status), count.to_string());
+        }
+        let item = |label: &str| f.bar.items.iter().find(|i| i.label == label);
+        match area {
+            Area::Send => (None, item("Send").map(|i| i.value.clone()).unwrap_or_default()),
+            Area::Receive => (None, item("Listen").map(|i| i.value.clone()).unwrap_or_default()),
+            Area::Network => match item("Network").and_then(|i| i.status) {
+                Some(s @ (Status::Problem | Status::Attention)) => (Some(s), String::new()),
+                _ => (None, String::new()),
+            },
+            Area::Settings => (None, shortcut_for(&Command::Navigate(Area::Settings)).map(display).unwrap_or_default()),
+            _ => (None, String::new()),
+        }
+    }
+
+    fn nav_item(&self, area: Area, f: &Frame, cx: &mut Context<Self>) -> AnyElement {
+        let t = &f.t;
+        let selected = area == self.area;
+        let (status, right) = self.nav_state(area, f);
+        let label = match (status, right.is_empty()) {
+            (Some(_), false) => format!("{}, {}", area.label(), crate::core::activity::needs_look_label(right.parse().unwrap_or(0))),
+            (None, false) if area != Area::Settings => format!("{}, {right}", area.label()),
+            _ => area.label().to_owned(),
+        };
+        div()
+            .id(ElementId::Name(format!("nav-{}", area.label().to_lowercase()).into()))
+            .role(Role::Tab)
+            .aria_label(SharedString::from(label))
+            .aria_selected(selected)
+            .test_support()
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .h(px(30.))
+            .px(px(10.))
+            .mx(px(8.))
+            .rounded(px(7.))
+            .when(selected, |d| d.bg(hsla(t.selection)))
+            .when(!selected, |d| d.hover(|d| d.bg(hsla(t.hover))))
+            .on_click(cx.listener(move |this, _, _, cx| run_command(&this.model, Command::Navigate(area), cx)))
+            .child(Icon::default().data(area_icon(area)).size(px(15.)).text_color(hsla(if selected { t.text } else { t.muted_text })))
+            .child(div().flex_1().child(area.label()))
+            .when_some(status, |d, s| d.child(status_glyph(s, t, 10.)))
+            .when(!right.is_empty(), |d| d.child(div().text_size(px(11.)).text_color(hsla(t.muted_text)).child(right)))
+            .into_any_element()
+    }
+
     fn sidebar(&self, f: &Frame, cx: &mut Context<Self>) -> AnyElement {
         let t = &f.t;
-        let item = |i: usize, area: Area| {
-            let selected = area == self.area;
-            let (count, worst) = f.feed.needs_look_in(area);
-            let count = if area == Area::Activity { f.feed.needs_look() } else { count };
-            let worst = if area == Area::Activity {
-                [Status::Problem, Status::Attention].into_iter().find(|s| f.feed.open_count(*s) > 0)
-            } else {
-                worst
-            };
-            let keys = shortcut_for(&Command::Navigate(area)).map(display).unwrap_or_default();
-            let label = if count > 0 { format!("{}, {}", area.label(), crate::core::activity::needs_look_label(count)) } else { area.label().to_owned() };
-            div()
-                .id(ElementId::Name(format!("nav-{}", area.label().to_lowercase()).into()))
-                .role(Role::Tab)
-                .aria_label(SharedString::from(label))
-                .aria_selected(selected)
-                .test_support()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(10.))
-                .py(px(6.))
-                .mx(px(8.))
-                .rounded(px(6.))
-                .when(selected, |d| d.bg(hsla(t.selection)))
-                .hover(|d| d.bg(hsla(t.hover)))
-                .on_click(cx.listener(move |this, _, _, cx| run_command(&this.model, Command::Navigate(area), cx)))
-                .child(div().flex_1().when(!area.available(), |d| d.text_color(hsla(t.muted_text))).child(area.label()))
-                .when_some(worst.filter(|_| count > 0), |d, status| {
-                    d.child(status_glyph(status, t, 11.)).child(div().text_size(px(12.)).child(count.to_string()))
-                })
-                .child(div().text_size(px(11.)).text_color(hsla(t.muted_text)).child(if i < 9 { keys } else { String::new() }))
-        };
-        // Settings sits at the sidebar's foot, as in macOS apps; the rest
-        // keep their order (and their ⌘1…⌘7).
-        let items: Vec<_> = Area::ALL.into_iter().enumerate().filter(|(_, a)| *a != Area::Settings).map(|(i, a)| item(i, a)).collect();
-        let settings_at = Area::ALL.iter().position(|a| *a == Area::Settings).unwrap_or(Area::ALL.len() - 1);
+        let mut items: Vec<AnyElement> = Vec::new();
+        for (name, areas) in GROUPS {
+            items.push(
+                div()
+                    .id(ElementId::Name(format!("nav-group-{}", name.to_lowercase()).into()))
+                    .role(Role::Heading)
+                    .aria_label(name)
+                    .test_support()
+                    .px(px(18.))
+                    .pt(px(12.))
+                    .pb(px(4.))
+                    .text_size(px(11.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(hsla(t.muted_text))
+                    .child(name)
+                    .into_any_element(),
+            );
+            items.extend(areas.iter().map(|a| self.nav_item(*a, f, cx)));
+        }
         div()
             .id("sidebar")
             .role(Role::Navigation)
@@ -374,7 +467,7 @@ impl CommandCentre {
             .flex_none()
             .flex()
             .flex_col()
-            .py(px(8.))
+            .pb(px(10.))
             .bg(hsla(t.side))
             .border_r_1()
             .border_color(hsla(t.line))
@@ -389,56 +482,8 @@ impl CommandCentre {
                     .gap(px(1.))
                     .children(items)
                     .child(div().flex_1())
-                    .child(item(settings_at, Area::Settings)),
+                    .child(self.nav_item(Area::Settings, f, cx)),
             )
-            .into_any_element()
-    }
-
-    fn status_bar(&self, f: &Frame) -> AnyElement {
-        let t = &f.t;
-        let item = |label: &str, value: &str, status: Option<Status>| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .when_some(status, |d, s| d.child(status_glyph(s, t, 10.)))
-                .child(div().text_color(hsla(t.muted_text)).child(label.to_owned()))
-                .child(div().child(value.to_owned()))
-        };
-        // Send always; the rest only when it is not the usual: listening,
-        // or the network wanting something. The driver is in Activity and
-        // Settings; the path and the live numbers on the Stream page's
-        // Details.
-        let shown: Vec<_> = f
-            .bar
-            .items
-            .iter()
-            .filter(|item| match item.label {
-                "Send" => true,
-                "Listen" => item.status != Some(Status::Off),
-                "Network" => matches!(item.status, Some(Status::Problem | Status::Attention)),
-                _ => false,
-            })
-            .collect();
-        div()
-            .id("status-bar")
-            .role(Role::Group)
-            .aria_label(SharedString::from(
-                f.bar.items.iter().map(|i| format!("{} {}", i.label, i.value)).collect::<Vec<_>>().join(", "),
-            ))
-            .test_support()
-            .h(px(STATUS_BAR_HEIGHT))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(14.))
-            .px(px(14.))
-            .text_size(px(11.))
-            .bg(hsla(t.side))
-            .border_t_1()
-            .border_color(hsla(t.line))
-            .children(shown.into_iter().map(|i| item(i.label, &i.value, i.status)))
-            .child(div().flex_1())
             .into_any_element()
     }
 }
@@ -449,22 +494,19 @@ impl Render for CommandCentre {
         let t = f.t;
         let list_focused = self.list_focus.is_focused(window);
         let main = self.main_panel(&f, list_focused, cx);
-        // The inspector is for a selected Activity line (⌘I hides it).
-        let selected = self.area == Area::Activity && self.selected_event.is_some_and(|id| f.feed.get(id).is_some());
-        let inspector = (self.inspector && selected).then(|| self.inspector_panel(&f, cx));
         div()
             .id("command-centre")
             .size_full()
             .flex()
-            .flex_col()
             .bg(hsla(t.window))
-            .child(self.title_bar(&f))
+            .child(self.sidebar(&f, cx))
             .child(
                 div()
                     .flex_1()
-                    .min_h_0()
+                    .min_w_0()
                     .flex()
-                    .child(self.sidebar(&f, cx))
+                    .flex_col()
+                    .child(self.title_bar(&f))
                     .child(
                         div()
                             .id("main-list")
@@ -474,13 +516,11 @@ impl Render for CommandCentre {
                             .key_context("AudioSuiteList")
                             .track_focus(&self.list_focus)
                             .flex_1()
-                            .min_w_0()
+                            .min_h_0()
                             .overflow_y_scroll()
                             .when(list_focused, |d| d.border_1().border_color(hsla(t.focus)))
-                            .child(main),
-                    )
-                    .children(inspector),
+                            .child(div().w_full().max_w(px(PAGE_WIDTH)).mx_auto().child(main)),
+                    ),
             )
-            .child(self.status_bar(&f))
     }
 }

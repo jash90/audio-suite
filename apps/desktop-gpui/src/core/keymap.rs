@@ -37,7 +37,7 @@ const fn bind(keys: &'static str, command: Command, scope: KeyScope) -> KeyBindi
 
 /// Every shortcut. ⌘↩ is Start/Stop sending everywhere (one shortcut, one
 /// meaning), so a row's secondary action sits on ⌥↩.
-pub const KEYMAP: [KeyBindingSpec; 24] = [
+pub const KEYMAP: [KeyBindingSpec; 25] = [
     bind("cmd-k", Command::OpenPalette, KeyScope::Window),
     bind("cmd-enter", Command::ToggleSending, KeyScope::Window),
     bind("cmd-m", Command::ToggleMute, KeyScope::Window),
@@ -50,6 +50,8 @@ pub const KEYMAP: [KeyBindingSpec; 24] = [
     bind("cmd-4", Command::Navigate(Area::Apps), KeyScope::Window),
     bind("cmd-5", Command::Navigate(Area::Devices), KeyScope::Window),
     bind("cmd-6", Command::Navigate(Area::Network), KeyScope::Window),
+    // ⌘, opens Settings, as in every Mac app; ⌘7 still does.
+    bind("cmd-,", Command::Navigate(Area::Settings), KeyScope::Window),
     bind("cmd-7", Command::Navigate(Area::Settings), KeyScope::Window),
     bind("cmd-r", Command::RefreshDevices, KeyScope::Window),
     bind("alt-enter", Command::RunSecondary, KeyScope::Window),
@@ -145,10 +147,12 @@ mod tests {
     }
 
     #[test]
-    fn every_area_has_its_number() {
+    fn every_area_has_its_number_and_settings_has_command_comma() {
         for (i, area) in Area::ALL.iter().enumerate() {
-            assert_eq!(shortcut_for(&Command::Navigate(*area)), Some(["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7"][i]));
+            assert_eq!(shortcut_for(&Command::Navigate(*area)), Some(["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-,"][i]));
         }
+        assert!(KEYMAP.iter().any(|b| b.keys == "cmd-7" && b.command == Command::Navigate(Area::Settings)), "⌘7 still opens Settings");
+        assert_eq!(display("cmd-,"), "⌘,");
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! The command centre's list and inspector, per area.
+//! The Standard look's pages: Activity with lines that open in place, the
+//! Stream page in grouped rows, and the areas without a form of their own.
 
 use gpui::{div, prelude::*, px, AnyElement, Context, ElementId, Role, SharedString};
 use gpui_kit::component::button::ButtonVariants as _;
@@ -8,7 +9,7 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::TestSupportExt as _;
 
-use super::{CommandCentre, Frame, INSPECTOR_WIDTH};
+use super::{CommandCentre, Frame};
 use crate::core::activity::ActivityEvent;
 use crate::core::command::{Area, Command};
 use crate::core::fallback::fallback_sections;
@@ -36,6 +37,41 @@ fn muted(text: impl Into<SharedString>, t: &Tokens) -> AnyElement {
     div().text_size(px(12.)).text_color(hsla(t.muted_text)).child(text.into()).into_any_element()
 }
 
+/// A titled group of rows on one rounded surface, a line between rows: the
+/// Standard look's form layout (System Settings' grouped rows).
+pub(crate) fn group(id: &str, title: Option<&str>, rows: Vec<AnyElement>, t: &Tokens) -> AnyElement {
+    let n = rows.len();
+    div()
+        .id(ElementId::Name(id.to_owned().into()))
+        .role(Role::Group)
+        .aria_label(SharedString::from(title.unwrap_or(id).to_owned()))
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .when_some(title, |d, title| {
+            d.child(div().pl(px(12.)).text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(t.muted_text)).child(title.to_owned()))
+        })
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(hsla(t.line))
+                .bg(hsla(t.surface))
+                .children(rows.into_iter().enumerate().map(|(i, row)| {
+                    div().px(px(14.)).py(px(10.)).when(i + 1 < n, |d| d.border_b_1().border_color(hsla(t.line))).child(row)
+                })),
+        )
+        .into_any_element()
+}
+
+/// A row: its name on the left, its control on the right.
+pub(crate) fn labelled(label: impl IntoElement, control: impl IntoElement) -> AnyElement {
+    div().flex().items_center().gap(px(12.)).child(div().flex_1().min_w_0().child(label)).child(control).into_any_element()
+}
+
 fn event_label(event: &ActivityEvent) -> SharedString {
     let done = if event.done { " (done)" } else { "" };
     format!("{}: {}{done}", event.status.label(), event.label()).into()
@@ -55,30 +91,6 @@ impl CommandCentre {
                 None => self.later_panel(other, f, cx),
             },
         }
-    }
-
-    /// The selected Activity line in full (the render shows the inspector
-    /// only while one is selected).
-    pub(crate) fn inspector_panel(&self, f: &Frame, _cx: &mut Context<Self>) -> AnyElement {
-        let t = &f.t;
-        let body = match self.selected_event.and_then(|id| f.feed.get(id)) {
-            Some(event) => self.event_inspector(event, f),
-            None => div().into_any_element(),
-        };
-        div()
-            .id("inspector")
-            .role(Role::Complementary)
-            .aria_label("Inspector")
-            .test_support()
-            .w(px(INSPECTOR_WIDTH))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .bg(hsla(t.inspector))
-            .border_l_1()
-            .border_color(hsla(t.line))
-            .child(div().id("inspector-scroll").flex_1().overflow_y_scroll().px(px(16.)).pb(px(12.)).child(body))
-            .into_any_element()
     }
 
     fn activity_list(&self, f: &Frame, list_focused: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -122,7 +134,8 @@ impl CommandCentre {
         let t = &f.t;
         let id = event.id;
         let selected = self.selected_event == Some(id);
-        let peek = selected && self.peek;
+        // The selected line is open (Space closes and opens it again).
+        let peek = selected && !self.collapsed;
         div()
             .id(ElementId::Name(format!("event-{id}").into()))
             .role(Role::ListItem)
@@ -140,6 +153,7 @@ impl CommandCentre {
             .hover(|d| d.bg(hsla(t.hover)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.selected_event = Some(id);
+                this.collapsed = false;
                 this.area = Area::Activity;
                 window.focus(&this.list_focus, cx);
                 cx.notify();
@@ -194,33 +208,10 @@ impl CommandCentre {
         .into_any_element()
     }
 
-    fn event_inspector(&self, event: &ActivityEvent, f: &Frame) -> AnyElement {
-        let t = &f.t;
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(heading(event.area.label(), t))
-            .child(div().flex().items_center().gap(px(8.)).child(status_glyph(event.status, t, 14.)).child(muted(event.status.label(), t)))
-            .child(
-                div()
-                    .id("inspector-title")
-                    .role(Role::Heading)
-                    .aria_label(SharedString::from(event.label()))
-                    .test_support()
-                    .text_size(px(15.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(event.label()),
-            )
-            .child(div().child(event.detail.clone()))
-            .child(self.event_actions(event, "inspector"))
-            .into_any_element()
-    }
-
     fn send_panel(&self, f: &Frame, list_focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = &f.t;
         let send = &f.send;
-        let mut col = div().flex().flex_col().gap(px(10.)).p(px(16.));
+        let mut col = div().flex().flex_col().gap(px(18.)).px(px(20.)).py(px(22.));
         col = col.child(
             div()
                 .flex()
@@ -250,16 +241,14 @@ impl CommandCentre {
                                 .child(send.headline.clone()),
                         )
                         .child(muted(send.detail.clone(), t)),
-                )
-                // The toggle is not repeated here: the title bar always has
-                // it (with its key), and a long label ("Switch back to ...")
-                // does not fit beside the headline.
+                ),
+            // The toggle is not repeated here: the title bar always has it.
         );
         if let Some(auto) = &send.automatic {
             let mut card = div()
                 .id("automatic")
                 .role(Role::Group)
-                .aria_label(SharedString::from(format!("Automatic streaming. {}", auto.output_line)))
+                .aria_label(SharedString::from(format!("Start by itself. {}", auto.output_line)))
                 .test_support()
                 .flex()
                 .items_center()
@@ -289,7 +278,7 @@ impl CommandCentre {
         }
         col = col.children(crate::ui::forms::now_playing::render(&self.model, t, cx));
         if let Some(note) = &send.follow_note {
-            col = col.child(banner("follow-note", Status::Attention, "Automatic streaming is not running", note.clone(), t));
+            col = col.child(banner("follow-note", Status::Attention, "Start by itself cannot run", note.clone(), t));
         }
         if let Some(problem) = &send.problem {
             col = col.child(banner("send-problem", Status::Problem, problem.clone(), "It resumes when the phone answers: same Wi-Fi or Tailscale.", t));
@@ -302,7 +291,45 @@ impl CommandCentre {
         if f.driver.status == Status::Problem {
             col = col.child(self.driver_card(f));
         }
-        col = col.child(heading("Send from", t));
+        col = col.child(self.where_it_goes(f));
+        col = col.child(self.what_is_sent(f, list_focused, cx));
+        col = col.children(self.stream_details_group(f, cx));
+        col = col.child(self.recent(f));
+        col.into_any_element()
+    }
+
+    /// Where to and how loud.
+    fn where_it_goes(&self, f: &Frame) -> AnyElement {
+        let t = &f.t;
+        let send = &f.send;
+        let mute_keys = shortcut_for(&Command::ToggleMute).map(display).unwrap_or_default();
+        let mut rows = Vec::new();
+        if !send.receivers.is_empty() {
+            rows.push(labelled("Stream to", segmented(&self.model, "receiver", "Stream to", &send.receivers)));
+        }
+        rows.push(labelled(
+            "Volume",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(div().w(px(200.)).child(Slider::new(&self.volume).accessibility_label("Send volume")))
+                .child(div().w(px(40.)).text_color(hsla(t.muted_text)).child(format!("{} %", send.volume_percent)))
+                .child(
+                    self.command_button("mute", if send.muted { "Unmute" } else { "Mute" }, Command::ToggleMute)
+                        .ghost()
+                        .toggled(send.muted)
+                        .disabled(!send.can_mute)
+                        .accessibility_label(SharedString::from(format!("{} ({mute_keys})", if send.muted { "Unmute" } else { "Mute" }))),
+                ),
+        ));
+        group("where-it-goes", Some("Where the sound goes"), rows, t)
+    }
+
+    /// What is sent: the input, Start by itself, the phone's mic.
+    fn what_is_sent(&self, f: &Frame, list_focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = &f.t;
+        let send = &f.send;
         let output_start = send.output_start;
         let has_outputs = output_start < send.devices.len();
         let devices = send.devices.iter().enumerate().flat_map(|(i, option)| {
@@ -317,8 +344,8 @@ impl CommandCentre {
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .px(px(10.))
-                .py(px(7.))
+                .px(px(8.))
+                .py(px(6.))
                 .rounded(px(6.))
                 .when(option.selected, |d| d.bg(hsla(t.selection)))
                 .when(keyboard && list_focused, |d| d.border_1().border_color(hsla(t.focus)))
@@ -336,48 +363,29 @@ impl CommandCentre {
                 _ => None,
             };
             let group = group.map(|(id, text)| {
-                div().id(id).role(Role::Heading).aria_label(text).test_support().pt(px(6.)).child(muted(text, t)).into_any_element()
+                div().id(id).role(Role::Heading).aria_label(text).test_support().pt(px(4.)).child(muted(text, t)).into_any_element()
             });
             group.into_iter().chain([row.into_any_element()])
         });
-        col = col.child(div().id("devices").role(Role::RadioGroup).aria_label("Send from").flex().flex_col().children(devices));
-        col = col.child(self.stream_controls(f, cx));
-        col.into_any_element()
-    }
-
-    /// Where to, how loud, automatic mode; the phone's mic while it talks;
-    /// the link's numbers behind Details. Quality, media control and the
-    /// stats log are set once: they are in Settings.
-    fn stream_controls(&self, f: &Frame, cx: &mut Context<Self>) -> AnyElement {
-        let t = &f.t;
-        let send = &f.send;
-        let mute_keys = shortcut_for(&Command::ToggleMute).map(display).unwrap_or_default();
-        let mut col = div().flex().flex_col();
-        if !send.receivers.is_empty() {
-            col = col.child(heading("Stream to", t)).child(segmented(&self.model, "receiver", "Stream to", &send.receivers));
-        }
-        col = col.child(heading("Volume", t)).child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(div().flex_1().child(Slider::new(&self.volume).accessibility_label("Send volume")))
-                .child(div().w(px(40.)).child(format!("{} %", send.volume_percent)))
-                .child(
-                    self.command_button("mute", if send.muted { "Unmute" } else { "Mute" }, Command::ToggleMute)
-                        .ghost()
-                        .toggled(send.muted)
-                        .disabled(!send.can_mute)
-                        .accessibility_label(SharedString::from(format!("{} ({mute_keys})", if send.muted { "Unmute" } else { "Mute" }))),
-                ),
-        );
+        let mut rows = vec![div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child("Send from")
+            .child(div().id("devices").role(Role::RadioGroup).aria_label("Send from").flex().flex_col().children(devices))
+            .into_any_element()];
         if send.follow_supported {
             let model = self.model.clone();
-            col = col.child(div().pt(px(12.)).child(
+            rows.push(labelled(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child("Start by itself")
+                    .child(muted("Sends while the Mac's output is iPhone (Mac Audio Bridge).", t)),
                 Switch::new("follow-switch")
                     .checked(send.follow_on)
-                    .label("Stream automatically when the output is iPhone")
-                    .accessibility_label("Stream automatically when the Mac's output is iPhone (Mac Audio Bridge)")
+                    .accessibility_label("Start by itself: send while the Mac's output is iPhone (Mac Audio Bridge)")
                     .on_click(move |checked, _, cx| run_command(&model, Command::SetFollowOutput(*checked), cx)),
             ));
         }
@@ -386,7 +394,7 @@ impl CommandCentre {
                 Some(note) => format!("{}. {note}", mic.text),
                 None => mic.text.clone(),
             };
-            col = col.child(heading("Talk through iPhone", t)).child(
+            rows.push(
                 div()
                     .id("mic")
                     .role(Role::Status)
@@ -394,41 +402,95 @@ impl CommandCentre {
                     .test_support()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(px(4.))
+                    .child("Talk through iPhone")
                     .child(div().flex().items_center().gap(px(8.)).child(status_glyph(mic.status, t, 11.)).child(mic.text.clone()))
                     .children(mic.note.clone().map(|n| muted(n, t)))
-                    .child(self.mic_meter.clone()),
+                    .child(self.mic_meter.clone())
+                    .into_any_element(),
             );
         }
-        // The link's numbers: for a closer look, while sending.
-        if !send.stats.is_empty() {
-            let open = self.stream_details;
-            col = col.child(
-                div().pt(px(12.)).child(
-                    gpui_kit::component::button::Button::new("stream-details")
-                        .label(if open { "Hide details" } else { "Show details" })
-                        .ghost()
-                        .small()
-                        .toggled(open)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.stream_details = !this.stream_details;
-                            cx.notify();
-                        })),
-                ),
-            );
-            if open {
-                let mut rows: Vec<AnyElement> = send
-                    .stats
-                    .iter()
-                    .map(|s| div().flex().py(px(2.)).child(div().w(px(90.)).child(muted(s.label, t))).child(s.value.clone()).into_any_element())
-                    .collect();
-                rows.extend(f.bar.items.iter().filter(|i| i.label == "Path").map(|i| {
-                    div().flex().py(px(2.)).child(div().w(px(90.)).child(muted("Path", t))).child(i.value.clone()).into_any_element()
-                }));
-                col = col.child(div().id("stream-stats").role(Role::Group).aria_label("Link").test_support().flex().flex_col().pt(px(6.)).children(rows));
-            }
+        group("what-is-sent", Some("What is sent"), rows, t)
+    }
+
+    /// The link's numbers, behind Details (⌘I): for a closer look while
+    /// sending. Nothing to show while stopped.
+    fn stream_details_group(&self, f: &Frame, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = &f.t;
+        let send = &f.send;
+        if send.stats.is_empty() {
+            return None;
         }
-        col.into_any_element()
+        let open = self.stream_details;
+        let keys = shortcut_for(&Command::ToggleDetails).map(display).unwrap_or_default();
+        let mut rows = vec![div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(div().flex_1().child("Details"))
+            .child(muted(keys, t))
+            .child(
+                gpui_kit::component::button::Button::new("stream-details")
+                    .label(if open { "Hide details" } else { "Show details" })
+                    .ghost()
+                    .small()
+                    .toggled(open)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.stream_details = !this.stream_details;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()];
+        if open {
+            let mut stats: Vec<AnyElement> = send
+                .stats
+                .iter()
+                .map(|s| div().flex().py(px(2.)).child(div().w(px(110.)).child(muted(s.label, t))).child(s.value.clone()).into_any_element())
+                .collect();
+            stats.extend(f.bar.items.iter().filter(|i| i.label == "Path").map(|i| {
+                div().flex().py(px(2.)).child(div().w(px(110.)).child(muted("Path", t))).child(i.value.clone()).into_any_element()
+            }));
+            rows.push(div().id("stream-stats").role(Role::Group).aria_label("Link").test_support().flex().flex_col().children(stats).into_any_element());
+        }
+        Some(group("stream-details-group", None, rows, t))
+    }
+
+    /// The two newest Activity lines, and the way to the rest.
+    fn recent(&self, f: &Frame) -> AnyElement {
+        let t = &f.t;
+        // `events()` is newest first; `order()` would put the worst first.
+        let mut rows: Vec<AnyElement> = f
+            .feed
+            .events()
+            .iter()
+            .take(2)
+            .enumerate()
+            .map(|(i, e)| {
+                div()
+                    .id(ElementId::Name(format!("recent-{i}").into()))
+                    .role(Role::ListItem)
+                    .aria_label(SharedString::from(e.label()))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(status_glyph(e.status, t, 11.))
+                    .child(div().flex_1().min_w_0().truncate().child(e.label()))
+                    .child(muted(e.area.label(), t))
+                    .into_any_element()
+            })
+            .collect();
+        if rows.is_empty() {
+            rows.push(muted("Nothing yet.", t));
+        }
+        rows.push(
+            div()
+                .flex()
+                .child(div().flex_1())
+                .child(self.command_button("recent-all", "All activity", Command::Navigate(Area::Activity)).ghost())
+                .into_any_element(),
+        );
+        group("recent", Some("Recent"), rows, t)
     }
 
     pub(crate) fn driver_card(&self, f: &Frame) -> AnyElement {

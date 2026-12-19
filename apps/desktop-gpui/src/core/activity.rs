@@ -354,7 +354,7 @@ fn diff(previous: Option<&Snapshot>, next: &Snapshot) -> Vec<Draft> {
     if let Some(note) = &next.ui.sender.follow_note {
         if note_before.as_ref() != Some(note) {
             out.push(
-                draft(Status::Attention, Area::Send, "Automatic streaming is not running", note.clone())
+                draft(Status::Attention, Area::Send, "Start by itself cannot run", note.clone())
                     .key("follow-note")
                     .primary("Show stream", Command::Navigate(Area::Send)),
             );
