@@ -1,12 +1,13 @@
 //! The Settings area beyond the driver: launch at login, the latency a
-//! receiver starts with, and "Disconnect idle Bluetooth headphones" (with
-//! its status line, which the menu-bar menu shows too). Its actions,
-//! palette entries, view model and list-fallback rows.
+//! receiver starts with, "Disconnect idle Bluetooth headphones" (with its
+//! status line, which the menu-bar menu shows too), logs and updates. Its
+//! actions, palette entries, view model and list-fallback rows.
 
 use crate::core::command::{entry, Area, Command, PaletteEntry};
 use crate::core::fallback::{FallbackRow, FallbackSection};
 use crate::core::status::Status;
 use crate::core::view_model::{OptionVm, Snapshot};
+use suite_desktop_core::updater::UpdateState;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PreferenceAction {
@@ -22,6 +23,10 @@ pub enum PreferenceAction {
     SetDiagnosticLogs(bool),
     /// A ZIP of the logs in the Downloads folder, shown in Finder.
     ExportLogs,
+    /// Looks for a newer Audio Suite on GitHub now.
+    CheckForUpdates,
+    /// Downloads, checks and installs the newer version, then restarts.
+    InstallUpdate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -32,16 +37,20 @@ pub enum PreferenceActionKind {
     SetBtIdle,
     SetDiagnosticLogs,
     ExportLogs,
+    CheckForUpdates,
+    InstallUpdate,
 }
 
 impl PreferenceActionKind {
-    pub const ALL: [PreferenceActionKind; 6] = [
+    pub const ALL: [PreferenceActionKind; 8] = [
         PreferenceActionKind::SetLaunchAtLogin,
         PreferenceActionKind::OpenLoginItems,
         PreferenceActionKind::SetLatency,
         PreferenceActionKind::SetBtIdle,
         PreferenceActionKind::SetDiagnosticLogs,
         PreferenceActionKind::ExportLogs,
+        PreferenceActionKind::CheckForUpdates,
+        PreferenceActionKind::InstallUpdate,
     ];
 }
 
@@ -58,6 +67,8 @@ impl PreferenceAction {
             PreferenceAction::SetBtIdle { .. } => PreferenceActionKind::SetBtIdle,
             PreferenceAction::SetDiagnosticLogs(_) => PreferenceActionKind::SetDiagnosticLogs,
             PreferenceAction::ExportLogs => PreferenceActionKind::ExportLogs,
+            PreferenceAction::CheckForUpdates => PreferenceActionKind::CheckForUpdates,
+            PreferenceAction::InstallUpdate => PreferenceActionKind::InstallUpdate,
         }
     }
 
@@ -74,11 +85,14 @@ impl PreferenceAction {
             PreferenceAction::SetDiagnosticLogs(true) => "Detailed logs: turn on".into(),
             PreferenceAction::SetDiagnosticLogs(false) => "Detailed logs: turn off".into(),
             PreferenceAction::ExportLogs => EXPORT_LOGS.into(),
+            PreferenceAction::CheckForUpdates => CHECK_FOR_UPDATES.into(),
+            PreferenceAction::InstallUpdate => "Update Audio Suite".into(),
         }
     }
 }
 
 pub const OPEN_LOGIN_ITEMS: &str = "Open Login Items";
+pub const CHECK_FOR_UPDATES: &str = "Check for updates";
 pub const EXPORT_LOGS: &str = "Export logs…";
 pub const DIAGNOSTIC_LOGS_NOTE: &str = "Every step goes to ~/Library/Logs/Audio Suite; Export logs zips them for a bug report.";
 
@@ -123,6 +137,43 @@ pub struct SettingsVm {
     pub diagnostic_logs: bool,
     pub logs_toggle: Command,
     pub export_logs: Command,
+    /// `None`: this build does not update itself (the demo, a dev run).
+    pub update: Option<UpdateVm>,
+}
+
+/// The update line: what is installed, what is waiting, and its key.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UpdateVm {
+    pub status: Status,
+    pub line: String,
+    /// "Update" while a newer version waits, "Check now" otherwise;
+    /// `None` while a check or an install runs.
+    pub action: Option<(String, Command)>,
+    /// A newer version is waiting.
+    pub available: bool,
+}
+
+pub fn update_vm(snapshot: &Snapshot) -> Option<UpdateVm> {
+    let u = &snapshot.update;
+    if !u.supported {
+        return None;
+    }
+    let check = Some(("Check now".to_owned(), Command::Preference(PreferenceAction::CheckForUpdates)));
+    let (status, line, action) = match &u.state {
+        UpdateState::Unknown => (Status::Info, format!("Audio Suite {}", u.current), check),
+        UpdateState::Checking => (Status::Progress, "Checking for updates…".to_owned(), None),
+        UpdateState::UpToDate => (Status::Ok, format!("Audio Suite {} is up to date", u.current), check),
+        UpdateState::Available(r) => (
+            Status::Attention,
+            format!("Audio Suite {} is available (this Mac has {})", r.version, u.current),
+            Some(("Update".to_owned(), Command::Preference(PreferenceAction::InstallUpdate))),
+        ),
+        UpdateState::Installing(v) => (Status::Progress, format!("Downloading and checking {v}…"), None),
+        UpdateState::Restarting(v) => (Status::Progress, format!("Restarting with {v}…"), None),
+        UpdateState::CheckFailed(e) => (Status::Info, format!("Audio Suite {} · could not check: {e}", u.current), check),
+        UpdateState::Failed(e) => (Status::Problem, format!("The update did not install: {e}"), check),
+    };
+    Some(UpdateVm { status, line, action, available: matches!(u.state, UpdateState::Available(_)) })
 }
 
 pub const LATENCY_NOTE: &str = "For playing another Mac's stream here.";
@@ -181,6 +232,7 @@ pub fn settings_vm(snapshot: &Snapshot) -> SettingsVm {
         diagnostic_logs: ui.settings.diagnostic_logs,
         logs_toggle: Command::Preference(PreferenceAction::SetDiagnosticLogs(!ui.settings.diagnostic_logs)),
         export_logs: Command::Preference(PreferenceAction::ExportLogs),
+        update: update_vm(snapshot),
     }
 }
 
@@ -198,6 +250,12 @@ pub fn palette(snapshot: &Snapshot, out: &mut Vec<PaletteEntry>) {
     }
     out.push(entry(vm.logs_toggle.clone(), "Settings", "Detailed logs").keywords(&["log", "diagnostics", "debug", "bug report"]).checked(vm.diagnostic_logs));
     out.push(entry(vm.export_logs.clone(), "Settings", EXPORT_LOGS).keywords(&["log", "diagnostics", "zip", "bug report", "send"]));
+    if let Some(update) = &vm.update {
+        out.push(entry(Command::Preference(PreferenceAction::CheckForUpdates), "Settings", CHECK_FOR_UPDATES).keywords(&["update", "upgrade", "new version", "release"]));
+        if update.available {
+            out.push(entry(Command::Preference(PreferenceAction::InstallUpdate), "Settings", "Update Audio Suite").keywords(&["update", "upgrade", "install", "new version"]));
+        }
+    }
     if let Some(bt) = &vm.bt_idle {
         out.push(
             entry(bt.toggle.clone(), "Settings", "Disconnect idle Bluetooth headphones")
@@ -234,6 +292,11 @@ pub fn fallback(snapshot: &Snapshot, change: &(String, Command)) -> FallbackSect
     logs.actions.push((if vm.diagnostic_logs { "Turn off" } else { "Turn on" }.into(), vm.logs_toggle.clone()));
     logs.actions.push((EXPORT_LOGS.into(), vm.export_logs.clone()));
     let mut rows = vec![login, latency, logs];
+    if let Some(update) = &vm.update {
+        let mut r = row("update", update.status, update.line.clone(), String::new());
+        r.actions.extend(update.action.clone());
+        rows.push(r);
+    }
     if let Some(bt) = &vm.bt_idle {
         let title = if bt.enabled {
             format!("Disconnect idle Bluetooth headphones after {}", minutes_text(bt.minutes))
@@ -253,9 +316,41 @@ pub fn fallback(snapshot: &Snapshot, change: &(String, Command)) -> FallbackSect
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::core::view_model::tests::rich_snapshot;
+    use suite_desktop_core::updater::{Release, UpdateView, Version};
+
+    /// `snapshot` in the app (it updates itself) with 0.4.0 waiting.
+    pub(crate) fn with_update(mut snapshot: Snapshot) -> Snapshot {
+        snapshot.update = UpdateView {
+            current: "0.3.1".into(),
+            supported: true,
+            state: UpdateState::Available(Release {
+                version: Version(0, 4, 0),
+                page: "https://example.test/release".into(),
+                zip_url: "https://example.test/a.zip".into(),
+                sha_url: "https://example.test/a.zip.sha256".into(),
+            }),
+        };
+        snapshot
+    }
+
+    #[test]
+    fn the_update_line_says_what_waits_and_offers_its_key() {
+        assert_eq!(update_vm(&rich_snapshot()), None, "a build without updates shows no line");
+        let vm = update_vm(&with_update(rich_snapshot())).expect("a line");
+        assert!(vm.available && vm.status == Status::Attention);
+        assert!(vm.line.contains("0.4.0") && vm.line.contains("0.3.1"), "{}", vm.line);
+        assert_eq!(vm.action, Some(("Update".into(), Command::Preference(PreferenceAction::InstallUpdate))));
+        let mut s = with_update(rich_snapshot());
+        s.update.state = UpdateState::Checking;
+        assert_eq!(update_vm(&s).unwrap().action, None, "no key while a check runs");
+        s.update.state = UpdateState::CheckFailed("offline".into());
+        let vm = update_vm(&s).unwrap();
+        assert_eq!(vm.status, Status::Info, "offline is no alarm");
+        assert_eq!(vm.action.unwrap().1, Command::Preference(PreferenceAction::CheckForUpdates));
+    }
 
     #[test]
     fn login_latency_and_bt_idle_follow_the_state() {
@@ -309,7 +404,7 @@ mod tests {
     #[test]
     fn the_palette_offers_every_preference() {
         let mut entries = Vec::new();
-        palette(&rich_snapshot(), &mut entries);
+        palette(&with_update(rich_snapshot()), &mut entries);
         for kind in PreferenceActionKind::ALL {
             assert!(entries.iter().any(|e| matches!(&e.command, Command::Preference(a) if a.kind() == kind)), "{kind:?} missing");
         }

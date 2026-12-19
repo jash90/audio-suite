@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Context, EventEmitter, Task};
 use suite_desktop_core::app_nap::NapGuard;
+use suite_desktop_core::updater::UpdateState;
 
 use crate::core::activity::ActivityFeed;
 use crate::core::backend::Backend;
@@ -289,6 +290,13 @@ impl AppModel {
     pub fn apply(&mut self, next: Snapshot, cx: &mut Context<Self>) {
         let at = self.now();
         let previous = self.loaded.then_some(&self.snapshot);
+        // An update is staged: quit, and the swap script brings the new
+        // version up (the same Quit as the menu's, so everything stops).
+        let restart = matches!(next.update.state, UpdateState::Restarting(_))
+            && !previous.is_some_and(|p| matches!(p.update.state, UpdateState::Restarting(_)));
+        if restart {
+            cx.emit(ModelEvent::Intent(Command::Quit));
+        }
         self.feed.observe(previous, &next, at);
         self.history.push(at, &next);
         self.set_activity(next.activity());
