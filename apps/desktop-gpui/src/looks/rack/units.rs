@@ -59,6 +59,27 @@ fn hint(command: &Command) -> Option<String> {
     shortcut_for(command).map(display)
 }
 
+/// A unit's Details key: a toggle key whose LED shows the body is open.
+#[allow(clippy::too_many_arguments)]
+fn details_key(
+    rack: &Rack,
+    p: &RackPalette,
+    id: &str,
+    on: bool,
+    window: &mut Window,
+    cx: &mut App,
+    change: impl Fn(&mut Rack) + 'static,
+) -> AnyElement {
+    let this = rack.this.clone();
+    key(p, id, "Details", None, Some(on), false, window, cx, move |_, cx| {
+        this.update(cx, |rack, cx| {
+            change(rack);
+            cx.notify();
+        })
+        .ok();
+    })
+}
+
 fn runner(model: &Entity<AppModel>, command: Command) -> impl Fn(&mut Window, &mut App) + 'static {
     let model = model.clone();
     move |_, cx| run_command(&model, command.clone(), cx)
@@ -76,22 +97,31 @@ pub(crate) fn master(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Windo
     let status_line = div()
         .id("master-status")
         .role(Role::Status)
-        .aria_label(SharedString::from(format!("{}: {}", send.status.label(), send.headline)))
+        .aria_label(SharedString::from(if send.detail.is_empty() {
+            format!("{}: {}", send.status.label(), send.headline)
+        } else {
+            format!("{}: {}. {}", send.status.label(), send.headline, send.detail)
+        }))
         .test_support()
         .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(led(p, send.status, 10.))
-        .child(div().truncate().child(send.headline.clone()));
+        .flex_col()
+        .gap(px(2.))
+        .child(div().flex().items_center().gap(px(8.)).child(led(p, send.status, 10.)).child(div().truncate().child(send.headline.clone())))
+        .when(!send.detail.is_empty(), |d| {
+            d.child(div().pl(px(18.)).text_size(px(12.)).text_color(hsla(p.vfd_fg & 0xffffffb0)).truncate().child(send.detail.clone()))
+        });
+    // The indicators say only what is not the usual: a path while there is
+    // one, the receiver while it plays. The driver has SYS-1 and the printer.
+    let path = path.trim().to_owned();
+    let path_known = !path.is_empty() && path != "-" && path != "—";
     let indicators = div()
         .flex()
         .flex_wrap()
         .items_center()
         .gap(px(12.))
         .text_size(px(12.))
-        .child(div().flex().items_center().gap(px(4.)).child(legend(p, "Path", false)).child(path))
-        .child(div().flex().items_center().gap(px(4.)).child(led(p, f.driver.status, 8.)).child(legend(p, "Driver", false)).child(f.driver.short.clone()))
-        .children(f.bar.items.iter().filter(|i| i.label == "Listen").map(|i| {
+        .when(path_known, |d| d.child(div().flex().items_center().gap(px(4.)).child(legend(p, "Path", false)).child(path)))
+        .children(f.bar.items.iter().filter(|i| i.label == "Listen" && i.status.is_some_and(|s| s != Status::Off)).map(|i| {
             div()
                 .flex()
                 .items_center()
@@ -133,7 +163,7 @@ pub(crate) fn master(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Windo
     if let Some(problem) = &send.problem {
         children.push(problem_line(p, "master-problem", problem));
     }
-    parts::unit(p, "unit-master", "AS-1", "Master", p.led_green, None, false, children)
+    parts::unit(p, "unit-master", "AS-1", "Master", p.led_green, None, false, None, children)
 }
 
 fn problem_line(p: &RackPalette, id: &str, text: &str) -> AnyElement {
@@ -158,7 +188,11 @@ fn problem_line(p: &RackPalette, id: &str, text: &str) -> AnyElement {
 // ---------------------------------------------------------------- left column
 
 pub(crate) fn left_units(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
-    vec![transmitter(rack, f, p, window, cx), analyzer(rack, f, p), system(rack, f, p, window, cx)]
+    let mut units = vec![transmitter(rack, f, p, window, cx), system(rack, f, p, window, cx)];
+    if rack.details {
+        units.push(analyzer(rack, f, p));
+    }
+    units
 }
 
 fn selected_index(options: &[OptionVm]) -> usize {
@@ -240,27 +274,16 @@ fn transmitter(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx:
     let send = &f.send;
     let colors = control_colors(p);
     let model = rack.model.clone();
-    let mut children = vec![
-        parts::lcd(p)
-            .id("send-status")
-            .role(Role::Status)
-            .aria_label(SharedString::from(format!("{}. {}", send.headline, send.detail)))
-            .test_support()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(div().flex().items_center().gap(px(8.)).child(led(p, send.status, 8.)).child(send.headline.clone()))
-            .when(!send.detail.is_empty(), |d| d.child(div().text_color(hsla(p.lcd_dim)).text_size(px(12.)).child(send.detail.clone())))
-            .into_any_element(),
-    ];
+    // The status is on the master's display only.
+    let mut children: Vec<AnyElement> = Vec::new();
     // A permission in the way (Local Network, System Audio Recording) with
     // its fix, and the track Now Playing: the shared forms.
     let t = tokens(cx);
     if let Some(permission) = crate::core::permission::permission_vm(rack.model.read(cx).snapshot()) {
-        children.push(div().mt(px(8.)).child(crate::ui::forms::permission::permission_banner(&permission, &rack.model, &t)).into_any_element());
+        children.push(div().mb(px(8.)).child(crate::ui::forms::permission::permission_banner(&permission, &rack.model, &t)).into_any_element());
     }
     if let Some(track) = forms::now_playing::render(&rack.model, &t, cx) {
-        children.push(div().mt(px(8.)).child(track).into_any_element());
+        children.push(div().mb(px(4.)).child(track).into_any_element());
     }
     children.extend([
         div()
@@ -277,8 +300,7 @@ fn transmitter(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx:
                     .min_w_0()
                     .gap(px(4.))
                     .child(legend(p, "Send from", false))
-                    .child(drum(rack, p, &send.devices, window, cx))
-                    .child(note(p, send.device_note)),
+                    .child(drum(rack, p, &send.devices, window, cx)),
             )
             .into_any_element(),
     ]);
@@ -329,8 +351,7 @@ fn transmitter(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx:
                 .child(LeverSwitch::new("automatic", "Automatic mode", send.follow_on).colors(colors).on_toggle(move |on, _, cx| {
                     run_command(&m, Command::SetFollowOutput(on), cx)
                 }))
-                .child(legend(p, "Automatic mode", send.follow_on))
-                .when_some(send.follow_note.clone(), |d, n| d.child(note(p, n))),
+                .child(legend(p, "Automatic mode", send.follow_on)),
         );
     }
     if let Some(auto) = &send.automatic {
@@ -357,8 +378,7 @@ fn transmitter(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx:
             .child(LeverSwitch::new("media-control", "Phone controls this Mac's player", send.media_control).colors(colors).on_toggle(
                 move |on, _, cx| run_command(&m, Command::SetMediaControl(on), cx),
             ))
-            .child(legend(p, "Phone controls this Mac's player", send.media_control))
-            .when_some(send.media_note.clone(), |d, n| d.child(note(p, n))),
+            .child(legend(p, "Phone controls this Mac's player", send.media_control)),
     );
     if let Some(mic) = &send.mic {
         levers = levers.child(
@@ -379,7 +399,8 @@ fn transmitter(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx:
     }
     children.push(levers.into_any_element());
 
-    if !send.stats.is_empty() {
+    // Readouts are for a closer look: behind Details.
+    if rack.details && !send.stats.is_empty() {
         children.push(
             div()
                 .mt(px(12.))
@@ -397,7 +418,8 @@ fn transmitter(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx:
         children.push(problem_line(p, "send-save-error", error));
     }
     let focus = rack.focus_for(Area::Send).clone();
-    parts::unit(p, "unit-send", "TX-192", "Transmitter", p.led_amber, Some(&focus), unit_focused(rack, Area::Send, window), children)
+    let details = details_key(rack, p, "send-details", rack.details, window, cx, |rack| rack.details = !rack.details);
+    parts::unit(p, "unit-send", "TX-192", "Transmitter", p.led_amber, Some(&focus), unit_focused(rack, Area::Send, window), Some(details), children)
 }
 
 fn analyzer(rack: &Rack, f: &Frame, p: &RackPalette) -> AnyElement {
@@ -406,15 +428,13 @@ fn analyzer(rack: &Rack, f: &Frame, p: &RackPalette) -> AnyElement {
     if stats.is_empty() {
         stats.push(parts::segment(p, "live-stat-off", "Bitrate", "—", false));
     }
-    // The sender does not count lost packets: the readout says so.
-    stats.push(parts::segment(p, "live-stat-loss", "Loss", "—", false));
     let children = vec![
         parts::packet_strip(p, f.cells.clone()),
         div().mt(px(4.)).child(note(p, "Packets, last seconds: ▮ audio · ▄ silence · ▁ nothing sent")).into_any_element(),
         div().mt(px(8.)).child(rack_meter(rack, MeterKind::Bars)).into_any_element(),
         div().mt(px(8.)).flex().flex_wrap().gap(px(8.)).children(stats).into_any_element(),
     ];
-    parts::unit(p, "unit-analyzer", "SA-64", "Packets · levels", p.led_blue, None, false, children)
+    parts::unit(p, "unit-analyzer", "SA-64", "Packets · levels", p.led_blue, None, false, None, children)
 }
 
 fn system(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -440,19 +460,23 @@ fn system(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx: &mut
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .child(div().flex().items_center().gap(px(8.)).child(led(p, d.status, 8.)).child(d.headline.clone()))
-                        .when(!d.detail.is_empty(), |x| x.child(div().text_size(px(12.)).text_color(hsla(p.lcd_dim)).child(d.detail.clone()))),
+                        // The detail is in the label and the confirmation.
+                        .child(div().flex().items_center().gap(px(8.)).child(led(p, d.status, 8.)).child(d.headline.clone())),
                 ),
         )
         .children(keys)
         .into_any_element()];
-    let t = tokens(cx);
-    children.push(div().mt(px(12.)).child(forms::settings::render(&rack.model, &t, cx)).into_any_element());
-    if let Some(bt) = forms::bt_idle::render(&rack.model, &t, cx) {
-        children.push(div().mt(px(12.)).child(bt).into_any_element());
+    if rack.is_open(Area::Settings) {
+        let t = tokens(cx);
+        children.push(div().mt(px(12.)).child(forms::settings::render(&rack.model, &t, cx)).into_any_element());
+        if let Some(bt) = forms::bt_idle::render(&rack.model, &t, cx) {
+            children.push(div().mt(px(12.)).child(bt).into_any_element());
+        }
     }
     let focus = rack.focus_for(Area::Settings).clone();
-    parts::unit(p, "unit-settings", "SYS-1", "System", p.led_off, Some(&focus), unit_focused(rack, Area::Settings, window), children)
+    let open = rack.is_open(Area::Settings);
+    let details = details_key(rack, p, "unit-settings-details", open, window, cx, |rack| rack.toggle(Area::Settings));
+    parts::unit(p, "unit-settings", "SYS-1", "System", p.led_off, Some(&focus), unit_focused(rack, Area::Settings, window), Some(details), children)
 }
 
 // ---------------------------------------------------------------- right column
@@ -541,7 +565,7 @@ fn printer(rack: &Rack, f: &Frame, p: &RackPalette, window: &mut Window, cx: &mu
         children.push(div().mt(px(8.)).flex().justify_end().gap(px(8.)).children(feed_keys).into_any_element());
     }
     let focus = rack.focus_for(Area::Activity).clone();
-    parts::unit(p, "unit-activity", "LG-1", "Printer", p.led_amber, Some(&focus), unit_focused(rack, Area::Activity, window), children)
+    parts::unit(p, "unit-activity", "LG-1", "Printer", p.led_amber, Some(&focus), unit_focused(rack, Area::Activity, window), None, children)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -556,19 +580,24 @@ fn expansion(
     cx: &mut App,
 ) -> AnyElement {
     let t = tokens(cx);
-    let body: Vec<AnyElement> = match area {
-        Area::Receive => vec![rack.listen_form.clone().into_any_element()],
-        Area::Network => vec![rack.network_form.clone().into_any_element()],
-        Area::Apps => vec![rack.apps_form.clone().into_any_element()],
-        Area::Devices => vec![rack.sound_form.clone().into_any_element(), forms::devices::render(&rack.model, &t, cx)],
-        // Send, Activity and Settings have units of their own.
-        _ => Vec::new(),
+    let open = rack.is_open(area);
+    let body: Vec<AnyElement> = if !open {
+        Vec::new()
+    } else {
+        match area {
+            Area::Receive => vec![rack.listen_form.clone().into_any_element()],
+            Area::Network => vec![rack.network_form.clone().into_any_element()],
+            Area::Apps => vec![rack.apps_form.clone().into_any_element()],
+            Area::Devices => vec![rack.sound_form.clone().into_any_element(), forms::devices::render(&rack.model, &t, cx)],
+            // Send, Activity and Settings have units of their own.
+            _ => Vec::new(),
+        }
     };
-    let mut children = vec![note(p, area.subtitle())];
-    children.push(div().mt(px(8.)).flex().flex_col().gap(px(12.)).children(body).into_any_element());
+    let children = if body.is_empty() { Vec::new() } else { vec![div().flex().flex_col().gap(px(12.)).children(body).into_any_element()] };
     let focus = rack.focus_for(area).clone();
     let id = format!("unit-{}", area.label().to_lowercase());
-    parts::unit(p, &id, model, name, tint, Some(&focus), unit_focused(rack, area, window), children)
+    let details = details_key(rack, p, &format!("{id}-details"), open, window, cx, move |rack| rack.toggle(area));
+    parts::unit(p, &id, model, name, tint, Some(&focus), unit_focused(rack, area, window), Some(details), children)
 }
 
 // ---------------------------------------------------------------- meters

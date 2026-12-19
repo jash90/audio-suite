@@ -54,7 +54,6 @@ fn every_unit_renders_and_every_control_is_labelled(cx: &mut TestAppContext) {
             for id in [
                 "unit-master",
                 "unit-send",
-                "unit-analyzer",
                 "unit-settings",
                 "unit-activity",
                 "unit-listen",
@@ -151,4 +150,38 @@ fn the_printer_marks_everything_done_and_clears_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(model.read_with(cx, |m, _| m.feed().done_count()), 0, "done events are gone");
     on_window(cx, window, |window, _| assert!(window.try_find("key-clear-done").is_none()));
+}
+
+#[gpui::test]
+fn details_keys_open_what_is_hidden_and_navigation_opens_its_unit(cx: &mut TestAppContext) {
+    let (window, model) = open(cx);
+    run(cx, &model, Command::StartSending);
+    // One status display: the transmitter has none of its own.
+    on_window(cx, window, |window, cx| {
+        assert!(window.try_find("master-status").is_some());
+        assert!(window.try_find("send-status").is_none(), "the status shows once");
+        // Readouts and the analyzer wait behind the transmitter's Details.
+        assert!(window.try_find("unit-analyzer").is_none());
+        assert!(window.try_find("send-stat-0").is_none());
+        // Devices is open; the rarer units show only their plate.
+        assert!(window.try_find("form-devices").is_some(), "Devices starts open");
+        assert!(window.try_find("form-settings").is_none(), "Settings waits behind Details");
+        assert!(window.try_find("listen-form").is_none() && window.try_find("network-form").is_none());
+        assert_eq!(window.find("send-details").checked(), Some(false));
+        window.click("send-details", cx);
+    });
+    cx.run_until_parked();
+    on_window(cx, window, |window, cx| {
+        assert!(window.try_find("unit-analyzer").is_some(), "Details show the analyzer");
+        assert!(window.try_find("send-stat-0").is_some(), "and the readouts");
+        assert_eq!(window.find("send-details").checked(), Some(true));
+        window.click("unit-listen-details", cx);
+    });
+    cx.run_until_parked();
+    on_window(cx, window, |window, _| assert!(window.try_find("listen-form").is_some(), "RX-2 opens on its key"));
+    run(cx, &model, Command::Navigate(Area::Settings));
+    on_window(cx, window, |window, _| assert!(window.try_find("form-settings").is_some(), "navigation opens SYS-1"));
+    // ⌘1…⌘7 open the unit they go to.
+    run(cx, &model, Command::Navigate(Area::Network));
+    on_window(cx, window, |window, _| assert!(window.try_find("network-form").is_some(), "navigation opens NW-1"));
 }

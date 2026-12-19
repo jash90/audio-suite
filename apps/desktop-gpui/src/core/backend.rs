@@ -83,6 +83,10 @@ pub struct CoreBackend<E, S, L> {
     last: Mutex<Option<suite_desktop_core::model::UiState>>,
     /// Per-app audio and handoff, each under its own lock.
     services: Services,
+    /// "Export logs…" writes a ZIP to the Downloads folder: only the app
+    /// does ([`Self::with_log_export`]); the demo and the tests never touch
+    /// the user's files.
+    log_export: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -100,7 +104,14 @@ impl<E: Engine + 'static, S: SettingsStore + 'static, L: LoginItem + 'static> Co
             closed: AtomicBool::new(false),
             last: Mutex::new(None),
             services: Services::default(),
+            log_export: false,
         }
+    }
+
+    /// The app's backend: "Export logs…" writes to the Downloads folder.
+    pub fn with_log_export(mut self) -> Self {
+        self.log_export = true;
+        self
     }
 
     /// The same backend with per-app audio and handoff.
@@ -121,6 +132,10 @@ impl<E: Engine + 'static, S: SettingsStore + 'static, L: LoginItem + 'static> Co
     /// "Export logs…": a ZIP in the Downloads folder, shown in Finder.
     fn export_logs(&self) -> Result<(), String> {
         use suite_desktop_core::diagnostics::{self, ExportRequest};
+        if !self.log_export {
+            log::info!("logs not exported: a demo or test backend writes no files");
+            return Ok(());
+        }
         let mut info = vec![("App".to_owned(), format!("Audio Suite {}", env!("CARGO_PKG_VERSION")))];
         let driver = lock(&self.driver_view).clone();
         info.push(("Audio driver".into(), format!("{:?}, installed {}, bundled {}", driver.state, driver.installed.as_deref().unwrap_or("none"), driver.bundled.as_deref().unwrap_or("none"))));
@@ -318,6 +333,21 @@ mod tests {
     use super::*;
     use crate::core::demo::{self, DemoBackend, DEMO_BRIDGE};
     use suite_desktop_core::driver::DriverState;
+
+    /// The tests run every palette command, "Export logs…" included: it
+    /// must not drop ZIPs into the user's Downloads folder or open Finder.
+    #[test]
+    fn a_demo_backend_exports_no_logs_into_downloads() {
+        let count = || {
+            suite_desktop_core::diagnostics::downloads_dir()
+                .and_then(|dir| std::fs::read_dir(dir).ok())
+                .map(|entries| entries.filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with("Audio Suite logs")).count())
+                .unwrap_or(0)
+        };
+        let before = count();
+        backend().run(&Command::Preference(PreferenceAction::ExportLogs)).expect("runs");
+        assert_eq!(count(), before, "no ZIP written");
+    }
 
     fn backend() -> DemoBackend {
         demo::backend(Some("1.0"), false)

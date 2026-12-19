@@ -1,4 +1,5 @@
-//! Screenshots of the rack for design review, rendered with the real macOS
+//! Screenshots of a look (the rack unless `RACK_SHOTS_LOOK` names
+//! another: `command-centre`, `plain-list`) for design review, rendered with the real macOS
 //! renderer into an off-screen window (it never takes focus). Without
 //! `RACK_SHOTS_DIR` it does nothing; with it, run
 //! `RACK_SHOTS_DIR=<dir> cargo test -p suite-desktop-gpui --test rack_shots`.
@@ -32,6 +33,7 @@ fn main() {
     std::fs::create_dir_all(&dir).unwrap();
     // A taller window shows every unit at once (`RACK_SHOTS_HEIGHT=2600`).
     let height = std::env::var("RACK_SHOTS_HEIGHT").ok().and_then(|h| h.parse::<f32>().ok()).unwrap_or(860.);
+    let look = std::env::var("RACK_SHOTS_LOOK").ok().and_then(|k| LookId::from_key(&k)).unwrap_or(LookId::Rack);
     let mut cx = VisualTestAppContext::new(gpui_kit::platform::current_platform(false));
     cx.update(suite_desktop_gpui::ui::app::init);
     for (name, dark, sending) in [("dark-idle", true, false), ("dark-sending", true, true), ("light-sending", false, true)] {
@@ -39,7 +41,7 @@ fn main() {
         let model = cx.new(|_| AppModel::new(backend, WindowSettingsStore::memory()));
         cx.update(|cx| {
             model.update(cx, |m, cx| {
-                m.run(Command::SwitchLook(LookId::Rack), cx);
+                m.run(Command::SwitchLook(look), cx);
                 m.refresh(cx);
             })
         });
@@ -60,22 +62,24 @@ fn main() {
             .unwrap();
         // The shell follows the system appearance; pin the finish instead.
         cx.update_window(window.into(), |_, window, cx| {
-            theme::apply(suite_desktop_gpui::looks::look(LookId::Rack).tokens(dark), cx);
+            theme::apply(suite_desktop_gpui::looks::look(look).tokens(dark), cx);
             window.refresh();
         })
         .unwrap();
         cx.run_until_parked();
         let image = cx.capture_screenshot(window.into()).unwrap();
-        image.save(dir.join(format!("rack-{name}.png"))).unwrap();
-        // The lower units, scrolled to as navigation does.
+        let prefix = look.key();
+        image.save(dir.join(format!("{prefix}-{name}.png"))).unwrap();
+        // The lower units (every area in the other looks), as navigation goes.
         if name == "dark-sending" {
-            for area in [Area::Settings, Area::Devices, Area::Network] {
+            let areas: Vec<Area> = if look == LookId::Rack { vec![Area::Settings, Area::Devices, Area::Network] } else { Area::ALL.to_vec() };
+            for area in areas {
                 cx.update(|cx| model.update(cx, |m, cx| m.run(Command::Navigate(area), cx)));
                 cx.run_until_parked();
                 cx.update_window(window.into(), |_, window, _| window.refresh()).unwrap();
                 cx.run_until_parked();
                 let image = cx.capture_screenshot(window.into()).unwrap();
-                image.save(dir.join(format!("rack-{name}-{}.png", area.label().to_lowercase()))).unwrap();
+                image.save(dir.join(format!("{prefix}-{name}-{}.png", area.label().to_lowercase()))).unwrap();
             }
         }
         cx.update_window(window.into(), |_, window, _| window.remove_window()).unwrap();

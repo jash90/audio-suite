@@ -52,7 +52,7 @@ fn live_backend() -> Result<(Arc<dyn Backend>, WindowSettingsStore), String> {
     let starting = peers.clone();
     std::thread::spawn(move || starting.start_if_enabled());
     let services = Services { apps: Box::new(AppsPanel::start(&settings)), handoff: Box::new(peers) };
-    let backend = CoreBackend::new(core, Box::new(DriverManager::system())).with_services(services);
+    let backend = CoreBackend::new(core, Box::new(DriverManager::system())).with_services(services).with_log_export();
     Ok((Arc::new(backend), WindowSettingsStore::beside(&settings)))
 }
 
