@@ -83,16 +83,34 @@ pub fn toggle(icon: Bounds<Pixels>, cx: &mut App) {
         is_minimizable: false,
         ..Default::default()
     };
-    if let Ok((handle, _)) = gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| MenuBarPanel::new(model, window, cx))) {
+    let panel_model = model.clone();
+    if let Ok((handle, _)) = gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| MenuBarPanel::new(panel_model, window, cx))) {
         cx.default_global::<PanelWindow>().0 = Some(handle);
+        model.update(cx, |m, cx| m.set_panel_open(true, cx));
         cx.activate(true);
     }
+}
+
+/// The open panel's window.
+pub fn panel_window(cx: &mut App) -> Option<AnyWindowHandle> {
+    cx.default_global::<PanelWindow>().0
 }
 
 /// Closes the panel; true when one was open.
 pub fn close(cx: &mut App) -> bool {
     let Some(handle) = cx.default_global::<PanelWindow>().0.take() else { return false };
-    handle.update(cx, |_, window, _| window.remove_window()).is_ok()
+    if let Some(model) = cx.try_global::<crate::ui::model::GlobalModel>().map(|g| g.0.clone()) {
+        model.update(cx, |m, cx| m.set_panel_open(false, cx));
+    }
+    // From the panel's own handlers (Escape, a link) GPUI has lent the
+    // window out while it dispatches, so the update fails: remove it right
+    // after. A window already gone fails again, harmlessly.
+    if handle.update(cx, |_, window, _| window.remove_window()).is_err() {
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        });
+    }
+    true
 }
 
 /// The main window, on `area`; the panel closes.

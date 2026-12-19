@@ -509,3 +509,27 @@ fn the_menu_bar_panel_shows_the_stream_and_a_way_to_each_page(cx: &mut TestAppCo
     assert_ne!(now, shown, "the demo's headline changes when sending starts");
     assert_eq!(label(cx, panel, "panel-headline").as_deref(), Some(now.as_str()), "the panel follows the model");
 }
+
+#[gpui::test]
+fn escape_closes_the_menu_bar_panel_from_inside_and_the_model_polls_only_while_open(cx: &mut TestAppContext) {
+    use crate::ui::panel;
+    let o = open(cx, LookId::CommandCentre);
+    let model = o.model.clone();
+    cx.update(|cx| cx.set_global(crate::ui::model::GlobalModel(model)));
+    let icon = panel::icon_bounds(2400., 0., 60., 74., 2.);
+    cx.update(|cx| panel::toggle(icon, cx));
+    cx.run_until_parked();
+    let window = cx.update(panel::panel_window).expect("the panel is open");
+    assert!(o.model.read_with(cx, |m, _| m.panel_open()), "the panel asks for the full state");
+    assert!(exists(cx, window, "panel-headline"));
+    // Escape is handled inside the panel's own key handler.
+    cx.update_window(window, |_, window, cx| window.press("escape", cx)).unwrap();
+    cx.run_until_parked();
+    assert!(cx.update_window(window, |_, _, _| ()).is_err(), "the panel window is gone");
+    assert!(cx.update(panel::panel_window).is_none());
+    assert!(!o.model.read_with(cx, |m, _| m.panel_open()));
+    // The icon opens it again.
+    cx.update(|cx| panel::toggle(icon, cx));
+    cx.run_until_parked();
+    assert!(cx.update(panel::panel_window).is_some(), "a click on the icon opens it again");
+}
