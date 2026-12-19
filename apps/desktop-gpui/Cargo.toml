@@ -42,6 +42,10 @@ gpui-kit = { version = "0.12", default-features = false, features = ["gpui-pre",
 # the same versions the Tauri shell already uses.
 tray-icon = "0.27"
 async-channel = "2"
+# The menu-bar panel reads the menu bar screen's scale (the tray reports
+# the icon's frame in physical pixels).
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSScreen", "objc2-core-foundation"] }
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

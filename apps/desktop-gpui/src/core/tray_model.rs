@@ -1,6 +1,7 @@
-//! The menu-bar icon and its menu, as data. A menu-bar extra shows a plain
-//! menu (status, Open, Stop, Quit), not a popover; the icon has one variant
-//! per state, the error variant with a shape of its own.
+//! The menu-bar icon and its menu, as data. A left click opens the panel
+//! (`ui::panel`); a right click shows this plain menu (status, Open, Stop,
+//! Quit). The icon has one variant per state, the error variant with a
+//! shape of its own.
 
 use suite_desktop_core::tray::TrayState;
 

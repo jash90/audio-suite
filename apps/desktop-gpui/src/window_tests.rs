@@ -484,3 +484,28 @@ fn the_macs_volume_follows_the_system_and_sets_it(cx: &mut TestAppContext) {
     let percent = o.model.read_with(cx, |m, _| crate::core::view_model::sound_vm(m.snapshot()).and_then(|vm| vm.volume_percent));
     assert_eq!(percent, Some(25));
 }
+
+#[gpui::test]
+fn the_menu_bar_panel_shows_the_stream_and_a_way_to_each_page(cx: &mut TestAppContext) {
+    use crate::ui::panel::{MenuBarPanel, PANEL_HEIGHT, PANEL_WIDTH};
+    let o = open(cx, LookId::CommandCentre);
+    let model = o.model.clone();
+    let (panel, _) = cx
+        .update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(PANEL_WIDTH), px(PANEL_HEIGHT)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| MenuBarPanel::new(model, window, cx)))
+        })
+        .expect("panel window");
+    cx.run_until_parked();
+    let headline = |cx: &mut TestAppContext| o.model.read_with(cx, |m, _| send_vm(m.snapshot()).headline);
+    let shown = headline(cx);
+    assert_eq!(label(cx, panel, "panel-headline").as_deref(), Some(shown.as_str()));
+    for id in ["panel-toggle", "panel-send-to", "panel-listen", "panel-devices", "panel-network", "panel-activity", "panel-settings"] {
+        assert!(exists(cx, panel, id), "{id}");
+    }
+    run(cx, &o.model, Command::StartSending);
+    let now = headline(cx);
+    assert_ne!(now, shown, "the demo's headline changes when sending starts");
+    assert_eq!(label(cx, panel, "panel-headline").as_deref(), Some(now.as_str()), "the panel follows the model");
+}
