@@ -8,13 +8,11 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 
 use crate::core::command::{Area, Command, CommandKind};
-use crate::core::fallback::fallback_sections;
 use crate::core::look_id::{LookId, WindowSettingsStore};
 use crate::core::status::Status;
 use crate::core::view_model::send_vm;
 use crate::ui::model::AppModel;
 use crate::ui::shell::Shell;
-use crate::ui::widgets::row_label;
 
 pub(crate) struct Opened {
     pub(crate) window: AnyWindowHandle,
@@ -69,25 +67,6 @@ pub(crate) fn exists(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str)
     .unwrap()
 }
 
-pub(crate) fn visible(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        window.try_find(id.to_owned()).is_some_and(|e| e.visible())
-    })
-    .unwrap()
-}
-
-#[gpui::test]
-fn the_plain_list_scrolls_to_the_area_it_goes_to(cx: &mut TestAppContext) {
-    let o = open(cx, LookId::PlainList);
-    run(cx, &o.model, Command::StartSending);
-    run(cx, &o.model, Command::Handoff(crate::core::devices_area::HandoffAction::SetEnabled(true)));
-    for (area, id) in [(Area::Settings, "form-settings"), (Area::Send, "row-send"), (Area::Devices, "form-devices"), (Area::Send, "row-send")] {
-        run(cx, &o.model, Command::Navigate(area));
-        assert!(visible(cx, o.window, id), "{id} is in view after going to {area:?}");
-    }
-}
-
 #[gpui::test]
 fn send_from_shows_inputs_and_outputs_as_two_groups(cx: &mut TestAppContext) {
     let o = open(cx, LookId::CommandCentre);
@@ -110,19 +89,11 @@ fn both_looks_render_the_same_view_models(cx: &mut TestAppContext) {
     let headline = o.model.read_with(cx, |m, _| send_vm(m.snapshot()).headline);
     assert_eq!(label(cx, o.window, "send-headline").as_deref(), Some(headline.as_str()));
 
-    run(cx, &o.model, Command::SwitchLook(LookId::PlainList));
-    assert_eq!(o.shell.read_with(cx, |s, _| s.look_id()), LookId::PlainList);
-    assert!(!exists(cx, o.window, "send-headline"), "the command centre is gone");
-    let expected = o.model.read_with(cx, |m, _| {
-        let sections = fallback_sections(m.snapshot(), m.feed());
-        row_label(sections.iter().flat_map(|s| &s.rows).find(|r| r.id == "send").unwrap())
-    });
-    let shown = label(cx, o.window, "row-send").expect("the plain list shows the send row");
-    assert_eq!(shown, expected.as_ref());
-    assert!(shown.contains(&headline), "{shown} shows {headline}");
+    run(cx, &o.model, Command::SwitchLook(LookId::Rack));
+    assert_eq!(o.shell.read_with(cx, |s, _| s.look_id()), LookId::Rack);
+    assert!(!exists(cx, o.window, "state-pill"), "the command centre is gone");
 
     run(cx, &o.model, Command::SwitchLook(LookId::CommandCentre));
-    assert!(!exists(cx, o.window, "row-send"));
     assert!(label(cx, o.window, "state-pill").unwrap().starts_with("Stream: "), "the stream's state is in the title bar");
     assert!(!exists(cx, o.window, "status-bar"), "no status bar repeats it");
 }
@@ -331,37 +302,37 @@ fn each_look_gets_its_own_window_size_back(cx: &mut TestAppContext) {
     };
     assert_eq!(window_size(cx), (1200., 800.));
 
-    // First time in the plain list: its own default size.
-    run(cx, &o.model, Command::SwitchLook(LookId::PlainList));
-    assert_eq!(window_size(cx), crate::core::window_place::WindowSize::NARROW.default);
+    // First time in the Rack: its own default size.
+    run(cx, &o.model, Command::SwitchLook(LookId::Rack));
+    assert_eq!(window_size(cx), crate::core::window_place::WindowSize::WIDE.default);
 
     // Resized there, then back to the command centre and back again.
-    cx.update_window(o.window, |_, window, _| window.resize(size(px(600.), px(700.)))).unwrap();
+    cx.update_window(o.window, |_, window, _| window.resize(size(px(950.), px(700.)))).unwrap();
     cx.run_until_parked();
     run(cx, &o.model, Command::SwitchLook(LookId::CommandCentre));
     assert_eq!(window_size(cx), (1200., 800.), "the command centre's size comes back");
-    run(cx, &o.model, Command::SwitchLook(LookId::PlainList));
-    assert_eq!(window_size(cx), (600., 700.), "and the plain list's");
-    let kept = o.model.read_with(cx, |m, _| m.window_place(LookId::PlainList)).expect("kept per look");
-    assert_eq!((kept.width, kept.height), (600., 700.));
+    run(cx, &o.model, Command::SwitchLook(LookId::Rack));
+    assert_eq!(window_size(cx), (950., 700.), "and the Rack's");
+    let kept = o.model.read_with(cx, |m, _| m.window_place(LookId::Rack)).expect("kept per look");
+    assert_eq!((kept.width, kept.height), (950., 700.));
 }
 
 #[gpui::test]
 fn a_look_switch_keeps_the_new_looks_saved_place(cx: &mut TestAppContext) {
     let o = open(cx, LookId::CommandCentre);
-    // The plain list was last left elsewhere, away from where the window is now.
-    let left = crate::core::window_place::Rect::new(900., 80., 560., 760.);
-    o.model.update(cx, |m, _| m.note_window_place(LookId::PlainList, left));
-    run(cx, &o.model, Command::SwitchLook(LookId::PlainList));
-    cx.update_window(o.window, |_, window, _| window.resize(size(px(600.), px(700.)))).unwrap();
+    // The Rack was last left elsewhere, away from where the window is now.
+    let left = crate::core::window_place::Rect::new(900., 80., 1180., 760.);
+    o.model.update(cx, |m, _| m.note_window_place(LookId::Rack, left));
+    run(cx, &o.model, Command::SwitchLook(LookId::Rack));
+    cx.update_window(o.window, |_, window, _| window.resize(size(px(950.), px(700.)))).unwrap();
     cx.run_until_parked();
     let here = cx.update_window(o.window, |_, window, _| f32::from(window.bounds().origin.x)).unwrap();
     assert_ne!(here, 900., "the window really is somewhere else");
     // Leaving the look notes where it is.
     run(cx, &o.model, Command::SwitchLook(LookId::CommandCentre));
-    let kept = o.model.read_with(cx, |m, _| m.window_place(LookId::PlainList)).unwrap();
+    let kept = o.model.read_with(cx, |m, _| m.window_place(LookId::Rack)).unwrap();
     assert_eq!((kept.x, kept.y), (900., 80.), "the switch and the resize do not move its place");
-    assert_eq!((kept.width, kept.height), (600., 700.), "but its size follows");
+    assert_eq!((kept.width, kept.height), (950., 700.), "but its size follows");
 }
 
 #[gpui::test]
@@ -387,9 +358,9 @@ fn a_shortcut_works_in_every_look_whatever_had_focus(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_palette_row_runs_when_pressed_in_the_narrow_window(cx: &mut TestAppContext) {
+fn a_palette_row_runs_when_pressed_in_the_smallest_window(cx: &mut TestAppContext) {
     for look in LookId::ALL {
-        let narrow = crate::core::window_place::WindowSize::NARROW.min;
+        let narrow = crate::looks::window_min_size();
         let o = open_sized(cx, look, false, narrow);
         cx.update_window(o.window, |_, window, cx| window.press("cmd-k", cx)).unwrap();
         cx.update_window(o.window, |_, window, cx| {
@@ -438,9 +409,7 @@ fn the_stream_toggle_is_in_the_title_bar_only(cx: &mut TestAppContext) {
     assert!(!exists(cx, o.window, "send-toggle"), "the status card does not repeat the toggle");
     let toggle = o.model.read_with(cx, |m, _| send_vm(m.snapshot()).toggle_label);
     assert_eq!(label(cx, o.window, "title-toggle").as_deref(), Some(toggle.as_str()));
-    // Still reachable in the plain list and the palette.
-    run(cx, &o.model, Command::SwitchLook(LookId::PlainList));
-    assert!(exists(cx, o.window, "send-action-0"));
+    // Still reachable in the palette.
     let (entries, command) = o.model.read_with(cx, |m, _| (m.palette_entries(), send_vm(m.snapshot()).toggle_command));
     assert!(entries.iter().any(|e| e.command == command), "{command:?} is a palette entry");
 }
@@ -452,13 +421,13 @@ fn a_shortcut_works_right_after_a_look_switch(cx: &mut TestAppContext) {
         let o = open(cx, LookId::CommandCentre);
         if through_palette {
             cx.update_window(o.window, |_, window, cx| window.press("cmd-k", cx)).unwrap();
-            cx.update_window(o.window, |_, window, cx| window.input("switch look: plain", cx)).unwrap();
+            cx.update_window(o.window, |_, window, cx| window.input("switch look: rack", cx)).unwrap();
             cx.update_window(o.window, |_, window, cx| window.press("enter", cx)).unwrap();
         } else {
-            run(cx, &o.model, Command::SwitchLook(LookId::PlainList));
+            run(cx, &o.model, Command::SwitchLook(LookId::Rack));
         }
         cx.run_until_parked();
-        assert_eq!(o.shell.read_with(cx, |s, _| s.look_id()), LookId::PlainList);
+        assert_eq!(o.shell.read_with(cx, |s, _| s.look_id()), LookId::Rack);
         cx.update_window(o.window, |_, window, cx| window.press("cmd-k", cx)).unwrap();
         assert!(o.shell.read_with(cx, |s, _| s.palette().is_some()), "⌘K opens the palette in the new look (through the palette: {through_palette})");
     }
@@ -466,7 +435,7 @@ fn a_shortcut_works_right_after_a_look_switch(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn long_secondary_text_wraps_inside_its_form(cx: &mut TestAppContext) {
-    for (look, size) in [(LookId::CommandCentre, (1200., 800.)), (LookId::PlainList, crate::core::window_place::WindowSize::NARROW.min)] {
+    for (look, size) in [(LookId::CommandCentre, (1200., 800.)), (LookId::Rack, crate::core::window_place::WindowSize::WIDE.min)] {
         let o = open_sized(cx, look, false, size);
         run(cx, &o.model, Command::Navigate(Area::Devices));
         cx.update_window(o.window, |_, window, cx| {
@@ -474,7 +443,6 @@ fn long_secondary_text_wraps_inside_its_form(cx: &mut TestAppContext) {
             let detail = window.find("handoff-detail").bounds();
             let (container, name) = match look {
                 LookId::CommandCentre => (window.find("main-list").bounds(), "the main panel"),
-                LookId::PlainList => (window.find("form-devices").bounds(), "the form"),
                 LookId::Rack => (window.find("unit-devices").bounds(), "the unit"),
             };
             assert!(detail.right() <= container.right(), "the text ends at {:?}, {name} at {:?} in {look:?}", detail.right(), container.right());
@@ -485,16 +453,13 @@ fn long_secondary_text_wraps_inside_its_form(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_apps_sentence_shows_once_in_each_look(cx: &mut TestAppContext) {
-    use crate::core::apps_area::{INTRO, NOTE};
-    for (look, expected) in [(LookId::CommandCentre, NOTE), (LookId::PlainList, INTRO)] {
+    use crate::core::apps_area::NOTE;
+    // Both looks give the form the short note, not the whole sentence.
+    assert!(!NOTE.starts_with(Area::Apps.subtitle()));
+    for look in LookId::ALL {
         let o = open(cx, look);
         run(cx, &o.model, Command::Navigate(Area::Apps));
-        assert_eq!(label(cx, o.window, "apps-intro").as_deref(), Some(expected), "{look:?}");
-        // The command centre says the first sentence in the header, the
-        // plain list (no header) in the form: once either way.
-        let in_header = look == LookId::CommandCentre;
-        let said = usize::from(in_header) + usize::from(expected.starts_with(Area::Apps.subtitle()));
-        assert_eq!(said, 1, "{look:?}");
+        assert_eq!(label(cx, o.window, "apps-intro").as_deref(), Some(NOTE), "{look:?}");
     }
 }
 

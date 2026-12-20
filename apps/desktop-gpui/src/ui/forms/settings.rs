@@ -1,4 +1,4 @@
-//! The Settings form: the look (the main one, the Rack, the plain list),
+//! The Settings form: the look (Standard or the Rack),
 //! launch at login (with the approval macOS may ask for), the latency a
 //! receiver starts with and the logs. The driver card and the Bluetooth
 //! idle form sit beside it.

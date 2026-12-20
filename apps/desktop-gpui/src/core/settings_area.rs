@@ -101,7 +101,7 @@ pub const LOGIN_APPROVAL_TITLE: &str = "Launch at login waits for your approval"
 pub const LOGIN_APPROVAL_DETAIL: &str =
     "Allow Audio Suite in System Settings > General > Login Items. It then starts in the menu bar at every login.";
 
-/// The idle times the palette and the plain list offer (the saved one is
+/// The idle times the palette offers (the saved one is
 /// added when it is none of them).
 pub const BT_IDLE_STEPS: [f64; 5] = [5.0, 10.0, 15.0, 30.0, 60.0];
 

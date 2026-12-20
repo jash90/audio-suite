@@ -627,13 +627,13 @@ mod tests {
         let file = dir.join("desktop-gpui.json");
         let model = demo_model_with(cx, WindowSettingsStore::file(&file));
         let seen = events(cx, &model);
-        model.update(cx, |m, cx| m.run(Command::SwitchLook(LookId::PlainList), cx));
-        assert_eq!(model.read_with(cx, |m, _| m.look()), LookId::PlainList);
+        model.update(cx, |m, cx| m.run(Command::SwitchLook(LookId::Rack), cx));
+        assert_eq!(model.read_with(cx, |m, _| m.look()), LookId::Rack);
         // A new start comes back in the saved look.
         let again = demo_model_with(cx, WindowSettingsStore::file(&file));
-        assert_eq!(again.read_with(cx, |m, _| m.look()), LookId::PlainList);
+        assert_eq!(again.read_with(cx, |m, _| m.look()), LookId::Rack);
         std::fs::remove_dir_all(&dir).ok();
-        assert_eq!(seen.borrow().as_slice(), [ModelEvent::Intent(Command::SwitchLook(LookId::PlainList))]);
+        assert_eq!(seen.borrow().as_slice(), [ModelEvent::Intent(Command::SwitchLook(LookId::Rack))]);
         model.update(cx, |m, cx| m.run(Command::ListNext, cx));
         assert_eq!(seen.borrow().last(), Some(&ModelEvent::Intent(Command::ListNext)));
     }

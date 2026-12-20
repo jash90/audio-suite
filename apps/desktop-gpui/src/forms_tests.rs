@@ -109,15 +109,6 @@ fn listen_plays_a_mac_from_the_keys_and_both_looks_show_it(cx: &mut TestAppConte
         assert!(window.try_find_by_label("Listen latency").is_none());
     })
     .unwrap();
-
-    run(cx, &o.model, Command::SwitchLook(LookId::PlainList));
-    let row = label(cx, o.window, "row-listen").expect("the plain list shows the Listen row");
-    assert!(row.contains("Playing Test Mac (2)"), "{row}");
-    assert!(exists(cx, o.window, "listen-mac-0-action-0"));
-    run(cx, &o.model, Command::StopListening);
-    assert!(label(cx, o.window, "row-listen")
-        .unwrap()
-        .contains("Not playing"));
 }
 
 #[gpui::test]
@@ -407,12 +398,6 @@ fn a_permission_in_the_way_shows_with_its_fix_in_every_look(cx: &mut TestAppCont
                 );
                 click(cx, &o, "permission-open");
             }
-            LookId::PlainList => {
-                assert!(label(cx, o.window, "row-permission")
-                    .unwrap()
-                    .starts_with("Problem: Local Network access is off"));
-                click(cx, &o, "permission-action-0");
-            }
             LookId::Rack => {
                 assert_eq!(
                     label(cx, o.window, "permission").as_deref(),
@@ -452,7 +437,7 @@ fn a_login_item_waiting_for_approval_shows_with_its_fix_in_every_look(cx: &mut T
         };
         assert!(waiting(cx), "the feed says so in {look:?}");
         let attention = format!("{}: {LOGIN_APPROVAL_TITLE}", crate::core::status::Status::Attention.label());
-        // Both looks show the Settings form (the plain list as a form section).
+        // Both looks show the Settings form.
         assert_eq!(label(cx, o.window, "login-approval"), Some(attention));
         click(cx, &o, "login-approval-open");
         let open = Command::Preference(crate::core::settings_area::PreferenceAction::OpenLoginItems);

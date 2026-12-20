@@ -891,7 +891,7 @@ mod tests {
 
     #[test]
     fn every_group_is_in_the_group_order() {
-        for e in palette_entries(&rich_snapshot(), LookId::PlainList) {
+        for e in palette_entries(&rich_snapshot(), LookId::Rack) {
             assert!(GROUP_ORDER.contains(&e.group), "{}", e.group);
         }
     }
@@ -911,7 +911,7 @@ mod tests {
     fn targets_split_backend_shell_and_look() {
         assert_eq!(Command::StartSending.target(), Target::Backend);
         assert_eq!(Command::InstallDriver.target(), Target::Backend);
-        assert_eq!(Command::SwitchLook(LookId::PlainList).target(), Target::Shell);
+        assert_eq!(Command::SwitchLook(LookId::Rack).target(), Target::Shell);
         assert_eq!(Command::Navigate(Area::Send).target(), Target::Look);
     }
 }

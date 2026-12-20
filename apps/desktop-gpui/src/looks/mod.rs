@@ -15,7 +15,6 @@ use crate::ui::model::AppModel;
 use crate::ui::theme::Tokens;
 
 pub mod command_centre;
-pub mod plain_list;
 pub mod rack;
 
 /// What the shell hosts: the look's root view and the element to focus
@@ -55,7 +54,6 @@ pub fn window_min_size() -> (f32, f32) {
 pub fn look(id: LookId) -> &'static dyn Look {
     match id {
         LookId::CommandCentre => &command_centre::CommandCentreLook,
-        LookId::PlainList => &plain_list::PlainListLook,
         LookId::Rack => &rack::RackLook,
     }
 }
@@ -77,7 +75,6 @@ mod tests {
     fn looks_do_not_use_desktop_core() {
         let sources = [
             ("mod.rs", include_str!("mod.rs")),
-            ("plain_list.rs", include_str!("plain_list.rs")),
             ("command_centre/mod.rs", include_str!("command_centre/mod.rs")),
             ("command_centre/panels.rs", include_str!("command_centre/panels.rs")),
             ("command_centre/areas.rs", include_str!("command_centre/areas.rs")),

@@ -52,8 +52,6 @@ pub struct WindowSize {
 impl WindowSize {
     /// The Standard look's (a sidebar beside the page).
     pub const WIDE: WindowSize = WindowSize { default: (1180.0, 760.0), min: (880.0, 540.0) };
-    /// One column.
-    pub const NARROW: WindowSize = WindowSize { default: (560.0, 760.0), min: (420.0, 480.0) };
 }
 
 /// Where to open.
@@ -109,7 +107,8 @@ mod tests {
     #[test]
     fn first_open_is_centred_at_the_default() {
         assert_eq!(place(None, WindowSize::WIDE, &[MAIN]), Placement::Centered { width: 1180.0, height: 760.0 });
-        assert_eq!(place(None, WindowSize::NARROW, &[]), Placement::Centered { width: 560.0, height: 760.0 });
+        let narrow = WindowSize { default: (560.0, 760.0), min: (420.0, 480.0) };
+        assert_eq!(place(None, narrow, &[]), Placement::Centered { width: 560.0, height: 760.0 });
     }
 
     #[test]

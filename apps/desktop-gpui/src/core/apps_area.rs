@@ -63,7 +63,7 @@ fn preset_label(id: &str) -> String {
     suite_desktop_core::apps::EqPreset::from_id(id).map_or_else(|| id.to_owned(), |p| p.label().to_owned())
 }
 
-/// The volume steps the palette and the plain list offer.
+/// The volume steps the palette offers.
 pub const VOLUME_STEPS: [u8; 5] = [0, 25, 50, 75, 100];
 
 /// One app.
@@ -234,7 +234,7 @@ mod tests {
     fn the_form_does_not_repeat_the_area_header() {
         let subtitle = crate::core::command::Area::Apps.subtitle();
         assert!(!NOTE.contains(subtitle), "the header already says it");
-        assert_eq!(INTRO, format!("{subtitle} {NOTE}"), "the plain list's row keeps the whole sentence");
+        assert_eq!(INTRO, format!("{subtitle} {NOTE}"), "the empty list's row keeps the whole sentence");
     }
 
     #[test]
