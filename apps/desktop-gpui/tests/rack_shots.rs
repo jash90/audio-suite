@@ -84,5 +84,26 @@ fn main() {
         }
         cx.update_window(window.into(), |_, window, _| window.remove_window()).unwrap();
         cx.run_until_parked();
+        // The menu-bar panel, in the same state and finish.
+        let panel_model = model.clone();
+        let panel = cx
+            .open_offscreen_window(
+                size(px(suite_desktop_gpui::ui::panel::PANEL_WIDTH), px(suite_desktop_gpui::ui::panel::PANEL_HEIGHT)),
+                move |window, cx| {
+                    let panel = cx.new(|cx| suite_desktop_gpui::ui::panel::MenuBarPanel::new(panel_model, window, cx));
+                    cx.new(|cx| gpui_kit::base::Root::new(panel, window, cx))
+                },
+            )
+            .unwrap();
+        cx.update_window(panel.into(), |_, window, cx| {
+            theme::apply(suite_desktop_gpui::looks::look(look).tokens(dark), cx);
+            window.refresh();
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let image = cx.capture_screenshot(panel.into()).unwrap();
+        image.save(dir.join(format!("panel-{}-{name}.png", look.key()))).unwrap();
+        cx.update_window(panel.into(), |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
     }
 }

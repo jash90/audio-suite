@@ -12,6 +12,7 @@ pub mod keys;
 pub mod levels;
 pub mod model;
 pub mod palette;
+pub mod panel;
 pub mod prompt;
 pub mod shell;
 pub mod theme;

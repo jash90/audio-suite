@@ -57,6 +57,8 @@ pub struct AppModel {
     /// [`AppModel::toggle_busy`]).
     toggle_pending: usize,
     window_open: bool,
+    /// The menu-bar panel is open: it shows the full state too.
+    panel_open: bool,
     poll: Option<Task<()>>,
     /// Keeps the app out of App Nap while it streams (either side); the
     /// poll runs with the window closed too, so it follows the activity.
@@ -95,6 +97,7 @@ impl AppModel {
             pending: 0,
             toggle_pending: 0,
             window_open: false,
+            panel_open: false,
             poll: None,
             nap: NapGuard::system(),
             artwork: None,
@@ -361,6 +364,20 @@ impl AppModel {
         cx.notify();
     }
 
+    /// The menu-bar panel opened or closed: while it is open the full state
+    /// is polled too, as for the window (the panel is often the only view).
+    pub fn set_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.panel_open = open;
+        if open {
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn panel_open(&self) -> bool {
+        self.panel_open
+    }
+
     /// Reads the state once (off the main thread).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let backend = self.backend.clone();
@@ -374,7 +391,7 @@ impl AppModel {
     /// Polls every [`POLL`] until the model is dropped.
     pub fn start_polling(&mut self, cx: &mut Context<Self>) {
         self.poll = Some(cx.spawn(async move |this, cx| loop {
-            let Ok((backend, full)) = this.update(cx, |model, _| (model.backend.clone(), model.window_open)) else {
+            let Ok((backend, full)) = this.update(cx, |model, _| (model.backend.clone(), model.window_open || model.panel_open)) else {
                 break;
             };
             let executor = cx.background_executor().clone();

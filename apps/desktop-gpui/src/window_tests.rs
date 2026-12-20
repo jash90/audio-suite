@@ -484,3 +484,82 @@ fn the_macs_volume_follows_the_system_and_sets_it(cx: &mut TestAppContext) {
     let percent = o.model.read_with(cx, |m, _| crate::core::view_model::sound_vm(m.snapshot()).and_then(|vm| vm.volume_percent));
     assert_eq!(percent, Some(25));
 }
+
+#[gpui::test]
+fn the_menu_bar_panel_shows_the_stream_and_a_way_to_each_page(cx: &mut TestAppContext) {
+    use crate::ui::panel::{MenuBarPanel, PANEL_HEIGHT, PANEL_WIDTH};
+    let o = open(cx, LookId::CommandCentre);
+    let model = o.model.clone();
+    let (panel, _) = cx
+        .update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(PANEL_WIDTH), px(PANEL_HEIGHT)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| MenuBarPanel::new(model, window, cx)))
+        })
+        .expect("panel window");
+    cx.run_until_parked();
+    let headline = |cx: &mut TestAppContext| o.model.read_with(cx, |m, _| send_vm(m.snapshot()).headline);
+    let shown = headline(cx);
+    assert_eq!(label(cx, panel, "panel-headline").as_deref(), Some(shown.as_str()));
+    for id in ["panel-toggle", "panel-send-to", "panel-listen", "panel-devices", "panel-network", "panel-activity", "panel-settings"] {
+        assert!(exists(cx, panel, id), "{id}");
+    }
+    run(cx, &o.model, Command::StartSending);
+    let now = headline(cx);
+    assert_ne!(now, shown, "the demo's headline changes when sending starts");
+    assert_eq!(label(cx, panel, "panel-headline").as_deref(), Some(now.as_str()), "the panel follows the model");
+}
+
+#[gpui::test]
+fn escape_closes_the_menu_bar_panel_from_inside_and_the_model_polls_only_while_open(cx: &mut TestAppContext) {
+    use crate::ui::panel;
+    let o = open(cx, LookId::CommandCentre);
+    let model = o.model.clone();
+    cx.update(|cx| cx.set_global(crate::ui::model::GlobalModel(model)));
+    let icon = panel::Placement { display: None, origin: gpui::point(px(1000.), px(43.)) };
+    cx.update(|cx| panel::toggle(icon, cx));
+    cx.run_until_parked();
+    let window = cx.update(panel::panel_window).expect("the panel is open");
+    assert!(o.model.read_with(cx, |m, _| m.panel_open()), "the panel asks for the full state");
+    assert!(exists(cx, window, "panel-headline"));
+    // Escape is handled inside the panel's own key handler.
+    cx.update_window(window, |_, window, cx| window.press("escape", cx)).unwrap();
+    cx.run_until_parked();
+    assert!(cx.update_window(window, |_, _, _| ()).is_err(), "the panel window is gone");
+    assert!(cx.update(panel::panel_window).is_none());
+    assert!(!o.model.read_with(cx, |m, _| m.panel_open()));
+    // The icon opens it again.
+    cx.update(|cx| panel::toggle(icon, cx));
+    cx.run_until_parked();
+    assert!(cx.update(panel::panel_window).is_some(), "a click on the icon opens it again");
+}
+
+#[gpui::test]
+fn the_shortcuts_shown_in_the_menu_bar_panel_work_there(cx: &mut TestAppContext) {
+    use crate::ui::panel;
+    let o = open(cx, LookId::CommandCentre);
+    let model = o.model.clone();
+    cx.update(|cx| {
+        cx.set_global(crate::ui::model::GlobalModel(model));
+        cx.set_global(crate::ui::app::MainWindow(Some(o.window)));
+    });
+    run(cx, &o.model, Command::Navigate(Area::Send));
+    let placement = panel::Placement { display: None, origin: gpui::point(px(1000.), px(43.)) };
+    cx.update(|cx| panel::toggle(placement, cx));
+    cx.run_until_parked();
+    let window = cx.update(panel::panel_window).expect("the panel is open");
+    let sending = |cx: &mut TestAppContext| o.model.read_with(cx, |m, _| m.snapshot().ui.sender.running);
+    assert!(!sending(cx));
+
+    // ⌘↩ (on the panel's toggle) starts the stream; the panel stays.
+    cx.update_window(window, |_, window, cx| window.press("cmd-enter", cx)).unwrap();
+    cx.run_until_parked();
+    assert!(sending(cx), "⌘↩ in the panel starts sending");
+    assert!(cx.update(panel::panel_window).is_some(), "the panel stays open");
+
+    // ⌘, (on the Settings link) opens Settings in the main window.
+    cx.update_window(window, |_, window, cx| window.press("cmd-,", cx)).unwrap();
+    cx.run_until_parked();
+    assert!(cx.update(panel::panel_window).is_none(), "the panel closes");
+    assert_eq!(label(cx, o.window, "title").as_deref(), Some("Settings"));
+}

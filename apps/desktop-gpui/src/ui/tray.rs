@@ -1,11 +1,12 @@
-//! The menu-bar icon (tray-icon) and its native menu (muda). Created on the
+//! The menu-bar icon (tray-icon): a left click opens the panel
+//! (`ui::panel`), a right click its native menu (muda). Created on the
 //! main thread inside GPUI's run loop; muda calls its event handler on the
 //! main thread too, and the handler only forwards the command through a
 //! channel to a GPUI task, so no AppKit callback ever re-enters GPUI.
 
 use gpui::{App, AsyncApp, Entity, Global};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::core::command::Command;
 use crate::core::tray_model::{command_for_menu_id, TrayIconKind, TrayVm, MENU};
@@ -161,6 +162,8 @@ pub fn install(model: &Entity<AppModel>, cx: &mut App, on_command: fn(Command, &
     let icon = TrayIconBuilder::new()
         .with_id("audio-suite")
         .with_menu(Box::new(menu))
+        // A left click opens the panel; the menu stays on a right click.
+        .with_menu_on_left_click(false)
         .with_icon_templated(icons.icon(vm.icon).ok_or("bad tray icon")?)
         .with_tooltip(&vm.tooltip)
         .build()
@@ -175,6 +178,29 @@ pub fn install(model: &Entity<AppModel>, cx: &mut App, on_command: fn(Command, &
     cx.spawn(async move |cx: &mut AsyncApp| {
         while let Ok(command) = receiver.recv().await {
             cx.update(|cx| on_command(command, cx));
+        }
+    })
+    .detach();
+
+    // The icon's left click, with its frame: the panel opens under it. The
+    // handler runs on the main thread inside AppKit's event dispatch, so it
+    // only forwards, like the menu's.
+    // The pointer is read here, at the click, to tell which display's menu
+    // bar it was.
+    type Click = ((f64, f64, f64, f64), Option<gpui::Point<gpui::Pixels>>);
+    let (clicks, clicked) = async_channel::unbounded::<Click>();
+    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+        if let TrayIconEvent::Click { rect, button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+            let icon = (rect.position.x, rect.position.y, f64::from(rect.size.width), f64::from(rect.size.height));
+            let _ = clicks.try_send((icon, crate::ui::panel::pointer()));
+        }
+    }));
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        while let Ok((icon, pointer)) = clicked.recv().await {
+            cx.update(|cx| {
+                let placement = crate::ui::panel::place(icon, pointer, &crate::ui::panel::screens());
+                crate::ui::panel::toggle(placement, cx);
+            });
         }
     })
     .detach();
