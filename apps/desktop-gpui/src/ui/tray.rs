@@ -185,17 +185,21 @@ pub fn install(model: &Entity<AppModel>, cx: &mut App, on_command: fn(Command, &
     // The icon's left click, with its frame: the panel opens under it. The
     // handler runs on the main thread inside AppKit's event dispatch, so it
     // only forwards, like the menu's.
-    let (clicks, clicked) = async_channel::unbounded::<(f64, f64, f64, f64)>();
+    // The pointer is read here, at the click, to tell which display's menu
+    // bar it was.
+    type Click = ((f64, f64, f64, f64), Option<gpui::Point<gpui::Pixels>>);
+    let (clicks, clicked) = async_channel::unbounded::<Click>();
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
         if let TrayIconEvent::Click { rect, button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-            let _ = clicks.try_send((rect.position.x, rect.position.y, f64::from(rect.size.width), f64::from(rect.size.height)));
+            let icon = (rect.position.x, rect.position.y, f64::from(rect.size.width), f64::from(rect.size.height));
+            let _ = clicks.try_send((icon, crate::ui::panel::pointer()));
         }
     }));
     cx.spawn(async move |cx: &mut AsyncApp| {
-        while let Ok((x, y, w, h)) = clicked.recv().await {
+        while let Ok((icon, pointer)) = clicked.recv().await {
             cx.update(|cx| {
-                let icon = crate::ui::panel::icon_bounds(x, y, w, h, crate::ui::panel::main_screen_scale());
-                crate::ui::panel::toggle(icon, cx);
+                let placement = crate::ui::panel::place(icon, pointer, &crate::ui::panel::screens());
+                crate::ui::panel::toggle(placement, cx);
             });
         }
     })

@@ -16,7 +16,7 @@ use crate::ui::shell::Shell;
 
 /// The open window, if any.
 #[derive(Default)]
-struct MainWindow(Option<AnyWindowHandle>);
+pub(crate) struct MainWindow(pub(crate) Option<AnyWindowHandle>);
 
 impl Global for MainWindow {}
 
