@@ -186,8 +186,6 @@ impl Render for Palette {
                     }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .w(px(560.))
-                    // The narrow look's window is narrower than 560.
-                    .max_w_full()
                     .max_h(px(440.))
                     .flex()
                     .flex_col()

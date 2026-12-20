@@ -108,7 +108,7 @@ impl Rack {
         let bars = cx.new(|cx| units::MeterView::new(meter.clone(), units::MeterKind::Bars, cx));
         let listen_form = cx.new(|cx| crate::ui::forms::listen::ListenForm::new(model.clone(), window, cx));
         let network_form = cx.new(|cx| crate::ui::forms::network::NetworkForm::new(model.clone(), window, cx));
-        let apps_form = cx.new(|cx| crate::ui::forms::apps::AppsForm::new(model.clone(), crate::core::apps_area::NOTE, window, cx));
+        let apps_form = cx.new(|cx| crate::ui::forms::apps::AppsForm::new(model.clone(), window, cx));
         let sound_form = cx.new(|cx| crate::ui::forms::sound::SoundForm::new(model.clone(), window, cx));
         let mic_meter = cx.new(|cx| crate::ui::forms::mic_meter::MicMeter::new(model.clone(), cx));
         let subscriptions = vec![
