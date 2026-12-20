@@ -133,7 +133,7 @@ The default look is the "P3 · Command centre" design.
 | Crate | `apps/desktop-gpui` | Library `suite_desktop_gpui` plus binary `suite-desktop-gpui` (`--demo`, `--background`). |
 | Layer 1: core | `src/core/` | No GPUI types, everything unit-tested. `backend` (an object-safe `Backend` over `AppCore` plus the driver, under its own lock), `command` (the registry: every action, its target, the palette entries), `keymap`, `view_model` (Send, driver, status bar), `activity` (the feed, derived from snapshot diffs and command errors), `fallback` (the list fallback), `tray_model`, `look_id` (the look choice and its settings file), `status` (statuses and glyph shapes), `demo` (a stand-in engine, store and driver). |
 | Layer 2: shared UI | `src/ui/` | `model` (the app model: runs every command, polls, persists the look), `shell` (hosts the look, the palette, keys, theme, driver sheet, error notices), `palette` (⌘K), `keys` (one action, `RunKey`, for every binding), `theme` (tokens, mapping onto gpui-component, contrast tests), `widgets` (status glyphs, key hints, banners, fallback rows), `tray`, `app` (lifecycle). |
-| Layer 3: looks | `src/looks/` | The `Look` trait and registry. `command_centre` (P3) and `plain_list`. |
+| Layer 3: looks | `src/looks/` | The `Look` trait and registry. `command_centre` (Standard) and `rack`. |
 | Dev run | `scripts/run-desktop-gpui.sh` | Demo backend by default; `--live` for the real engine (quit the Tauri app first); `--background`. |
 | CI | `.github/workflows/ci.yml`, `scripts/check-targets.sh` | Built, tested and linted on macOS only. |
 
@@ -189,15 +189,10 @@ The default look is the "P3 · Command centre" design.
   card, launch at login, the latency and Bluetooth idle disconnect. The
   "coming to this window" banner is left for an area added later.
 
-### Plain list (second look)
-One column made from the list fallback. Every row shows a status
-glyph, a title, a detail and its action buttons. Pick lists (device,
-receiver, quality) offer "Change… ⌘K", which opens the palette. J/K, ↩,
-⌥↩, Escape and the ⌘1…⌘7 jumps work here too. It proves the seam: the
-look is about 200 lines and uses nothing but layers 1 and 2. Stage 2 added
-the shared mic meter under its rows; in its Now Playing, Apps, Devices and
-Settings sections it places the same shared forms as the command centre
-instead of rows.
+### Plain list (removed)
+The second look was one column made from the list fallback. It proved
+the seam (about 200 lines over layers 1 and 2) and was removed once the
+Rack became the second look. A saved `plain-list` choice opens Standard.
 
 ### One command registry
 - `Command` (in `core::command`) is the single list of actions.
@@ -243,7 +238,7 @@ the field and is not also taken as the list's ↩.
 | Mic meter | `core/mic_meter.rs`, `ui/forms/mic_meter.rs` | Its own entity: reads `Backend::mic_level` every 100 ms only while mic audio arrives and the window is open, so only the meter redraws. AccessKit `Meter` with the dB value. |
 | Permissions | `suite-desktop-core` `permissions.rs`, `core/permission.rs`, `ui/forms/permission.rs` | A banner, a palette entry, a list row and a feed line with "Open System Settings" (only `x-apple.systempreferences:` URLs are opened). |
 | App Nap | `suite-desktop-core` `app_nap.rs`, `ui/model.rs` | The app model holds the activity while it sends or listens. |
-| Forms | `src/ui/forms/` | Each area's controls, look-independent, driven by the view models. The command centre places the Listen and Network forms in its main panel and the meter in the inspector; the plain list keeps its rows and adds the meter. |
+| Forms | `src/ui/forms/` | Each area's controls, look-independent, driven by the view models. The command centre places the Listen and Network forms in its main panel and the meter in the inspector; the Rack shows them in its units. |
 
 ## How to add a look
 
@@ -257,7 +252,7 @@ the field and is not also taken as the list's ↩.
    - `tokens(dark)` is optional; the standard palette is the default;
    - `window_size()` is optional: the default size the window opens with
      the first time in your look, and its minimum (`WindowSize::WIDE`
-     unless you say otherwise; the plain list is `NARROW`). The window
+     unless you say otherwise). The window
      comes back at the size and place it was left in each look;
    - `build(model, window, cx)` creates your root view and returns
      `LookView { view, focus }`, where `focus` is the element that gets
@@ -359,12 +354,10 @@ the field and is not also taken as the list's ↩.
   - the area forms: muting and resetting an app, pairing with a code
     through the text prompt, the Bluetooth idle and login switches, Now
     Playing while sending;
-  - the plain list scrolls to the area it goes to, each look gets its own
-    window size back, and a look switch keeps the new look's saved place.
+  - each look gets its own window size back, and a look switch keeps the new look's saved place.
 - **Stage 2 (forms, `forms_tests.rs`, `coverage_tests.rs`):**
   - Listen: J and ↩ play a Mac, "Play here instead", no latency control
-    of its own (it is in Settings),
-    the same state in the plain list;
+    of its own (it is in Settings);
   - Network: J and ↩ stream to a peer, a typed tailnet name in the field
     (E is typed, ↩ submits the field only), an unknown name refused into
     the Network feed, Use receivers, the Internet quality;
@@ -410,7 +403,7 @@ the field and is not also taken as the list's ↩.
     LaunchAgent plist (`dev.audiosuite.desktop-gpui`, also started with
     `--background`). The switch shows this app's own item; while macOS
     waits for the user to allow it (`requiresApproval`), the switch is on,
-    and the Settings form, the plain list row and the feed say so, with an
+    and the Settings form and the feed say so, with an
     "Open Login Items" button (`SMAppService.openSystemSettingsLoginItems`).
     The login item is read again on every state read while the window is open, so allowing or removing it in System Settings shows without a restart. The setting is the
     shared `launch_at_login`;
@@ -435,8 +428,7 @@ the field and is not also taken as the list's ↩.
   in `<config dir>/audio-suite/logs`, as `suite send --log-dir`. It is read
   at the next start: the switch does not restart a running sender (no gap
   in the audio for a diagnostics option). Switch in the Send inspector
-  ("Stats log"), command palette ("Stats log: turn on …") and the
-  plain list. The live stats gain "Receivers" ("Looking for receivers" /
+  ("Stats log") and the command palette ("Stats log: turn on …"). The live stats gain "Receivers" ("Looking for receivers" /
   "N receivers found") and "Tap" (capture frames per second, from the
   sender's frame counter like packets/s). Not ported: a tray menu item.
   The Tauri tray never had a stats toggle (the Swift Sender did), and

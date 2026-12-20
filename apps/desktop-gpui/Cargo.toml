@@ -1,7 +1,7 @@
 [package]
 name = "suite-desktop-gpui"
 version = "0.4.0"
-description = "Audio Suite tray app with a native GPUI window (looks: P3 command centre, plain list)."
+description = "Audio Suite tray app with a native GPUI window (looks: Standard, Rack)."
 edition = "2021"
 # GPUI (the gpui-pre snapshot that gpui-component pins) needs a newer
 # toolchain than the core crates: it is edition 2024, and gpui-pre-macros

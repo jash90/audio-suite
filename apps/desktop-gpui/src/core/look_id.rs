@@ -19,21 +19,17 @@ pub enum LookId {
     /// Standard: grouped sidebar, the stream's state on top, ⌘K-first.
     #[default]
     CommandCentre,
-    /// One scrolling list of sections; the accessible fallback and the
-    /// proof that a second look reuses the same layers.
-    PlainList,
     /// W2: a 19-inch rack of hardware units with drawn knobs and meters.
     Rack,
 }
 
 impl LookId {
-    pub const ALL: [LookId; 3] = [LookId::CommandCentre, LookId::PlainList, LookId::Rack];
+    pub const ALL: [LookId; 2] = [LookId::CommandCentre, LookId::Rack];
 
     /// The id written to the settings file.
     pub fn key(self) -> &'static str {
         match self {
             LookId::CommandCentre => "command-centre",
-            LookId::PlainList => "plain-list",
             LookId::Rack => "rack",
         }
     }
@@ -45,7 +41,6 @@ impl LookId {
     pub fn name(self) -> &'static str {
         match self {
             LookId::CommandCentre => "Standard",
-            LookId::PlainList => "Plain list",
             LookId::Rack => "Rack",
         }
     }
@@ -53,7 +48,6 @@ impl LookId {
     pub fn description(self) -> &'static str {
         match self {
             LookId::CommandCentre => "A sidebar of areas in groups, the stream's state on top; ⌘K for everything.",
-            LookId::PlainList => "Everything in one list, top to bottom.",
             LookId::Rack => "Hardware units in a rack: knobs, meters and displays.",
         }
     }
@@ -134,14 +128,19 @@ mod tests {
         let settings = WindowSettings { windows: BTreeMap::new(), look: Some("orbit-map".into()) };
         assert_eq!(settings.look(), LookId::CommandCentre);
         assert_eq!(WindowSettings::default().look(), LookId::CommandCentre);
+        // The plain list is gone: a choice saved by an older version opens
+        // the default look.
+        let old = WindowSettings { windows: BTreeMap::new(), look: Some("plain-list".into()) };
+        assert_eq!(LookId::from_key("plain-list"), None);
+        assert_eq!(old.look(), LookId::CommandCentre);
     }
 
     #[test]
     fn the_choice_survives_a_restart() {
         let dir = std::env::temp_dir().join(format!("suite-gpui-look-{}", std::process::id()));
         let store = WindowSettingsStore::beside(&dir.join("desktop.json"));
-        store.save(&WindowSettings { windows: BTreeMap::new(), look: Some(LookId::PlainList.key().into()) }).unwrap();
-        assert_eq!(store.load().look(), LookId::PlainList);
+        store.save(&WindowSettings { windows: BTreeMap::new(), look: Some(LookId::Rack.key().into()) }).unwrap();
+        assert_eq!(store.load().look(), LookId::Rack);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -151,20 +150,20 @@ mod tests {
         let store = WindowSettingsStore::beside(&dir.join("desktop.json"));
         let place = Rect::new(40.0, 60.0, 900.0, 600.0);
         store.update(|s| {
-            s.windows.insert(LookId::PlainList.key().into(), place);
+            s.windows.insert(LookId::Rack.key().into(), place);
         })
         .unwrap();
-        store.update(|s| s.look = Some(LookId::PlainList.key().into())).unwrap();
+        store.update(|s| s.look = Some(LookId::Rack.key().into())).unwrap();
         let again = WindowSettingsStore::beside(&dir.join("desktop.json")).load();
-        assert_eq!(again.look(), LookId::PlainList);
-        assert_eq!(again.windows.get("plain-list"), Some(&place));
+        assert_eq!(again.look(), LookId::Rack);
+        assert_eq!(again.windows.get("rack"), Some(&place));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn memory_store_never_writes() {
         let store = WindowSettingsStore::memory();
-        store.save(&WindowSettings { windows: BTreeMap::new(), look: Some("plain-list".into()) }).unwrap();
+        store.save(&WindowSettings { windows: BTreeMap::new(), look: Some("rack".into()) }).unwrap();
         assert_eq!(store.load(), WindowSettings::default());
     }
 }

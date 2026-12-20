@@ -1,5 +1,5 @@
 //! Screenshots of a look (the rack unless `RACK_SHOTS_LOOK` names
-//! another: `command-centre`, `plain-list`) for design review, rendered with the real macOS
+//! another: `command-centre`) for design review, rendered with the real macOS
 //! renderer into an off-screen window (it never takes focus). Without
 //! `RACK_SHOTS_DIR` it does nothing; with it, run
 //! `RACK_SHOTS_DIR=<dir> cargo test -p suite-desktop-gpui --test rack_shots`.

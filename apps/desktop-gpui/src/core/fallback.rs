@@ -1,7 +1,7 @@
 //! The list fallback: the whole window as plain sections of rows, each row a
 //! status, a title, a detail and its actions. Any look can show it for an
-//! area it has no layout of its own for, and the plain-list look is nothing
-//! but this list. Built from the same view models as every other look.
+//! area it has no layout of its own for. Built from the same view models as
+//! every other look.
 
 use crate::core::activity::ActivityFeed;
 use crate::core::{apps_area, devices_area, now_playing, settings_area};
@@ -40,7 +40,7 @@ impl FallbackRow {
     }
 }
 
-/// "Change… ⌘K": a pick list the plain list leaves to the palette.
+/// "Change… ⌘K": a pick list a row leaves to the palette.
 pub(crate) fn change_in_palette() -> (String, Command) {
     let keys = shortcut_for(&Command::OpenPalette).map(display).unwrap_or_default();
     (format!("Change… {keys}").trim_end().to_owned(), Command::OpenPalette)
