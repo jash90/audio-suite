@@ -151,7 +151,7 @@ impl CommandCentre {
                 }
             }),
         ];
-        let apps_form = cx.new(|cx| AppsForm::new(model.clone(), crate::core::apps_area::NOTE, window, cx));
+        let apps_form = cx.new(|cx| AppsForm::new(model.clone(), window, cx));
         Self {
             model,
             area: Area::Send,
