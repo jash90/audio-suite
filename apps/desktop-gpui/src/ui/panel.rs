@@ -225,6 +225,7 @@ enum Picker {
 }
 
 pub struct MenuBarPanel {
+    stream_expanded: bool,
     show_other_devices: bool,
     bluetooth_error: Option<String>,
     picker: Option<Picker>,
@@ -276,6 +277,7 @@ impl MenuBarPanel {
         ];
         let sound = cx.new(|cx| crate::ui::forms::sound::SoundForm::new(model.clone(), window, cx));
         Self {
+            stream_expanded: false,
             show_other_devices: false,
             bluetooth_error: None,
             picker: None,
@@ -403,6 +405,48 @@ impl MenuBarPanel {
             }
         }
         col.into_any_element()
+    }
+
+    fn stream_header(&self, send: &SendVm, route: &RouteVm, t: &Tokens, cx: &Context<Self>) -> AnyElement {
+        let summary = if route.connected {
+            route.receiver.as_str()
+        } else if send.running {
+            "Łączenie…"
+        } else {
+            "Wyłączone"
+        };
+        div()
+            .id("panel-stream-header")
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!("Przesyłanie, {summary}")))
+            .test_support()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(40.))
+            .px(px(15.))
+            .gap(px(8.))
+            .border_t_1()
+            .border_b_1()
+            .border_color(hsla(t.line))
+            .bg(hsla(t.surface))
+            .cursor_pointer()
+            .hover(|d| d.bg(hsla(t.hover)))
+            .child(
+                gpui_kit::component::Icon::default()
+                    .data(include_bytes!("../../assets/icons/route-cast.svg"))
+                    .size(px(18.))
+                    .text_color(hsla(t.accent)),
+            )
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Przesyłanie"))
+            .child(div().flex_1().min_w_0().truncate().text_right().text_size(px(12.)).text_color(hsla(t.muted_text)).child(summary.to_owned()))
+            .child(if self.stream_expanded { "⌃" } else { "⌄" })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.stream_expanded = !this.stream_expanded;
+                this.picker = None;
+                cx.notify();
+            }))
+            .into_any_element()
     }
 
     fn stream(&self, send: &SendVm, route: &RouteVm, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
@@ -650,7 +694,8 @@ impl Render for MenuBarPanel {
                         )
                     })
                     .children(self.apps(cx, &t))
-                    .child(self.stream(&send, &route, &t, cx))
+                    .child(self.stream_header(&send, &route, &t, cx))
+                    .when(self.stream_expanded, |d| d.child(self.stream(&send, &route, &t, cx)))
                     .child(div().h(px(8.)).flex_none())
                     .child(self.link("panel-listen", Area::Receive, "Odbieranie", "", &t))
                     .child(self.link("panel-devices", Area::Devices, "Urządzenia", "", &t))

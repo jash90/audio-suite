@@ -5,13 +5,16 @@ use crate::core::status::Status;
 
 impl MenuBarPanel {
     fn bluetooth_action(&self, id: String, label: String, command: Command, cx: &Context<Self>) -> Button {
-        Button::new(ElementId::Name(id.into())).label(label.clone()).accessibility_label(label).small().disabled(self.model.read(cx).busy()).on_click(
-            cx.listener(move |this, _, _, cx| {
+        Button::new(ElementId::Name(id.into()))
+            .label(label.clone())
+            .accessibility_label(label)
+            .small()
+            .disabled(self.model.read(cx).handoff_busy())
+            .on_click(cx.listener(move |this, _, _, cx| {
                 this.bluetooth_error = None;
                 run_command(&this.model, command.clone(), cx);
                 cx.notify();
-            }),
-        )
+            }))
     }
 
     pub(super) fn bluetooth_section(&self, t: &Tokens, cx: &Context<Self>) -> AnyElement {

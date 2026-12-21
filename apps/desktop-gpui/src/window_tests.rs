@@ -504,6 +504,9 @@ fn the_menu_bar_panel_shows_the_stream_and_a_way_to_each_page(cx: &mut TestAppCo
     assert!(exists(cx, panel, "panel-local"));
     assert!(exists(cx, panel, "panel-mac-volume"));
     assert!(exists(cx, panel, "panel-mixer"));
+    assert!(!exists(cx, panel, "panel-source"));
+    assert!(!exists(cx, panel, "panel-toggle"));
+    cx.update_window(panel, |_, window, cx| window.click("panel-stream-header", cx)).unwrap();
     assert!(!exists(cx, panel, "panel-stream-volume"));
     assert!(!exists(cx, panel, "panel-receiver-0"));
     cx.update_window(panel, |_, window, cx| window.click("panel-send-to", cx)).unwrap();
@@ -511,6 +514,11 @@ fn the_menu_bar_panel_shows_the_stream_and_a_way_to_each_page(cx: &mut TestAppCo
     cx.update_window(panel, |_, window, cx| window.click("panel-source", cx)).unwrap();
     assert!(!exists(cx, panel, "panel-receiver-0"));
     assert!(exists(cx, panel, "panel-source-0"));
+    cx.update_window(panel, |_, window, cx| window.click("panel-stream-header", cx)).unwrap();
+    assert!(!exists(cx, panel, "panel-source"));
+    cx.update_window(panel, |_, window, cx| window.click("panel-stream-header", cx)).unwrap();
+    assert!(!exists(cx, panel, "panel-source-0"));
+    cx.update_window(panel, |_, window, cx| window.click("panel-source", cx)).unwrap();
     cx.update_window(panel, |_, window, cx| window.click("panel-source-0", cx)).unwrap();
     cx.run_until_parked();
     assert!(exists(cx, panel, "panel-input-note"));
@@ -537,7 +545,8 @@ fn escape_closes_the_menu_bar_panel_from_inside_and_the_model_polls_only_while_o
     cx.run_until_parked();
     let window = cx.update(panel::panel_window).expect("the panel is open");
     assert!(o.model.read_with(cx, |m, _| m.panel_open()), "the panel asks for the full state");
-    assert!(exists(cx, window, "panel-toggle"));
+    assert!(exists(cx, window, "panel-stream-header"));
+    assert!(!exists(cx, window, "panel-toggle"));
     // Escape is handled inside the panel's own key handler.
     cx.update_window(window, |_, window, cx| window.press("escape", cx)).unwrap();
     cx.run_until_parked();
@@ -634,7 +643,8 @@ fn panel_moves_bluetooth_both_ways_without_streaming(cx: &mut TestAppContext) {
     };
     assert!(!exists(cx, panel, "panel-bt-0-0"));
     click(cx, "panel-bt-enable");
-    assert!(exists(cx, panel, "panel-toggle"));
+    assert!(exists(cx, panel, "panel-stream-header"));
+    assert!(!exists(cx, panel, "panel-toggle"));
     assert!(exists(cx, panel, "panel-bt-device-0"));
     click(cx, "panel-bt-refresh");
     assert_eq!(label(cx, panel, "panel-bt-0-0").as_deref(), Some("Przenieś na Test Mac (2)"));
@@ -655,9 +665,11 @@ fn panel_moves_bluetooth_both_ways_without_streaming(cx: &mut TestAppContext) {
     click(cx, "panel-bt-others");
     assert_eq!(label(cx, panel, "panel-bt-device-0").as_deref(), Some("Test Headphones"));
     assert!(!exists(cx, panel, "panel-bt-0-0"));
-    assert!(exists(cx, panel, "panel-toggle"));
+    assert!(exists(cx, panel, "panel-stream-header"));
+    assert!(!exists(cx, panel, "panel-toggle"));
     click(cx, "panel-bt-others");
     assert!(!exists(cx, panel, "panel-bt-device-0"));
-    assert!(exists(cx, panel, "panel-toggle"));
+    assert!(exists(cx, panel, "panel-stream-header"));
+    assert!(!exists(cx, panel, "panel-toggle"));
     assert!(!o.model.read_with(cx, |m, _| send_vm(m.snapshot()).running));
 }

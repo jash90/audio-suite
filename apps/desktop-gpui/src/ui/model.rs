@@ -7,7 +7,7 @@
 //! - shell and look commands become [`ModelEvent::Intent`]s, which the
 //!   window shell, the current look and the app react to.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,7 @@ use suite_desktop_core::app_nap::NapGuard;
 use suite_desktop_core::updater::UpdateState;
 
 use crate::core::activity::ActivityFeed;
+use crate::core::apps_area::AppAction;
 use crate::core::backend::Backend;
 use crate::core::command::{palette_entries, Command, PaletteEntry, Target};
 use crate::core::look_id::{LookId, WindowSettingsStore};
@@ -44,6 +45,10 @@ pub enum ModelEvent {
 pub struct AppModel {
     backend: Arc<dyn Backend>,
     snapshot: Snapshot,
+    // Preserve the last slider position until the audio worker acknowledges it.
+    volume_writes: VecDeque<Command>,
+    volume_preview: Option<Snapshot>,
+    volume_revision: u64,
     /// A first snapshot arrived (until then the window shows "loading").
     loaded: bool,
     activity: (bool, bool),
@@ -56,6 +61,7 @@ pub struct AppModel {
     /// Of those, the ones the title bar's send toggle runs (see
     /// [`AppModel::toggle_busy`]).
     toggle_pending: usize,
+    handoff_pending: usize,
     window_open: bool,
     /// The menu-bar panel is open: it shows the full state too.
     panel_open: bool,
@@ -89,6 +95,9 @@ impl AppModel {
         Self {
             backend,
             snapshot: Snapshot::empty(),
+            volume_writes: VecDeque::new(),
+            volume_preview: None,
+            volume_revision: 0,
             loaded: false,
             activity: (false, false),
             feed: ActivityFeed::new(),
@@ -97,6 +106,7 @@ impl AppModel {
             started: Instant::now(),
             pending: 0,
             toggle_pending: 0,
+            handoff_pending: 0,
             window_open: false,
             panel_open: false,
             poll: None,
@@ -130,7 +140,37 @@ impl AppModel {
     }
 
     pub fn snapshot(&self) -> &Snapshot {
-        &self.snapshot
+        self.volume_preview.as_ref().unwrap_or(&self.snapshot)
+    }
+
+    // Only the presentation gets speculative values. Activity and telemetry
+    // continue to use confirmed backend snapshots, including after a failure.
+    fn update_volume_preview(&mut self) {
+        self.volume_preview = None;
+        if self.volume_writes.is_empty() {
+            return;
+        }
+        let mut next = self.snapshot.clone();
+        for command in &self.volume_writes {
+            match command {
+                Command::SetSystemVolume(value) => {
+                    if let Some(sound) = &mut next.ui.system_sound {
+                        if sound.output_volume.is_some() {
+                            sound.output_volume = Some(*value);
+                        }
+                    }
+                }
+                Command::SetSendVolume(value) => next.ui.sender.volume = *value,
+                Command::SetListenVolume(value) => next.ui.receiver.volume = *value,
+                Command::App(AppAction::SetVolume { key, volume, .. }) => {
+                    if let Some(app) = next.apps.apps.iter_mut().find(|a| a.key == *key) {
+                        app.volume = *volume;
+                    }
+                }
+                _ => unreachable!("only volume commands are queued"),
+            }
+        }
+        self.volume_preview = Some(next);
     }
 
     pub fn loaded(&self) -> bool {
@@ -148,6 +188,12 @@ impl AppModel {
     /// The window is open (the app polls the full state only then).
     pub fn window_open(&self) -> bool {
         self.window_open
+    }
+
+    /// Only handoff commands lock the Bluetooth buttons. A volume write
+    /// must not dim them while the audio worker is applying it.
+    pub fn handoff_busy(&self) -> bool {
+        self.handoff_pending > 0
     }
 
     pub fn busy(&self) -> bool {
@@ -268,9 +314,27 @@ impl AppModel {
     }
 
     fn run_backend(&mut self, command: Command, cx: &mut Context<Self>) {
+        let volume = matches!(&command, Command::SetSystemVolume(_) | Command::SetSendVolume(_)
+            | Command::SetListenVolume(_) | Command::App(AppAction::SetVolume { .. }));
+        if volume {
+            // Serialize releases so an earlier write cannot finish last.
+            self.volume_writes.push_back(command.clone());
+            self.update_volume_preview();
+            if self.volume_writes.len() > 1 {
+                cx.notify();
+                return;
+            }
+        }
+        self.dispatch_backend(command, volume, cx);
+    }
+
+    fn dispatch_backend(&mut self, command: Command, volume: bool, cx: &mut Context<Self>) {
+        let revision = self.volume_revision;
         log::debug!("command: {}", command.title());
         let backend = self.backend.clone();
         let toggles = usize::from(command.is_send_toggle());
+        let handoff = usize::from(matches!(&command, Command::Handoff(_)));
+        self.handoff_pending += handoff;
         self.pending += 1;
         self.toggle_pending += toggles;
         cx.notify();
@@ -278,15 +342,29 @@ impl AppModel {
             let ran = command.clone();
             let result = cx.background_executor().spawn(async move { backend.run(&ran) }).await;
             this.update(cx, |model, cx| {
+                model.handoff_pending -= handoff;
                 model.pending -= 1;
                 model.toggle_pending -= toggles;
+                if volume {
+                    model.volume_writes.pop_front();
+                    model.volume_revision += 1;
+                }
                 match result {
+                    Ok(_) if !volume && revision != model.volume_revision => model.refresh(cx),
                     Ok(snapshot) => model.apply(snapshot, cx),
                     Err(error) => {
+                        if volume {
+                            model.update_volume_preview();
+                        }
                         log::warn!("command \"{}\" failed: {error}", command.title());
                         let at = model.now();
                         model.feed.record_error(&command, &error, at);
                         cx.emit(ModelEvent::Failed { command, error });
+                    }
+                }
+                if volume {
+                    if let Some(next) = model.volume_writes.front().cloned() {
+                        model.dispatch_backend(next, true, cx);
                     }
                 }
                 cx.notify();
@@ -315,6 +393,7 @@ impl AppModel {
         }
         self.app_activity = next.apps.supported.then(|| crate::core::view_model::app_activity(&next.apps));
         self.snapshot = next;
+        self.update_volume_preview();
         self.loaded = true;
         self.fetch_artwork(cx);
         cx.notify();
@@ -386,12 +465,20 @@ impl AppModel {
         self.panel_open
     }
 
+    fn apply_read(&mut self, snapshot: Snapshot, revision: u64, cx: &mut Context<Self>) {
+        // A poll started before a completed write may still contain the old level.
+        if self.volume_revision == revision {
+            self.apply(snapshot, cx);
+        }
+    }
+
     /// Reads the state once (off the main thread).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let revision = self.volume_revision;
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
             let snapshot = cx.background_executor().spawn(async move { backend.snapshot() }).await;
-            this.update(cx, |model, cx| model.apply(snapshot, cx)).ok();
+            this.update(cx, |model, cx| model.apply_read(snapshot, revision, cx)).ok();
         })
         .detach();
     }
@@ -399,13 +486,15 @@ impl AppModel {
     /// Polls every [`POLL`] until the model is dropped.
     pub fn start_polling(&mut self, cx: &mut Context<Self>) {
         self.poll = Some(cx.spawn(async move |this, cx| loop {
-            let Ok((backend, full)) = this.update(cx, |model, _| (model.backend.clone(), model.window_open || model.panel_open)) else {
+            let Ok((backend, full, revision)) = this.update(cx, |model, _| {
+                (model.backend.clone(), model.window_open || model.panel_open, model.volume_revision)
+            }) else {
                 break;
             };
             let executor = cx.background_executor().clone();
             let applied = if full {
                 let snapshot = executor.spawn(async move { backend.snapshot() }).await;
-                this.update(cx, |model, cx| model.apply(snapshot, cx))
+                this.update(cx, |model, cx| model.apply_read(snapshot, revision, cx))
             } else {
                 let (activity, line, apps) = executor
                     .spawn(async move { (backend.activity(), backend.bt_idle_line(), backend.app_activity()) })
@@ -527,6 +616,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn released_volumes_survive_old_reads_and_rapid_changes(cx: &mut TestAppContext) {
+        let model = demo_model(cx);
+        model.update(cx, |m, cx| m.refresh(cx));
+        cx.run_until_parked();
+        let stale = model.read_with(cx, |m, _| m.snapshot().clone());
+        let level = |m: &AppModel| m.snapshot().ui.system_sound.as_ref().unwrap().output_volume;
+        model.update(cx, |m, cx| {
+            m.run(Command::SetSystemVolume(0.25), cx);
+            assert_eq!(level(m), Some(0.25));
+            m.run(Command::SetSystemVolume(0.75), cx);
+            m.run(Command::SetSendVolume(0.44), cx);
+            m.run(Command::SetListenVolume(0.33), cx);
+            let app = &stale.apps.apps[0];
+            m.run(Command::App(AppAction::SetVolume { key: app.key.clone(), name: app.name.clone(), volume: 0.21 }), cx);
+            m.apply_read(stale.clone(), 0, cx);
+            assert_eq!(level(m), Some(0.75));
+            assert_eq!(m.snapshot().ui.sender.volume, 0.44);
+            assert_eq!(m.snapshot().ui.receiver.volume, 0.33);
+            assert_eq!(m.snapshot().apps.apps[0].volume, 0.21);
+        });
+        cx.run_until_parked();
+        model.update(cx, |m, cx| {
+            assert!(!m.busy() && m.volume_preview.is_none());
+            m.apply_read(stale.clone(), 0, cx);
+            assert_eq!(level(m), Some(0.75));
+            // A subsequent change from the Mac's volume keys must still win.
+            m.apply_read(stale.clone(), m.volume_revision, cx);
+            assert_eq!(level(m), stale.ui.system_sound.unwrap().output_volume);
+        });
+    }
+
+    #[gpui::test]
+    fn failed_volume_write_restores_confirmed_level(cx: &mut TestAppContext) {
+        let backend = Arc::new(ArtworkBackend { asked: std::sync::Mutex::new(Vec::new()) });
+        let model = cx.new(|_| AppModel::new(backend, WindowSettingsStore::memory()));
+        model.update(cx, |m, cx| {
+            m.run(Command::SetSendVolume(0.23), cx);
+            assert_eq!(m.snapshot().ui.sender.volume, 0.23);
+        });
+        cx.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.snapshot().ui.sender.volume, Snapshot::empty().ui.sender.volume);
+            assert!(!m.busy());
+        });
+    }
+
+    #[gpui::test]
     fn backend_commands_update_the_snapshot_and_feed(cx: &mut TestAppContext) {
         let model = demo_model(cx);
         model.update(cx, |m, cx| m.refresh(cx));
@@ -589,6 +725,22 @@ mod tests {
         model.update(cx, |m, cx| m.run(Command::StopAll, cx));
         cx.run_until_parked();
         assert_eq!(*calls.borrow(), ["begin", "end"]);
+    }
+
+    #[gpui::test]
+    fn bluetooth_controls_stay_enabled_during_volume_writes(cx: &mut TestAppContext) {
+        use crate::core::devices_area::HandoffAction;
+        let model = demo_model(cx);
+        model.update(cx, |m, cx| {
+            m.run(Command::SetSystemVolume(0.35), cx);
+            m.run(Command::SetSendVolume(0.65), cx);
+            assert!(m.busy());
+            assert!(!m.handoff_busy());
+            m.run(Command::Handoff(HandoffAction::SetEnabled(true)), cx);
+            assert!(m.handoff_busy());
+        });
+        cx.run_until_parked();
+        assert!(!model.read_with(cx, |m, _| m.handoff_busy()));
     }
 
     #[gpui::test]
