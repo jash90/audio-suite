@@ -15,7 +15,7 @@ use crate::core::command::{Area, Command};
 use crate::core::fallback::fallback_sections;
 use crate::core::keymap::{display, shortcut_for};
 use crate::core::status::Status;
-use crate::ui::forms::segmented;
+
 use crate::ui::theme::{hsla, Tokens};
 use crate::ui::widgets::{banner, fallback_row, run_command, status_glyph};
 
@@ -50,19 +50,16 @@ pub(crate) fn group(id: &str, title: Option<&str>, rows: Vec<AnyElement>, t: &To
         .flex_col()
         .gap(px(6.))
         .when_some(title, |d, title| {
-            d.child(div().pl(px(12.)).text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(t.muted_text)).child(title.to_owned()))
+            d.child(
+                div().pl(px(12.)).text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(t.muted_text)).child(title.to_owned()),
+            )
         })
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(hsla(t.line))
-                .bg(hsla(t.surface))
-                .children(rows.into_iter().enumerate().map(|(i, row)| {
-                    div().px(px(14.)).py(px(10.)).when(i + 1 < n, |d| d.border_b_1().border_color(hsla(t.line))).child(row)
-                })),
+            div().flex().flex_col().rounded(px(10.)).border_1().border_color(hsla(t.line)).bg(hsla(t.surface)).children(
+                rows.into_iter()
+                    .enumerate()
+                    .map(|(i, row)| div().px(px(14.)).py(px(10.)).when(i + 1 < n, |d| d.border_b_1().border_color(hsla(t.line))).child(row)),
+            ),
         )
         .into_any_element()
 }
@@ -70,6 +67,37 @@ pub(crate) fn group(id: &str, title: Option<&str>, rows: Vec<AnyElement>, t: &To
 /// A row: its name on the left, its control on the right.
 pub(crate) fn labelled(label: impl IntoElement, control: impl IntoElement) -> AnyElement {
     div().flex().items_center().gap(px(12.)).child(div().flex_1().min_w_0().child(label)).child(control).into_any_element()
+}
+
+fn route_group(id: &'static str, title: &'static str, rows: Vec<AnyElement>, t: &Tokens, wide: bool) -> AnyElement {
+    div()
+        .id(id)
+        .role(Role::Group)
+        .aria_label(title)
+        .test_support()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .when(wide, |d| d.flex_1())
+        .rounded(px(16.))
+        .border_1()
+        .border_color(hsla(t.line))
+        .bg(hsla(t.surface))
+        .px(px(23.))
+        .child(div().pt(px(18.)).pb(px(14.)).text_size(px(18.)).font_weight(gpui::FontWeight::BOLD).child(title))
+        .children(rows.into_iter().map(|row| {
+            div()
+                .border_t_1()
+                .border_color(hsla(t.line))
+                .min_h(px(64.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .py(px(16.))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .child(row)
+        }))
+        .into_any_element()
 }
 
 fn event_label(event: &ActivityEvent) -> SharedString {
@@ -82,7 +110,7 @@ impl CommandCentre {
         if !f.loaded {
             return div().p(px(16.)).child(muted("Reading the state…", &f.t)).into_any_element();
         }
-        match self.area {
+        let body = match self.area {
             Area::Activity => self.activity_list(f, list_focused, cx),
             Area::Send => self.send_panel(f, list_focused, cx),
             Area::Receive | Area::Network => self.form_panel(self.area),
@@ -90,7 +118,41 @@ impl CommandCentre {
                 Some(panel) => panel,
                 None => self.later_panel(other, f, cx),
             },
-        }
+        };
+        let subtitle = match self.area {
+            Area::Send => return body,
+            Area::Receive => "Odtwarzaj na tym komputerze dźwięk z innego Maca.",
+            Area::Apps => "Dostosuj głośność i korekcję dla każdej aplikacji.",
+            Area::Devices => "Zarządzaj dźwiękiem macOS i połączeniami Bluetooth.",
+            Area::Network => "Wybierz sposób połączenia z odbiornikiem.",
+            Area::Activity => "Zmiany urządzeń, połączeń i odtwarzania.",
+            Area::Settings => "Dostosuj zachowanie Audio Suite na tym Macu.",
+        };
+        div()
+            .px(px(if f.wide { 54. } else { 20. }))
+            .py(px(30.))
+            .child(
+                div()
+                    .id("title")
+                    .role(Role::Heading)
+                    .aria_label(self.area.label())
+                    .test_support()
+                    .text_size(px(38.))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(super::page_name(self.area)),
+            )
+            .child(div().text_size(px(15.)).text_color(hsla(f.t.muted_text)).pb(px(28.)).child(subtitle))
+            .child(
+                div()
+                    .rounded(px(16.))
+                    .overflow_hidden()
+                    .bg(hsla(f.t.surface))
+                    .border_1()
+                    .border_color(hsla(f.t.line))
+                    .when(self.area == Area::Receive, |d| d.child(self.route_card(f, cx)))
+                    .child(body),
+            )
+            .into_any_element()
     }
 
     fn activity_list(&self, f: &Frame, list_focused: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -208,80 +270,255 @@ impl CommandCentre {
         .into_any_element()
     }
 
-    fn route_card(&self, f: &Frame) -> AnyElement {
-        let t = &f.t;
-        let route = &f.route;
+    fn route_card(&self, f: &Frame, cx: &Context<Self>) -> AnyElement {
+        let t = f.t;
+        let r = &f.route;
         let tile = |id: &'static str, icon: &'static [u8], name: &str, detail: &str, active: bool, area| {
             let model = self.model.clone();
-            let ink = if active { t.on_accent } else { t.text };
+            let ink = if active { 0xffffffff } else { t.text };
+            let accessible = if area == Area::Devices { "This Mac" } else { name };
             div()
                 .id(id)
                 .role(Role::Button)
-                .aria_label(SharedString::from(format!("{name}: {detail}")))
+                .aria_label(SharedString::from(format!("{accessible}: {detail}")))
                 .test_support()
-                .flex_1().min_w_0().flex().flex_col().items_center()
-                .gap(px(6.)).py(px(18.)).px(px(6.)).rounded(px(12.))
-                .bg(hsla(if active { t.accent } else { t.surface }))
-                .border_1().border_color(hsla(t.line))
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .h(px(166.))
+                .px(px(8.))
+                .rounded(px(16.))
+                .bg(hsla(if active { 0x354fe1ff } else { t.surface }))
+                .border_1()
+                .border_color(hsla(t.line))
+                .cursor_pointer()
                 .hover(|d| d.border_color(hsla(t.focus)))
                 .on_click(move |_, _, cx| run_command(&model, Command::Navigate(area), cx))
-                .child(gpui_kit::component::Icon::default().data(icon).size(px(30.)).text_color(hsla(if active { ink } else { t.accent_text })))
-                .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(ink)).child(name.to_owned()))
-                .child(div().text_size(px(12.)).text_color(hsla(if active { ink } else { t.muted_text })).child(detail.to_owned()))
+                .child(super::Icon::default().data(icon).size(px(38.)).text_color(hsla(if active { ink } else { t.accent })))
+                .child(
+                    div().max_w_full().truncate().text_size(px(16.)).font_weight(gpui::FontWeight::BOLD).text_color(hsla(ink)).child(name.to_owned()),
+                )
+                .child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(hsla(if active { ink } else { t.muted_text }))
+                        .child(detail.to_owned()),
+                )
         };
-        let (source, detail, area) = if f.send.sending {
-            ("Stream source", &route.source, Area::Send)
+        let apps = crate::core::apps_area::apps_vm(self.model.read(cx).snapshot());
+        let playing = apps.apps.iter().find(|a| a.playing);
+        let input = f.send.sending && r.input;
+        let (source, detail, area) = if input {
+            ("Wejście", r.source.as_str(), Area::Send)
+        } else if let Some(app) = playing {
+            (app.name.as_str(), if app.muted { "Wyciszono" } else { "Odtwarzanie" }, Area::Apps)
         } else {
-            ("Apps", &route.activity, Area::Apps)
+            ("Aplikacje", if apps.notice.is_some() || !apps.supported { "Brak danych" } else { "Brak odtwarzania" }, Area::Apps)
         };
+        let wire = |connected: bool, signal: bool| {
+            let color = if connected { t.accent } else { 0x9badcfff };
+            gpui::canvas(
+                |_, _, _| (),
+                move |b, _, window, _| {
+                    use crate::ui::draw::paint::stroke;
+                    let x = f32::from(b.origin.x);
+                    let y = f32::from(b.center().y);
+                    let end = x + f32::from(b.size.width);
+                    let mid = (x + end) / 2.;
+                    let mut line = |a, b| stroke(window, &[a, b], 1.8, false, hsla(color));
+                    if signal {
+                        line((x, y), (mid - 23., y));
+                        for (i, h) in [3., 4., 6., 2., 4., 2., 5.].into_iter().enumerate() {
+                            let at = mid - 18. + 6. * i as f32;
+                            line((at, y - h), (at, y + h));
+                        }
+                        line((mid + 23., y), (end, y));
+                    } else if connected {
+                        line((x, y), (end, y));
+                    } else {
+                        for i in (0..(end - x) as usize).step_by(10) {
+                            let at = x + i as f32;
+                            line((at, y), ((at + 5.).min(end), y));
+                        }
+                    }
+                    line((end - 7., y - 7.), (end, y));
+                    line((end - 7., y + 7.), (end, y));
+                },
+            )
+            .w(gpui::relative(if f.wide { 0.13 } else { 0.09 }))
+            .h(px(24.))
+        };
+        let active = input || playing.is_some_and(|a| !a.muted && a.volume_percent > 0);
+        let map = div()
+            .relative()
+            .flex()
+            .items_center()
+            .px(gpui::relative(if f.wide { 0.04 } else { 0.02 }))
+            .h(px(230.))
+            .bg(hsla(if t.dark { t.selection } else { 0xedf1ffff }))
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |b, _, window, _| {
+                        for x in (6..f32::from(b.size.width) as usize).step_by(14) {
+                            for y in (6..f32::from(b.size.height) as usize).step_by(14) {
+                                let at = b.origin + gpui::point(px(x as f32), px(y as f32));
+                                window.paint_quad(gpui::fill(gpui::Bounds { origin: at, size: gpui::size(px(2.), px(2.)) }, hsla(0x829aff55)));
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .size_full(),
+            );
+        if self.area == Area::Receive {
+            let vm = crate::core::listen::listen_vm(self.model.read(cx).snapshot());
+            let current = vm.macs.iter().find(|m| m.current);
+            let name = current.map_or("Inny Mac", |m| m.name.as_str());
+            let connected = vm.status == Status::Ok;
+            let state = if connected {
+                "Nadaje"
+            } else if vm.running {
+                "Łączenie"
+            } else {
+                "Wybierz komputer z listy"
+            };
+            return map
+                .child(tile("receive-source", super::area_icon(Area::Devices), name, state, connected, Area::Network))
+                .child(wire(connected, connected && vm.volume_percent > 0))
+                .child(tile("receive-output", super::area_icon(Area::Receive), "Ten Mac", &r.output, true, Area::Devices))
+                .into_any_element();
+        }
+        let map = map
+            .child(tile(
+                "route-source",
+                if input { super::area_icon(area) } else { include_bytes!("../../../assets/icons/route-music.svg") },
+                source,
+                detail,
+                false,
+                area,
+            ))
+            .child(wire(true, active))
+            .child(tile("route-mac", super::area_icon(Area::Devices), "Ten Mac", &r.output, r.local || input, Area::Devices))
+            .child(wire(r.connected, r.connected && active && !f.send.muted && f.send.volume_percent > 0))
+            .child(tile(
+                "route-phone",
+                include_bytes!("../../../assets/icons/route-phone.svg"),
+                if r.receiver == "Automatic" { "Odbiornik" } else { &r.receiver },
+                if r.connected { "Odbiera" } else { "Brak połączenia" },
+                r.connected,
+                Area::Network,
+            ));
         div()
-            .id("audio-route").role(Role::Group).aria_label("Audio route").test_support()
-            .flex().items_center().gap(px(8.)).p(px(16.)).rounded(px(16.)).bg(hsla(t.selection))
-            .child(tile("route-source", super::area_icon(area), source, detail, false, area))
-            .child(muted(if f.send.sending { "·" } else { "→" }, t))
-            .child(tile("route-mac", include_bytes!("../../../assets/icons/computer.svg"), "This Mac", &route.output, route.local, Area::Devices))
-            .child(muted(if route.connected { "→" } else { "···" }, t))
-            .child(tile("route-phone", include_bytes!("../../../assets/icons/phone.svg"), "Receiver", &route.receiver, route.connected, Area::Network))
+            .id("audio-route")
+            .role(Role::Group)
+            .aria_label("Audio route")
+            .test_support()
+            .rounded(px(16.))
+            .overflow_hidden()
+            .border_1()
+            .border_color(hsla(t.line))
+            .bg(hsla(t.surface))
+            .child(map)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(23.))
+                    .h(px(77.))
+                    .child(div().flex_1().min_w_0().child(crate::ui::forms::now_playing::route_row(&self.model, &t, cx).unwrap_or_else(|| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(
+                                div().p(px(12.)).rounded(px(9.)).bg(hsla(t.selection)).child(
+                                    super::Icon::default()
+                                        .data(include_bytes!("../../../assets/icons/route-music.svg"))
+                                        .size(px(21.))
+                                        .text_color(hsla(t.accent)),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(div().truncate().text_size(px(16.)).font_weight(gpui::FontWeight::BOLD).child(source.to_owned()))
+                                    .child(muted(detail.to_owned(), &t)),
+                            )
+                            .into_any_element()
+                    })))
+                    .child(
+                        self.command_button("open-mixer", "Mikser", Command::Navigate(Area::Apps))
+                            .icon(super::Icon::default().data(super::area_icon(Area::Apps)))
+                            .h(px(40.)),
+                    ),
+            )
             .into_any_element()
     }
 
     fn send_panel(&self, f: &Frame, list_focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = &f.t;
         let send = &f.send;
-        let mut col = div().flex().flex_col().gap(px(18.)).px(px(20.)).py(px(22.));
-        col = col.child(self.route_card(f));
-        col = col.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .p(px(14.))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(hsla(t.line))
-                .bg(hsla(t.surface))
-                .child(status_glyph(send.status, t, 18.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .id("send-headline")
-                                .role(Role::Status)
-                                .aria_label(SharedString::from(send.headline.clone()))
-                                .test_support()
-                                .text_size(px(15.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(send.headline.clone()),
-                        )
-                        .child(muted(send.detail.clone(), t)),
-                ),
-            // The toggle is not repeated here: the title bar always has it.
-        );
+        let action = crate::ui::route::action(send, &f.route);
+        let mut col = div().flex().flex_col().gap(px(18.)).px(px(if f.wide { 54. } else { 20. })).py(px(30.));
+        col = col
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .min_h(px(88.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .id("title")
+                                    .role(Role::Heading)
+                                    .aria_label("Audio route")
+                                    .test_support()
+                                    .text_size(px(38.))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .child("Trasa dźwięku"),
+                            )
+                            .child(
+                                div()
+                                    .id("send-headline")
+                                    .role(Role::Status)
+                                    .aria_label(SharedString::from(send.headline.clone()))
+                                    .test_support()
+                                    .text_size(px(15.))
+                                    .text_color(hsla(t.muted_text))
+                                    .child(if f.route.local && f.route.input {
+                                        "Dźwięk aplikacji pozostaje na tym Macu. Prześlesz tylko wybrane wejście.".to_owned()
+                                    } else if f.route.local {
+                                        "Dźwięk aplikacji pozostaje na tym Macu.".to_owned()
+                                    } else {
+                                        format!("{} · {}", send.headline, send.detail)
+                                    }),
+                            ),
+                    )
+                    .child(
+                        self.command_button("title-toggle", action, send.toggle_command.clone())
+                            .primary()
+                            .h(px(44.))
+                            .px(px(18.))
+                            .icon(super::Icon::default().data(include_bytes!("../../../assets/icons/route-cast.svg")))
+                            .loading(f.toggle_busy)
+                            .disabled(!send.toggle_enabled)
+                            .accessibility_label(send.toggle_label.clone()),
+                    ),
+            )
+            .child(self.route_card(f, cx));
         if let Some(auto) = &send.automatic {
             let mut card = div()
                 .id("automatic")
@@ -314,12 +551,13 @@ impl CommandCentre {
         if let Some(permission) = &f.permission {
             col = col.child(crate::ui::forms::permission::permission_banner(permission, &self.model, t));
         }
-        col = col.children(crate::ui::forms::now_playing::render(&self.model, t, cx));
+
         if let Some(note) = &send.follow_note {
             col = col.child(banner("follow-note", Status::Attention, "Start by itself cannot run", note.clone(), t));
         }
         if let Some(problem) = &send.problem {
-            col = col.child(banner("send-problem", Status::Problem, problem.clone(), "It resumes when the phone answers: same Wi-Fi or Tailscale.", t));
+            col =
+                col.child(banner("send-problem", Status::Problem, problem.clone(), "It resumes when the phone answers: same Wi-Fi or Tailscale.", t));
         }
         if let Some(error) = &send.save_error {
             col = col.child(banner("save-error", Status::Attention, "Settings were not saved", error.clone(), t));
@@ -329,50 +567,177 @@ impl CommandCentre {
         if f.driver.status == Status::Problem {
             col = col.child(self.driver_card(f));
         }
+        let mut grid = div().flex().gap(px(18.)).when(!f.wide, |d| d.flex_col());
         if f.route.has_output {
             let volume = self.sound_form.read(cx).volume_control(f.route.volume_percent, t);
-            col = col.child(group("local-controls", Some("This Mac"), vec![
-                labelled(f.route.output.clone(), self.command_button("change-output", "Devices", Command::Navigate(Area::Devices)).ghost()),
-                labelled("Mac volume", div().w(px(250.)).child(volume)),
-            ], t));
+            let jump = |icon: &'static [u8], name: &'static str, detail: String, id: &str, label: &'static str, area| {
+                labelled(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .rounded(px(11.))
+                                .p(px(9.))
+                                .bg(hsla(t.selection))
+                                .child(super::Icon::default().data(icon).size(px(20.)).text_color(hsla(t.accent))),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .child(div().font_weight(gpui::FontWeight::BOLD).child(name))
+                                .child(div().truncate().text_size(px(13.)).text_color(hsla(t.muted_text)).child(detail)),
+                        ),
+                    self.command_button(id, label, Command::Navigate(area)).ghost().text_color(hsla(t.accent_text)),
+                )
+            };
+            let apps = crate::core::apps_area::apps_vm(self.model.read(cx).snapshot());
+            let summary = apps.apps.iter().find(|a| a.playing).map_or_else(
+                || if apps.notice.is_some() || !apps.supported { "Brak danych".into() } else { "Brak odtwarzania".into() },
+                |app| format!("{} · {}%", app.name, if app.muted { 0 } else { app.volume_percent }),
+            );
+            grid = grid.child(route_group(
+                "local-controls",
+                "Na tym Macu",
+                vec![
+                    jump(
+                        include_bytes!("../../../assets/icons/route-speaker.svg"),
+                        "Wyjście lokalne",
+                        f.route.output.clone(),
+                        "change-output",
+                        "Zmień",
+                        Area::Devices,
+                    ),
+                    labelled("Głośność Maca", div().w(px(if f.wide { 240. } else { 256. })).child(volume)),
+                    jump(super::area_icon(Area::Send), "Aplikacje", summary, "route-apps", "Otwórz", Area::Apps),
+                ],
+                t,
+                f.wide,
+            ));
         }
-        col = col.child(self.where_it_goes(f));
-        col = col.child(self.what_is_sent(f, list_focused, cx));
+        col = col.child(grid.child(self.where_it_goes(f, list_focused, cx)));
         col = col.children(self.stream_details_group(f, cx));
-        col = col.child(self.recent(f));
-        col.into_any_element()
+        col.child(self.recent(f)).into_any_element()
     }
 
-    /// Where to and how loud.
-    fn where_it_goes(&self, f: &Frame) -> AnyElement {
+    fn where_it_goes(&self, f: &Frame, list_focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = &f.t;
         let send = &f.send;
-        let mute_keys = shortcut_for(&Command::ToggleMute).map(display).unwrap_or_default();
-        let mut rows = Vec::new();
-        if !send.receivers.is_empty() {
-            rows.push(labelled("Stream to", segmented(&self.model, "receiver", "Stream to", &send.receivers)));
+        let show_options = self.options_open.unwrap_or(send.automatic.is_some() || send.mic.is_some());
+        let picker = |id: &'static str, name: &'static str, value: &str, source: bool| {
+            labelled(
+                name,
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!("{name}: {value}")))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .w(px(190.))
+                    .p(px(10.))
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(hsla(t.line))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(hsla(t.hover)))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(value.to_owned()))
+                    .child("⌄")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.source_open = source && !this.source_open;
+                        this.receiver_open = !source && !this.receiver_open;
+                        cx.notify();
+                    })),
+            )
+        };
+        let mut rows = vec![picker("route-input", "Źródło", crate::ui::route::source(&f.route), true)];
+        if self.source_open {
+            rows.push(self.sources(f, list_focused, cx));
+        }
+        let receiver = crate::ui::route::receiver(send);
+        rows.push(picker("route-receiver", "Odbiornik", receiver, false));
+        if self.receiver_open {
+            if send.receivers.is_empty() {
+                rows.push(self.command_button("route-network", "Sieć", Command::Navigate(Area::Network)).into_any_element());
+            } else {
+                for (i, option) in send.receivers.iter().enumerate() {
+                    let command = option.command.clone();
+                    let name = if i == 0 { "Automatycznie".to_owned() } else { option.label.clone() };
+                    rows.push(
+                        div()
+                            .id(ElementId::Name(format!("receiver-{i}").into()))
+                            .role(Role::RadioButton)
+                            .aria_label(SharedString::from(option.label.clone()))
+                            .aria_selected(option.selected)
+                            .test_support()
+                            .cursor_pointer()
+                            .rounded(px(8.))
+                            .p(px(8.))
+                            .when(option.selected, |d| d.bg(hsla(t.selection)))
+                            .hover(|d| d.bg(hsla(t.hover)))
+                            .child(name)
+                            .when_some(option.note.filter(|_| i > 0), |d, n| d.child(muted(n, t)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.receiver_open = false;
+                                run_command(&this.model, command.clone(), cx);
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    );
+                }
+            }
         }
         rows.push(labelled(
-            "Stream volume",
+            "Głośność transmisji",
             div()
                 .flex()
                 .items_center()
-                .gap(px(10.))
-                .child(div().w(px(200.)).child(Slider::new(&self.volume).accessibility_label("Send volume")))
-                .child(div().w(px(40.)).text_color(hsla(t.muted_text)).child(format!("{} %", send.volume_percent)))
-                .child(
-                    self.command_button("mute", if send.muted { "Unmute" } else { "Mute" }, Command::ToggleMute)
-                        .ghost()
-                        .toggled(send.muted)
-                        .disabled(!send.can_mute)
-                        .accessibility_label(SharedString::from(format!("{} ({mute_keys})", if send.muted { "Unmute" } else { "Mute" }))),
-                ),
+                .gap(px(8.))
+                .child(div().w(px(if f.wide { 166. } else { 200. })).child(Slider::new(&self.volume).accessibility_label("Send volume")))
+                .child(div().w(px(42.)).text_right().text_size(px(13.)).child(format!("{}%", send.volume_percent))),
         ));
-        group("where-it-goes", Some("Streaming"), rows, t)
+        rows.push(
+            div()
+                .id("what-is-sent")
+                .role(Role::Group)
+                .aria_label("Opcje transmisji")
+                .test_support()
+                .flex()
+                .items_center()
+                .child(
+                    gpui_kit::component::button::Button::new("route-options")
+                        .small()
+                        .ghost()
+                        .label("Opcje transmisji")
+                        .text_color(hsla(t.accent_text))
+                        .icon(super::Icon::default().data(super::area_icon(Area::Settings)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.options_open = Some(!show_options);
+                            cx.notify();
+                        })),
+                )
+                .child(div().flex_1())
+                .when(send.can_mute, |d| {
+                    d.child(self.command_button("mute", if send.muted { "Włącz" } else { "Wycisz" }, Command::ToggleMute).ghost().toggled(send.muted))
+                })
+                .when(!send.can_mute, |d| {
+                    d.child(div().text_size(px(11.)).px(px(10.)).py(px(6.)).rounded_full().bg(hsla(t.selection)).child(if send.running {
+                        "Łączenie"
+                    } else {
+                        "Wyłączona"
+                    }))
+                })
+                .into_any_element(),
+        );
+        if show_options {
+            rows.extend(self.options(f));
+        }
+        route_group("where-it-goes", "Transmisja", rows, t, f.wide)
     }
 
-    /// What is sent: the input, Start by itself, the phone's mic.
-    fn what_is_sent(&self, f: &Frame, list_focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn sources(&self, f: &Frame, list_focused: bool, cx: &Context<Self>) -> AnyElement {
         let t = &f.t;
         let send = &f.send;
         let output_start = send.output_start;
@@ -397,6 +762,8 @@ impl CommandCentre {
                 .hover(|d| d.bg(hsla(t.hover)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.selected_device = Some(i);
+                    this.source_open = false;
+                    cx.notify();
                     run_command(&this.model, command.clone(), cx);
                 }))
                 .child(div().w(px(14.)).text_color(hsla(t.accent_text)).child(if option.selected { "●" } else { "○" }))
@@ -412,14 +779,13 @@ impl CommandCentre {
             });
             group.into_iter().chain([row.into_any_element()])
         });
-        let mut rows = vec![div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child("Send from")
-            .when(f.route.input, |d| d.child(muted("An input is selected. Only that input will be sent, even when music plays on this Mac.", t)))
-            .child(div().id("devices").role(Role::RadioGroup).aria_label("Send from").flex().flex_col().children(devices))
-            .into_any_element()];
+        div().id("devices").role(Role::RadioGroup).aria_label("Send from").flex().flex_col().children(devices).into_any_element()
+    }
+
+    fn options(&self, f: &Frame) -> Vec<AnyElement> {
+        let t = &f.t;
+        let send = &f.send;
+        let mut rows = Vec::new();
         if send.follow_supported {
             let model = self.model.clone();
             rows.push(labelled(
@@ -427,8 +793,8 @@ impl CommandCentre {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child("Start by itself")
-                    .child(muted("Sends while the Mac's output is iPhone (Mac Audio Bridge).", t)),
+                    .child("Automatyczna transmisja")
+                    .child(muted("Gdy jako wyjście wybierzesz iPhone (Mac Audio Bridge).", t)),
                 Switch::new("follow-switch")
                     .checked(send.follow_on)
                     .accessibility_label("Start by itself: send while the Mac's output is iPhone (Mac Audio Bridge)")
@@ -449,14 +815,14 @@ impl CommandCentre {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child("Talk through iPhone")
+                    .child("Mikrofon iPhone’a")
                     .child(div().flex().items_center().gap(px(8.)).child(status_glyph(mic.status, t, 11.)).child(mic.text.clone()))
                     .children(mic.note.clone().map(|n| muted(n, t)))
                     .child(self.mic_meter.clone())
                     .into_any_element(),
             );
         }
-        group("what-is-sent", Some("What is sent"), rows, t)
+        rows
     }
 
     /// The link's numbers, behind Details (⌘I): for a closer look while
@@ -493,10 +859,16 @@ impl CommandCentre {
                 .iter()
                 .map(|s| div().flex().py(px(2.)).child(div().w(px(110.)).child(muted(s.label, t))).child(s.value.clone()).into_any_element())
                 .collect();
-            stats.extend(f.bar.items.iter().filter(|i| i.label == "Path").map(|i| {
-                div().flex().py(px(2.)).child(div().w(px(110.)).child(muted("Path", t))).child(i.value.clone()).into_any_element()
-            }));
-            rows.push(div().id("stream-stats").role(Role::Group).aria_label("Link").test_support().flex().flex_col().children(stats).into_any_element());
+            stats.extend(
+                f.bar
+                    .items
+                    .iter()
+                    .filter(|i| i.label == "Path")
+                    .map(|i| div().flex().py(px(2.)).child(div().w(px(110.)).child(muted("Path", t))).child(i.value.clone()).into_any_element()),
+            );
+            rows.push(
+                div().id("stream-stats").role(Role::Group).aria_label("Link").test_support().flex().flex_col().children(stats).into_any_element(),
+            );
         }
         Some(group("stream-details-group", None, rows, t))
     }
@@ -504,39 +876,19 @@ impl CommandCentre {
     /// The two newest Activity lines, and the way to the rest.
     fn recent(&self, f: &Frame) -> AnyElement {
         let t = &f.t;
-        // `events()` is newest first; `order()` would put the worst first.
-        let mut rows: Vec<AnyElement> = f
-            .feed
-            .events()
-            .iter()
-            .take(2)
-            .enumerate()
-            .map(|(i, e)| {
-                div()
-                    .id(ElementId::Name(format!("recent-{i}").into()))
-                    .role(Role::ListItem)
-                    .aria_label(SharedString::from(e.label()))
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(status_glyph(e.status, t, 11.))
-                    .child(div().flex_1().min_w_0().truncate().child(e.label()))
-                    .child(muted(e.area.label(), t))
-                    .into_any_element()
-            })
-            .collect();
-        if rows.is_empty() {
-            rows.push(muted("Nothing yet.", t));
-        }
-        rows.push(
+        let event = f.feed.events().first();
+        let label = event.map_or_else(|| "Brak zdarzeń".to_string(), |e| e.label());
+        let row = labelled(
             div()
-                .flex()
-                .child(div().flex_1())
-                .child(self.command_button("recent-all", "All activity", Command::Navigate(Area::Activity)).ghost())
-                .into_any_element(),
+                .id("recent-0")
+                .role(Role::ListItem)
+                .aria_label(SharedString::from(label.clone()))
+                .test_support()
+                .child(div().truncate().child(label))
+                .when_some(event, |d, e| d.child(muted(super::page_name(e.area), t))),
+            self.command_button("recent-all", "Wszystkie zdarzenia", Command::Navigate(Area::Activity)).ghost().text_color(hsla(t.accent_text)),
         );
-        group("recent", Some("Recent"), rows, t)
+        route_group("recent", "Ostatnia aktywność", vec![row], t, false)
     }
 
     pub(crate) fn driver_card(&self, f: &Frame) -> AnyElement {
@@ -562,7 +914,14 @@ impl CommandCentre {
             .border_1()
             .border_color(hsla(t.line))
             .bg(hsla(t.surface))
-            .child(div().flex().items_center().gap(px(8.)).child(status_glyph(d.status, t, 13.)).child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(d.headline.clone())))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(status_glyph(d.status, t, 13.))
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(d.headline.clone())),
+            )
             .when(!d.detail.is_empty(), |c| c.child(muted(d.detail.clone(), t)))
             .child(actions)
             .into_any_element()

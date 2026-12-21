@@ -6,8 +6,8 @@
 //! opened the main window.
 
 use gpui::{
-    div, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, Bounds, Context, ElementId, Entity, FocusHandle, Global, Pixels,
-    Point, Role, SharedString, Subscription, Window, WindowBounds, WindowKind, WindowOptions,
+    div, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, Bounds, Context, ElementId, Entity, FocusHandle, Global, Pixels, Point, Role,
+    SharedString, Subscription, Window, WindowBounds, WindowKind, WindowOptions,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
@@ -16,16 +16,17 @@ use gpui_kit::TestSupportExt as _;
 
 use crate::core::apps_area::apps_vm;
 use crate::core::command::{Area, Command, Target};
-use crate::core::keymap::{display, shortcut_for};
-use crate::core::status::Status;
-use crate::core::view_model::{route_vm, send_vm, status_bar_vm, OptionVm, RouteVm, SendVm};
+
+use crate::core::view_model::{route_vm, send_vm, OptionVm, RouteVm, SendVm};
 use crate::ui::keys::RunKey;
-use crate::ui::model::AppModel;
-use crate::ui::theme::{hsla, tokens, Tokens};
+use crate::ui::model::{AppModel, ModelEvent};
+
+mod bluetooth;
+use crate::ui::theme::{hsla, Tokens};
 use crate::ui::widgets::{run_command, status_glyph};
 
-pub const PANEL_WIDTH: f32 = 360.;
-pub const PANEL_HEIGHT: f32 = 560.;
+pub const PANEL_WIDTH: f32 = 368.;
+pub const PANEL_HEIGHT: f32 = 625.;
 /// Between the menu bar and the panel, and from the screen's edge.
 const GAP: f32 = 6.;
 const MARGIN: f32 = 8.;
@@ -102,7 +103,8 @@ pub fn screens() -> Vec<Screen> {
             let points = CGDisplayMode::width(mode.as_deref());
             let pixels = CGDisplayMode::pixel_width(mode.as_deref());
             let scale = if points > 0 { pixels as f64 / points as f64 } else { 1. };
-            let frame = Bounds { origin: point(px(b.origin.x as f32), px(b.origin.y as f32)), size: size(px(b.size.width as f32), px(b.size.height as f32)) };
+            let frame =
+                Bounds { origin: point(px(b.origin.x as f32), px(b.origin.y as f32)), size: size(px(b.size.width as f32), px(b.size.height as f32)) };
             Screen { id, frame, scale }
         })
         .collect();
@@ -129,6 +131,18 @@ pub fn pointer() -> Option<Point<Pixels>> {
 #[cfg(not(target_os = "macos"))]
 pub fn pointer() -> Option<Point<Pixels>> {
     None
+}
+
+pub fn toggle_at_pointer(cx: &mut App) {
+    let screens = screens();
+    let pointer = pointer().unwrap_or_default();
+    let screen = screens.iter().find(|s| s.frame.contains(&pointer));
+    let local = screen.map_or(pointer, |s| pointer - s.frame.origin);
+    let width = screen.map_or(px(1440.), |s| s.frame.size.width);
+    let height = screen.map_or(px(900.), |s| s.frame.size.height);
+    let mut origin = panel_origin(Bounds { origin: local, size: size(px(0.), px(10.)) }, width);
+    origin.y = origin.y.min(height - px(PANEL_HEIGHT + MARGIN)).max(px(0.));
+    toggle(Placement { display: screen.map(|s| s.id), origin }, cx);
 }
 
 /// Opens the panel at `placement`, or closes it when it is open.
@@ -211,6 +225,8 @@ enum Picker {
 }
 
 pub struct MenuBarPanel {
+    show_other_devices: bool,
+    bluetooth_error: Option<String>,
     picker: Option<Picker>,
     model: Entity<AppModel>,
     volume: Entity<SliderState>,
@@ -243,6 +259,12 @@ impl MenuBarPanel {
                     run_command(&this.model, Command::SetSendVolume(value.start() / 100.0), cx);
                 }
             }),
+            cx.subscribe(&model, |this, _, event, cx| {
+                if let ModelEvent::Failed { command: Command::Handoff(_), error } = event {
+                    this.bluetooth_error = Some(error.clone());
+                    cx.notify();
+                }
+            }),
             // A click anywhere else closes it, as a menu-bar extra does.
             cx.observe_window_activation(window, |_, window, cx| {
                 if !window.is_window_active() {
@@ -253,12 +275,25 @@ impl MenuBarPanel {
             }),
         ];
         let sound = cx.new(|cx| crate::ui::forms::sound::SoundForm::new(model.clone(), window, cx));
-        Self { picker: None, model, volume, sound, volume_dragging: false, focus, _subscriptions: subscriptions }
+        Self {
+            show_other_devices: false,
+            bluetooth_error: None,
+            picker: None,
+            model,
+            volume,
+            sound,
+            volume_dragging: false,
+            focus,
+            _subscriptions: subscriptions,
+        }
     }
 
     fn button(&self, id: &str, label: impl Into<SharedString>, command: Command) -> Button {
         let model = self.model.clone();
-        Button::new(ElementId::Name(id.to_owned().into())).label(label.into()).small().on_click(move |_, _, cx| run_command(&model, command.clone(), cx))
+        Button::new(ElementId::Name(id.to_owned().into()))
+            .label(label.into())
+            .small()
+            .on_click(move |_, _, cx| run_command(&model, command.clone(), cx))
     }
 
     fn link(&self, id: &str, area: Area, label: impl Into<SharedString>, value: impl Into<SharedString>, t: &Tokens) -> AnyElement {
@@ -274,12 +309,14 @@ impl MenuBarPanel {
             .items_center()
             .gap(px(8.))
             .h(px(30.))
+            .flex_none()
             .px(px(14.))
             .hover(|d| d.bg(hsla(t.hover)))
             .on_click(move |_, _, cx| open_main_on(area, &model, cx))
-            .child(div().flex_1().child(label))
+            .child(gpui_kit::component::Icon::default().data(crate::ui::route::area_icon(area)).size(px(16.)).text_color(hsla(t.muted_text)))
+            .child(div().flex_1().min_w_0().truncate().when(area == Area::Apps, |d| d.text_color(hsla(t.accent))).child(label))
             .child(div().max_w(px(195.)).truncate().text_color(hsla(t.muted_text)).child(value))
-            .child(div().text_color(hsla(t.muted_text)).child("›"))
+            .when(area != Area::Apps, |d| d.child(div().text_color(hsla(t.muted_text)).child("›")))
             .into_any_element()
     }
 
@@ -298,36 +335,60 @@ impl MenuBarPanel {
     /// One expanded list at a time. Opening it never changes the route.
     fn picker(&self, kind: Picker, value: &str, send: &SendVm, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
         let (id, label, options): (_, _, &[OptionVm]) = match kind {
-            Picker::Source => ("panel-source", "Source", &send.devices),
-            Picker::Receiver => ("panel-send-to", "Send to", &send.receivers),
+            Picker::Source => ("panel-source", "Źródło", &send.devices),
+            Picker::Receiver => ("panel-send-to", "Odbiornik", &send.receivers),
         };
         let open = self.picker == Some(kind);
         let mut col = div().flex().flex_col().flex_none().child(
             div()
-                .id(id).role(Role::Button).aria_label(SharedString::from(format!("{label}: {value}"))).test_support()
-                .flex().items_center().gap(px(8.)).h(px(28.)).px(px(14.))
+                .id(id)
+                .role(Role::Button)
+                .aria_label(SharedString::from(format!("{label}: {value}")))
+                .test_support()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(42.))
+                .px(px(16.))
                 .hover(|d| d.bg(hsla(t.hover)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.picker = (!open).then_some(kind);
                     cx.notify();
                 }))
-                .child(div().w(px(66.)).text_color(hsla(t.muted_text)).child(label))
-                .child(div().flex_1().min_w_0().truncate().child(value.to_owned()))
-                .child(if open { "⌃" } else { "⌄" }),
+                .child(div().flex_1().child(label))
+                .child(
+                    div()
+                        .w(px(174.))
+                        .flex()
+                        .items_center()
+                        .p(px(7.))
+                        .bg(hsla(t.window))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(hsla(t.line))
+                        .child(div().flex_1().min_w_0().truncate().child(value.to_owned()))
+                        .child(if open { "⌃" } else { "⌄" }),
+                ),
         );
         if open {
             for (i, option) in options.iter().enumerate() {
                 if kind == Picker::Source && (i == 0 || i == send.output_start) {
-                    col = col.child(Self::section(if i == 0 { "Inputs" } else { "Outputs · Mac playback" }, t));
+                    col = col.child(Self::section(if i == 0 { "Wejścia" } else { "Wyjścia · Dźwięk Maca" }, t));
                 }
                 let command = option.command.clone();
                 let prefix = if kind == Picker::Source { "source" } else { "receiver" };
                 col = col.child(
                     div()
                         .id(ElementId::Name(format!("panel-{prefix}-{i}").into()))
-                        .role(Role::RadioButton).aria_label(SharedString::from(option.label.clone()))
-                        .aria_selected(option.selected).test_support()
-                        .flex().items_center().gap(px(8.)).h(px(28.)).px(px(14.))
+                        .role(Role::RadioButton)
+                        .aria_label(SharedString::from(option.label.clone()))
+                        .aria_selected(option.selected)
+                        .test_support()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .h(px(42.))
+                        .px(px(16.))
                         .when(option.selected, |d| d.bg(hsla(t.selection)))
                         .hover(|d| d.bg(hsla(t.hover)))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -345,50 +406,77 @@ impl MenuBarPanel {
     }
 
     fn stream(&self, send: &SendVm, route: &RouteVm, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
-        let keys = shortcut_for(&Command::ToggleSending).map(display).unwrap_or_default();
-        let receiver = send.receivers.iter().find(|r| r.selected).map_or("Automatic", |r| r.label.as_str());
+        let receiver = crate::ui::route::receiver(send);
         let starting_input = !send.running && route.input;
-        let action = if starting_input { "Start sending input" } else { send.toggle_label.as_str() };
-        let mut col = div().flex().flex_col().flex_none().py(px(8.))
-            .border_t_1().border_b_1().border_color(hsla(t.line)).bg(hsla(t.surface));
+        let action = crate::ui::route::action(send, route);
+        let mut col = div().flex().flex_col().flex_none().py(px(8.)).border_t_1().border_b_1().border_color(hsla(t.line)).bg(hsla(t.surface));
         if send.running {
-            col = col.child(
-                div().flex().items_center().gap(px(8.)).px(px(14.))
-                    .child(status_glyph(send.status, t, 12.))
-                    .child(div().id("panel-headline").role(Role::Status)
-                        .aria_label(SharedString::from(send.headline.clone())).test_support()
-                        .flex_1().min_w_0().font_weight(gpui::FontWeight::SEMIBOLD).child(send.headline.clone())),
-            ).child(div().px(px(14.)).text_size(px(12.)).text_color(hsla(t.muted_text)).child(send.detail.clone()));
+            col = col
+                .child(
+                    div().flex().items_center().gap(px(8.)).px(px(14.)).child(status_glyph(send.status, t, 12.)).child(
+                        div()
+                            .id("panel-headline")
+                            .role(Role::Status)
+                            .aria_label(SharedString::from(send.headline.clone()))
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(send.headline.clone()),
+                    ),
+                )
+                .child(div().px(px(14.)).text_size(px(12.)).text_color(hsla(t.muted_text)).child(send.detail.clone()));
         }
         // In automatic mode a source change can immediately start a manual
         // stream. Keep that action in the full window with its explanation.
         if send.automatic.is_some() {
-            col = col.child(self.link("panel-source", Area::Send, "Source", route.source.clone(), t));
+            col = col.child(self.link("panel-source", Area::Send, "Źródło", crate::ui::route::source(route).to_owned(), t));
         } else {
-            col = col.child(self.picker(Picker::Source, &route.source, send, t, cx));
+            col = col.child(self.picker(Picker::Source, crate::ui::route::source(route), send, t, cx));
         }
         col = col.child(self.picker(Picker::Receiver, receiver, send, t, cx));
         if starting_input {
-            col = col.child(div().id("panel-input-note").role(Role::Status).test_support()
-                .px(px(14.)).text_size(px(12.)).text_color(hsla(t.muted_text))
-                .child("Only the selected input will be sent. Choose an output for Mac playback."));
+            col = col.child(
+                div().id("panel-input-note").role(Role::Status).test_support().px(px(14.)).text_size(px(12.)).text_color(hsla(t.muted_text)).child(
+                    format!("{} · Tylko wejście. Aby przesłać muzykę, wybierz dźwięk systemowy.", route.source.trim_start_matches("Default input: ")),
+                ),
+            );
         }
         if send.sending {
             col = col.child(
-                div().id("panel-stream-volume").role(Role::Group).aria_label("Stream volume").test_support()
-                    .flex().items_center().gap(px(8.)).px(px(14.)).py(px(6.))
-                    .child(div().text_size(px(12.)).child("Stream volume"))
+                div()
+                    .id("panel-stream-volume")
+                    .role(Role::Group)
+                    .aria_label("Głośność transmisji")
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(14.))
+                    .py(px(6.))
+                    .child(div().text_size(px(12.)).child("Transmisja"))
                     .child(div().flex_1().child(Slider::new(&self.volume).accessibility_label("Send volume")))
                     .child(div().w(px(40.)).text_size(px(12.)).child(format!("{} %", send.volume_percent)))
-                    .child(self.button("panel-mute", if send.muted { "Unmute" } else { "Mute" }, Command::ToggleMute)
-                        .ghost().toggled(send.muted).disabled(!send.can_mute)),
+                    .child(
+                        self.button("panel-mute", if send.muted { "Włącz" } else { "Wycisz" }, Command::ToggleMute)
+                            .ghost()
+                            .toggled(send.muted)
+                            .disabled(!send.can_mute),
+                    ),
             );
         }
-        col.child(div().px(px(14.)).pt(px(6.)).child(
-            self.button("panel-toggle", format!("{action}  {keys}"), send.toggle_command.clone())
-                .primary().w_full().disabled(!send.toggle_enabled || self.model.read(cx).toggle_busy())
-                .accessibility_label(action.to_owned()),
-        )).into_any_element()
+        col.child(
+            div().px(px(14.)).pt(px(6.)).child(
+                self.button("panel-toggle", action.clone(), send.toggle_command.clone())
+                    .primary()
+                    .icon(gpui_kit::component::Icon::default().data(include_bytes!("../../assets/icons/route-cast.svg")))
+                    .w_full()
+                    .h(px(38.))
+                    .disabled(!send.toggle_enabled || self.model.read(cx).toggle_busy())
+                    .accessibility_label(action),
+            ),
+        )
+        .into_any_element()
     }
 
     fn apps(&self, cx: &App, t: &Tokens) -> Option<AnyElement> {
@@ -400,22 +488,37 @@ impl MenuBarPanel {
         let mut col = div().id("panel-apps").role(Role::Group).aria_label("Active apps").test_support().flex().flex_col();
         let count = vm.apps.iter().filter(|a| a.playing).count();
         let summary = match count {
-            0 if vm.notice.is_some() => "Activity unavailable".to_owned(),
-            0 => "No active apps".to_owned(),
-            _ => format!("{count} active"),
+            0 if vm.notice.is_some() => "Brak danych".to_owned(),
+            0 => "Brak aktywnych aplikacji".to_owned(),
+            _ => format!("Aktywne: {count}"),
         };
-        col = col.flex_none().child(self.link("panel-mixer", Area::Apps, "App mixer", summary, t));
+        col = col.flex_none().child(self.link("panel-mixer", Area::Apps, "Mikser aplikacji", summary, t));
         for (i, app) in playing.into_iter().enumerate() {
             col = col.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .h(px(28.))
+                    .h(px(42.))
+                    .flex_none()
                     .px(px(14.))
                     .child(div().flex_1().min_w_0().truncate().child(app.name.clone()))
-                    .child(div().text_size(px(12.)).text_color(hsla(t.muted_text)).child(if app.error.is_some() { "Bypassed".to_owned() } else if app.muted { "Muted".to_owned() } else { format!("{} %", app.volume_percent) }))
-                    .child(self.button(&format!("panel-app-mute-{i}"), if app.muted { "Unmute" } else { "Mute" }, app.mute.clone()).ghost().toggled(app.muted)),
+                    .child(div().text_size(px(12.)).text_color(hsla(t.muted_text)).child(if app.error.is_some() {
+                        "Pominięto".to_owned()
+                    } else if app.muted {
+                        "Wyciszono".to_owned()
+                    } else {
+                        format!("{} %", app.volume_percent)
+                    }))
+                    .child(
+                        self.button(&format!("panel-app-mute-{i}"), if app.muted { "Włącz" } else { "Wycisz" }, app.mute.clone())
+                            .ghost()
+                            .border_1()
+                            .border_color(hsla(t.line))
+                            .rounded(px(8.))
+                            .text_color(hsla(t.text))
+                            .toggled(app.muted),
+                    ),
             );
         }
         Some(col.into_any_element())
@@ -424,16 +527,13 @@ impl MenuBarPanel {
 
 impl Render for MenuBarPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
-        let (send, bar, needs_look) = {
+        let t = Tokens { window: 0x202a40ff, surface: 0x121a2cff, line: 0x35415bff, text: 0xf2f5ffff, ..Tokens::standard(true) };
+        let (send, needs_look) = {
             let m = self.model.read(cx);
-            (send_vm(m.snapshot()), status_bar_vm(m.snapshot()), m.feed().needs_look())
+            (send_vm(m.snapshot()), m.feed().needs_look())
         };
         let route = route_vm(self.model.read(cx).snapshot(), &send);
-        let value = |label: &str| bar.items.iter().find(|i| i.label == label).map(|i| i.value.clone()).unwrap_or_default();
         let model = self.model.clone();
-        let activity = if needs_look > 0 { crate::core::activity::needs_look_label(needs_look) } else { "Nothing needs a look".to_owned() };
-        let worst = (needs_look > 0).then_some(Status::Attention);
         div()
             .id("menu-bar-panel")
             .role(Role::Dialog)
@@ -450,6 +550,11 @@ impl Render for MenuBarPanel {
                 }
             })
             .size_full()
+            .font_family("Avenir Next")
+            .rounded(px(17.))
+            .border_1()
+            .border_color(hsla(t.line))
+            .overflow_hidden()
             .flex()
             .flex_col()
             .bg(hsla(t.window))
@@ -460,20 +565,33 @@ impl Render for MenuBarPanel {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .h(px(40.))
+                    .h(px(52.))
+                    .flex_none()
                     .px(px(14.))
                     .border_b_1()
                     .border_color(hsla(t.line))
-                    .child(div().flex_1().font_weight(gpui::FontWeight::SEMIBOLD).child("Audio Suite"))
-                    .when(route.local, |d| d.child(div().id("panel-local").role(Role::Status).aria_label("This Mac")
-                        .test_support().text_size(px(12.)).text_color(hsla(t.accent_text)).child("This Mac")))
-                    .child(
-                        Button::new("panel-open")
-                            .label("Open window")
-                            .small()
-                            .ghost()
-                            .on_click(move |_, _, cx| open_main_on(Area::Send, &model, cx)),
-                    ),
+                    .child(div().flex_1().font_weight(gpui::FontWeight::SEMIBOLD).text_size(px(16.)).child("Audio Suite"))
+                    .when(route.local, |d| {
+                        d.child(
+                            div()
+                                .id("panel-local")
+                                .role(Role::Status)
+                                .aria_label("This Mac")
+                                .test_support()
+                                .text_size(px(11.))
+                                .px(px(10.))
+                                .py(px(5.))
+                                .rounded_full()
+                                .bg(hsla(0xdcf8eeff))
+                                .text_color(hsla(0x08765aff))
+                                .child("●  Ten Mac"),
+                        )
+                    })
+                    .child(Button::new("panel-close").label("×").accessibility_label("Zamknij").ghost().text_color(hsla(t.accent_text)).on_click(
+                        |_, _, cx| {
+                            close(cx);
+                        },
+                    )),
             )
             .child(
                 div()
@@ -483,28 +601,78 @@ impl Render for MenuBarPanel {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
+                    .child(self.bluetooth_section(&t, cx))
                     .when(route.has_output, |d| {
-                        d.child(self.link("panel-output", Area::Devices, "Mac output", route.output.clone(), &t))
-                            .child(div().id("panel-mac-volume").role(Role::Group).aria_label("Mac volume").test_support()
-                                .flex().items_center().gap(px(10.)).px(px(14.)).py(px(6.))
-                                .child(div().text_size(px(12.)).child("Mac volume"))
-                                .child(div().flex_1().child(self.sound.read(cx).volume_control(route.volume_percent, &t))))
+                        d.child(
+                            div()
+                                .id("panel-output")
+                                .role(Role::Link)
+                                .aria_label(SharedString::from(route.output.clone()))
+                                .test_support()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .h(px(48.))
+                                .px(px(16.))
+                                .flex_none()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| open_main_on(Area::Devices, &this.model, cx)))
+                                .child(
+                                    div().bg(hsla(t.selection)).p(px(6.)).rounded(px(9.)).child(
+                                        gpui_kit::component::Icon::default()
+                                            .data(include_bytes!("../../assets/icons/route-speaker.svg"))
+                                            .size(px(18.))
+                                            .text_color(hsla(t.accent)),
+                                    ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(div().truncate().font_weight(gpui::FontWeight::BOLD).child(route.output.clone()))
+                                        .child(div().text_size(px(12.)).text_color(hsla(t.muted_text)).child("Wyjście Maca")),
+                                )
+                                .child(div().text_color(hsla(t.accent)).child("Zmień")),
+                        )
+                        .child(
+                            div()
+                                .id("panel-mac-volume")
+                                .role(Role::Group)
+                                .aria_label("Głośność Maca")
+                                .test_support()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .px(px(14.))
+                                .py(px(6.))
+                                .child(div().w(px(130.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Głośność Maca"))
+                                .child(div().flex_1().child(self.sound.read(cx).volume_control(route.volume_percent, &t))),
+                        )
                     })
                     .children(self.apps(cx, &t))
                     .child(self.stream(&send, &route, &t, cx))
-                    .child(Self::section("More", &t))
-                    .child(self.link("panel-listen", Area::Receive, "Listen", value("Listen"), &t))
-                    .child(self.link("panel-devices", Area::Devices, "Bluetooth between Macs", "", &t))
-                    .child(self.link("panel-network", Area::Network, "Network", value("Network"), &t))
+                    .child(div().h(px(8.)).flex_none())
+                    .child(self.link("panel-listen", Area::Receive, "Odbieranie", "", &t))
+                    .child(self.link("panel-devices", Area::Devices, "Urządzenia", "", &t))
+                    .child(self.link("panel-network", Area::Network, "Sieć", "", &t))
+                    .child(self.link(
+                        "panel-activity",
+                        Area::Activity,
+                        "Aktywność",
+                        if needs_look > 0 { needs_look.to_string() } else { String::new() },
+                        &t,
+                    ))
+                    .child(self.link("panel-settings", Area::Settings, "Ustawienia", "", &t))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .child(div().w(px(14.)))
-                            .children(worst.map(|s| status_glyph(s, &t, 10.)))
-                            .child(div().flex_1().child(self.link("panel-activity", Area::Activity, "Activity", activity, &t))),
-                    )
-                    .child(self.link("panel-settings", Area::Settings, "Settings", shortcut_for(&Command::Navigate(Area::Settings)).map(display).unwrap_or_default(), &t)),
+                        div().px(px(16.)).h(px(42.)).flex_none().flex().items_center().justify_end().child(
+                            Button::new("panel-open")
+                                .label("Pełne okno")
+                                .small()
+                                .ghost()
+                                .text_color(hsla(t.accent_text))
+                                .on_click(move |_, _, cx| open_main_on(Area::Send, &model, cx)),
+                        ),
+                    ),
             )
     }
 }

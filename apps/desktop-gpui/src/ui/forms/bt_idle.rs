@@ -27,7 +27,7 @@ pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> Option<AnyEleme
             vec![
                 Switch::new("bt-idle-switch")
                     .checked(bt.enabled)
-                    .label("Disconnect idle Bluetooth headphones")
+                    .label("Odłączaj nieaktywne słuchawki Bluetooth")
                     .accessibility_label("Disconnect idle Bluetooth headphones")
                     .on_click(move |_, _, cx| run_command(&toggle_model, toggle.clone(), cx))
                     .into_any_element(),

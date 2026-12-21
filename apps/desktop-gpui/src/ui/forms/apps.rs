@@ -25,6 +25,7 @@ struct AppSlider {
 pub struct AppsForm {
     model: Entity<AppModel>,
     sliders: HashMap<String, AppSlider>,
+    expanded: Option<String>,
     _subscription: Subscription,
 }
 
@@ -34,7 +35,7 @@ impl AppsForm {
             this.sync(window, cx);
             cx.notify();
         });
-        let mut form = Self { model, sliders: HashMap::new(), _subscription: subscription };
+        let mut form = Self { model, expanded: None, sliders: HashMap::new(), _subscription: subscription };
         form.sync(window, cx);
         form
     }
@@ -77,6 +78,77 @@ impl AppsForm {
         }
     }
 
+    fn mixer_row(&self, i: usize, app: &AppVm, t: &Tokens, cx: &Context<Self>) -> gpui::AnyElement {
+        let open = self.expanded.as_ref() == Some(&app.key);
+        let key = app.key.clone();
+        let state = if app.error.is_some() {
+            "Pominięto"
+        } else if app.muted {
+            "Wyciszono"
+        } else if app.playing {
+            "Odtwarzanie"
+        } else {
+            "Nieaktywna"
+        };
+        let label = format!("{}: {} %{}, {}", app.name, app.volume_percent, if app.muted { ", muted" } else { "" }, app.state);
+        div()
+            .id(ElementId::Name(format!("app-{i}").into()))
+            .role(Role::Group)
+            .aria_label(SharedString::from(label))
+            .test_support()
+            .border_t_1()
+            .border_color(hsla(t.line))
+            .py(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .flex_wrap()
+                    .child(
+                        div().rounded(px(10.)).p(px(9.)).bg(hsla(t.selection)).child(
+                            gpui_kit::component::Icon::default()
+                                .data(include_bytes!("../../../assets/icons/route-music.svg"))
+                                .size(px(20.))
+                                .text_color(hsla(t.accent)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(110.))
+                            .child(div().truncate().font_weight(gpui::FontWeight::BOLD).text_size(px(16.)).child(app.name.clone()))
+                            .child(muted(state, t)),
+                    )
+                    .when_some(self.sliders.get(&app.key), |d, s| {
+                        d.child(div().w(px(180.)).child(Slider::new(&s.state).accessibility_label(format!("{} volume", app.name))))
+                    })
+                    .child(div().w(px(44.)).child(format!("{}%", app.volume_percent)))
+                    .child(
+                        gpui_kit::component::button::Button::new(ElementId::Name(format!("app-{i}-preset").into()))
+                            .label(format!("{}   ⌄", app.preset))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.expanded = (!open).then(|| key.clone());
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        button(&self.model, format!("app-{i}-mute"), if app.muted { "Włącz" } else { "Wycisz" }, app.mute.clone())
+                            .h(px(38.))
+                            .toggled(app.muted),
+                    )
+                    .when(!app.neutral, |d| {
+                        d.child(button(&self.model, format!("app-{i}-reset"), "Resetuj", app.reset.clone()).ghost().text_color(hsla(t.accent_text)))
+                    }),
+            )
+            .when(open, |d| d.child(segmented(&self.model, &format!("app-{i}-eq"), format!("{} EQ", app.name), &app.presets)))
+            .children(app.error.clone().map(|e| muted(e, t)))
+            .into_any_element()
+    }
+
     fn card(&self, i: usize, app: &AppVm, t: &Tokens) -> impl IntoElement {
         let label = format!("{}: {} %{}, {}", app.name, app.volume_percent, if app.muted { ", muted" } else { "" }, app.state);
         let slider = self.sliders.get(&app.key).map(|s| s.state.clone());
@@ -102,7 +174,11 @@ impl AppsForm {
                     .child(div().flex_1().font_weight(gpui::FontWeight::SEMIBOLD).child(app.name.clone()))
                     .child(muted(app.state, t))
                     .when(!app.neutral, |d| {
-                        d.child(button(&self.model, format!("app-{i}-reset"), "Reset", app.reset.clone()).ghost().accessibility_label(format!("Reset {} to 100 % and Flat", app.name)))
+                        d.child(
+                            button(&self.model, format!("app-{i}-reset"), "Reset", app.reset.clone())
+                                .ghost()
+                                .accessibility_label(format!("Reset {} to 100 % and Flat", app.name)),
+                        )
                     }),
             )
             .child(
@@ -129,7 +205,13 @@ impl Render for AppsForm {
         let t = tokens(cx);
         let vm = self.vm(cx);
         // The area's header already says what it is: the form adds only the note.
-        let mut children = vec![div().id("apps-intro").aria_label(NOTE).test_support().child(muted(NOTE, &t)).into_any_element()];
+        let standard = self.model.read(cx).look() == crate::core::look_id::LookId::CommandCentre;
+        let intro = div().id("apps-intro").aria_label(NOTE).test_support();
+        let mut children = vec![if standard {
+            intro.text_size(px(18.)).font_weight(gpui::FontWeight::BOLD).child("Aplikacje").into_any_element()
+        } else {
+            intro.child(muted(NOTE, &t)).into_any_element()
+        }];
         if !vm.supported {
             let detail = vm.notice.clone().unwrap_or_else(|| UNSUPPORTED.into());
             children.push(banner("apps-unsupported", Status::Info, "Per-app volume is not available", detail, &t).into_any_element());
@@ -139,12 +221,25 @@ impl Render for AppsForm {
             children.push(banner("apps-notice", Status::Attention, "Per-app audio needs a look", notice.clone(), &t).into_any_element());
         }
         if let Some(retry) = &vm.retry {
-            children.push(div().child(button(&self.model, "apps-retry", "Retry", retry.clone()).primary().accessibility_label("Retry per-app audio")).into_any_element());
+            children.push(
+                div()
+                    .child(button(&self.model, "apps-retry", "Retry", retry.clone()).primary().accessibility_label("Retry per-app audio"))
+                    .into_any_element(),
+            );
         }
         if vm.apps.is_empty() {
             children.push(muted(EMPTY, &t));
         }
-        children.extend(vm.apps.iter().enumerate().map(|(i, app)| self.card(i, app, &t).into_any_element()));
+        children.extend(vm.apps.iter().enumerate().map(|(i, app)| {
+            if standard {
+                self.mixer_row(i, app, &t, cx)
+            } else {
+                self.card(i, app, &t).into_any_element()
+            }
+        }));
+        if standard {
+            children.push(muted("Gdy głośność wynosi 100%, a korekcja jest płaska, dźwięk aplikacji pozostaje bez zmian.", &t));
+        }
         group("form-apps", "Per-app volume and EQ", children)
     }
 }

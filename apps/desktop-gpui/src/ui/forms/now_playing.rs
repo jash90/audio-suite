@@ -15,12 +15,19 @@ use crate::ui::theme::{hsla, Tokens};
 
 /// `None` when nothing plays.
 pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> Option<AnyElement> {
+    player(model, t, cx, false)
+}
+
+pub fn route_row(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> Option<AnyElement> {
+    player(model, t, cx, true)
+}
+
+fn player(model: &Entity<AppModel>, t: &Tokens, cx: &App, inline: bool) -> Option<AnyElement> {
     let m = model.read(cx);
     let vm = now_playing_vm(m.snapshot())?;
     let artwork: Option<Arc<Image>> = m.artwork();
     let buttons = vm.controls.iter().map(|button| {
-        let control = command_button(model, button.id, button.label, button.command.clone())
-            .accessibility_label(button.accessible_label);
+        let control = command_button(model, button.id, button.label, button.command.clone()).accessibility_label(button.accessible_label);
         if button.primary {
             control.primary()
         } else {
@@ -36,12 +43,11 @@ pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> Option<AnyEleme
             .flex()
             .items_center()
             .gap(px(12.))
-            .p(px(10.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(hsla(t.line))
+            .when(!inline, |d| d.p(px(10.)).rounded(px(8.)).border_1().border_color(hsla(t.line)))
             .child(match artwork {
-                Some(image) => img(image).id("artwork").aria_label("Artwork").size(px(48.)).rounded(px(6.)).object_fit(ObjectFit::Cover).into_any_element(),
+                Some(image) => {
+                    img(image).id("artwork").aria_label("Artwork").size(px(48.)).rounded(px(6.)).object_fit(ObjectFit::Cover).into_any_element()
+                }
                 None => div().size(px(48.)).rounded(px(6.)).bg(hsla(t.hover)).into_any_element(),
             })
             .child(

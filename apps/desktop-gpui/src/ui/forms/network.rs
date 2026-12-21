@@ -206,7 +206,7 @@ impl Render for NetworkForm {
                     .clone()
                     .map(|path| note(format!("Path: {path}"), &t)),
             )
-            .child(heading("manual", "Manual address", &t))
+            .child(heading("manual", "Adres ręczny", &t))
             .child(
                 div()
                     .id("manual-current")
@@ -248,7 +248,7 @@ impl Render for NetworkForm {
                     }),
             )
             .child(note(ADDRESS_HINT, &t))
-            .child(heading("peers", "Tailscale devices", &t))
+            .child(heading("peers", "Urządzenia Tailscale", &t))
             .child(
                 div()
                     .id("peers")
@@ -261,7 +261,7 @@ impl Render for NetworkForm {
                     .when(vm.peers.is_empty(), |d| d.child(note(vm.peers_empty, &t))),
             )
             .when(!vm.internet_qualities.is_empty(), |d| {
-                d.child(heading("internet-quality", "Internet quality", &t))
+                d.child(heading("internet-quality", "Jakość przez internet", &t))
                     .child(segmented(
                         &model,
                         "internet-quality",

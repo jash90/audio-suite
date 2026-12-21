@@ -70,7 +70,7 @@ pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> AnyElement {
         return group("form-devices", label, form);
     }
 
-    form.push(subheading("Bluetooth devices", t));
+    form.push(subheading("Urządzenia Bluetooth", t));
     let devices = vm
         .devices
         .iter()
@@ -95,7 +95,7 @@ pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> AnyElement {
         form.push(muted(note.clone(), t));
     }
 
-    form.push(subheading("My Macs and iPhones", t));
+    form.push(subheading("Moje komputery Mac i iPhone’y", t));
     let macs = vm
         .computers
         .iter()
@@ -138,7 +138,7 @@ pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> AnyElement {
     form.push(actions.into_any_element());
 
     if !vm.activity.is_empty() {
-        form.push(subheading("Activity", t));
+        form.push(subheading("Aktywność", t));
         let rows = vm
             .activity
             .iter()

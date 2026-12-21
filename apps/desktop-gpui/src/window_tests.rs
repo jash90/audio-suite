@@ -76,6 +76,8 @@ fn send_from_shows_inputs_and_outputs_as_two_groups(cx: &mut TestAppContext) {
         (vm.devices.iter().map(|d| d.label.clone()).collect::<Vec<_>>(), vm.output_start)
     });
     assert_eq!(labels, ["Default input: Built-in Microphone", "Built-in Microphone", "iPhone (Mac Audio Bridge)", "Built-in Speakers"]);
+    assert!(!exists(cx,o.window,"devices-inputs"));
+    cx.update_window(o.window, |_,window,cx|window.click("route-input",cx)).unwrap();
     assert_eq!(label(cx, o.window, "devices-inputs").as_deref(), Some("Inputs"));
     assert_eq!(label(cx, o.window, "devices-outputs").as_deref(), Some("Outputs (what the Mac plays)"));
     assert_eq!(label(cx, o.window, &format!("device-{output_start}")).as_deref(), Some("iPhone (Mac Audio Bridge)"));
@@ -246,9 +248,6 @@ fn driver_actions_open_a_confirmation_first(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_header_stays_put_while_an_app_volume_change_runs(cx: &mut TestAppContext) {
-    // The title bar is right-aligned: anything that widens the send toggle
-    // (its spinner) moves the Filter field. Only the toggle's own commands
-    // may show the spinner.
     let o = open(cx, LookId::CommandCentre);
     run(cx, &o.model, Command::Navigate(Area::Activity));
     let filter_x = |cx: &mut TestAppContext| {
@@ -264,9 +263,9 @@ fn the_header_stays_put_while_an_app_volume_change_runs(cx: &mut TestAppContext)
     assert!(o.model.read_with(cx, |m, _| m.busy()), "the volume command is still running");
     assert_eq!(filter_x(cx), resting, "an app's volume does not move the Filter field");
     cx.run_until_parked();
-    // The check sees the spinner when it is there: the toggle's own command.
+    // The route action lives on its own page.
     o.model.update(cx, |m, cx| m.run(Command::ToggleSending, cx));
-    assert_ne!(filter_x(cx), resting, "the toggle's spinner widens the button");
+    assert_eq!(filter_x(cx), resting, "stream changes keep the filter fixed");
     cx.run_until_parked();
 }
 
@@ -405,7 +404,7 @@ fn a_pick_list_shows_and_names_the_selected_option(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_stream_toggle_is_in_the_title_bar_only(cx: &mut TestAppContext) {
+fn the_stream_toggle_is_in_the_route_heading_only(cx: &mut TestAppContext) {
     let o = open(cx, LookId::CommandCentre);
     run(cx, &o.model, Command::Navigate(Area::Send));
     assert!(!exists(cx, o.window, "send-toggle"), "the status card does not repeat the toggle");
@@ -593,4 +592,72 @@ fn the_tray_keeps_app_activity_when_the_window_closes(cx: &mut TestAppContext) {
         assert!(!tray.stop_enabled);
         assert!(tray.tooltip.contains("2 active apps"));
     });
+}
+
+#[gpui::test]
+fn route_pickers_and_mixer_expand_without_starting_a_stream(cx: &mut TestAppContext) {
+    let o = open_sized(cx, LookId::CommandCentre, false, (1440., 1050.));
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(o.window, |_, window, cx| window.click(id, cx)).unwrap();
+        cx.run_until_parked();
+    };
+    click(cx, "route-receiver");
+    assert!(exists(cx, o.window, "receiver-0"));
+    click(cx, "route-input");
+    assert!(!exists(cx, o.window, "receiver-0"));
+    assert!(exists(cx, o.window, "devices-inputs"));
+    click(cx, "route-input");
+    assert!(!exists(cx, o.window, "devices-inputs"));
+    click(cx, "open-mixer");
+    assert!(!exists(cx, o.window, "app-0-eq-0"));
+    click(cx, "app-0-preset");
+    assert!(exists(cx, o.window, "app-0-eq-0"));
+    click(cx, "app-0-preset");
+    assert!(!exists(cx, o.window, "app-0-eq-0"));
+    assert!(!o.model.read_with(cx, |m, _| send_vm(m.snapshot()).running));
+}
+
+#[gpui::test]
+fn panel_moves_bluetooth_both_ways_without_streaming(cx: &mut TestAppContext) {
+    use crate::ui::panel::{MenuBarPanel, PANEL_HEIGHT, PANEL_WIDTH};
+    let o = open(cx, LookId::CommandCentre);
+    let model = o.model.clone();
+    let (panel, _) = cx.update(|cx| {
+        let bounds = Bounds { origin: Point::default(), size: size(px(PANEL_WIDTH), px(PANEL_HEIGHT)) };
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| MenuBarPanel::new(model, window, cx)))
+    }).unwrap();
+    cx.run_until_parked();
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(panel, |_, window, cx| window.click(id, cx)).unwrap();
+        cx.run_until_parked();
+    };
+    assert!(!exists(cx, panel, "panel-bt-0-0"));
+    click(cx, "panel-bt-enable");
+    assert!(exists(cx, panel, "panel-toggle"));
+    assert!(exists(cx, panel, "panel-bt-device-0"));
+    click(cx, "panel-bt-refresh");
+    assert_eq!(label(cx, panel, "panel-bt-0-0").as_deref(), Some("Przenieś na Test Mac (2)"));
+    click(cx, "panel-bt-0-0");
+    assert!(!o.model.read_with(cx, |m, _| m.snapshot().peers.devices[0].here));
+    assert_eq!(label(cx, panel, "panel-bt-0-0").as_deref(), Some("Przejmij z Test Mac (2)"));
+    click(cx, "panel-bt-0-0");
+    assert!(o.model.read_with(cx, |m, _| m.snapshot().peers.devices[0].here));
+    assert!(!exists(cx, panel, "panel-bt-others"));
+    // Removing the simulated peer leaves the headphones with no move actions.
+    o.model.update(cx, |m, cx| {
+        let forget = crate::core::devices_area::devices_vm(m.snapshot()).computers[0].forget.clone();
+        m.run_confirmed(forget, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(label(cx, panel, "panel-bt-others").as_deref(), Some("Pozostałe urządzenia (1)"));
+    assert!(!exists(cx, panel, "panel-bt-device-0"));
+    click(cx, "panel-bt-others");
+    assert_eq!(label(cx, panel, "panel-bt-device-0").as_deref(), Some("Test Headphones"));
+    assert!(!exists(cx, panel, "panel-bt-0-0"));
+    assert!(exists(cx, panel, "panel-toggle"));
+    click(cx, "panel-bt-others");
+    assert!(!exists(cx, panel, "panel-bt-device-0"));
+    assert!(exists(cx, panel, "panel-toggle"));
+    assert!(!o.model.read_with(cx, |m, _| send_vm(m.snapshot()).running));
 }

@@ -201,7 +201,7 @@ impl Render for ListenForm {
             .gap(px(8.))
             .child(status)
             .children(vm.note.clone().map(|n| banner("listen-note", Status::Attention, n, "", &t)))
-            .child(heading("listen-macs", "Macs on the network", &t))
+            .child(heading("listen-macs", "Komputery Mac w sieci", &t))
             .child(
                 div()
                     .id("listen-macs")
@@ -213,8 +213,8 @@ impl Render for ListenForm {
                     .children(macs)
                     .when(vm.macs.is_empty(), |d| d.child(note(vm.empty_text, &t))),
             )
-            .child(heading("listen-volume", "Stream volume", &t))
-            .child(note("What plays from the other Mac, here only. The Mac's own volume is in Devices.", &t))
+            .child(heading("listen-volume", "Głośność transmisji", &t))
+            .child(note("Głośność dźwięku z drugiego Maca. Głośność lokalną zmienisz w sekcji Urządzenia.", &t))
             .child(
                 div()
                     .flex()

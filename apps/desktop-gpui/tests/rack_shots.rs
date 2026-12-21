@@ -36,7 +36,10 @@ fn main() {
     let look = std::env::var("RACK_SHOTS_LOOK").ok().and_then(|k| LookId::from_key(&k)).unwrap_or(LookId::Rack);
     let mut cx = VisualTestAppContext::new(gpui_kit::platform::current_platform(false));
     cx.update(suite_desktop_gpui::ui::app::init);
-    for (name, dark, sending) in [("dark-idle", true, false), ("dark-sending", true, true), ("light-sending", false, true)] {
+    let width = if look == LookId::CommandCentre { 1440. } else { 1180. };
+    for (name, dark, sending) in
+        [("light-idle", false, false), ("dark-idle", true, false), ("dark-sending", true, true), ("light-sending", false, true)]
+    {
         let backend = Arc::new(suite_desktop_gpui::core::demo::backend(Some("1.0"), false));
         let model = cx.new(|_| AppModel::new(backend, WindowSettingsStore::memory()));
         cx.update(|cx| {
@@ -54,7 +57,7 @@ fn main() {
         }
         let shell_model = model.clone();
         let window = cx
-            .open_offscreen_window(size(px(1180.), px(height)), move |window, cx| {
+            .open_offscreen_window(size(px(width), px(height)), move |window, cx| {
                 // As `gpui_kit::open_window`: the component root hosts the view.
                 let shell = cx.new(|cx| Shell::new(shell_model, window, cx));
                 cx.new(|cx| gpui_kit::base::Root::new(shell, window, cx))
@@ -103,6 +106,14 @@ fn main() {
         cx.run_until_parked();
         let image = cx.capture_screenshot(panel.into()).unwrap();
         image.save(dir.join(format!("panel-{}-{name}.png", look.key()))).unwrap();
+        if name == "light-idle" && look == LookId::CommandCentre {
+            use suite_desktop_gpui::core::devices_area::HandoffAction;
+            cx.update(|cx| model.update(cx, |m, cx| m.run(Command::Handoff(HandoffAction::SetEnabled(true)), cx)));
+            cx.run_until_parked();
+            cx.update_window(panel.into(), |_, window, _| window.refresh()).unwrap();
+            cx.run_until_parked();
+            cx.capture_screenshot(panel.into()).unwrap().save(dir.join("panel-bluetooth.png")).unwrap();
+        }
         cx.update_window(panel.into(), |_, window, _| window.remove_window()).unwrap();
         cx.run_until_parked();
     }

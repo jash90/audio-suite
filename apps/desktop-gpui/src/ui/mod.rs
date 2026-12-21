@@ -18,3 +18,4 @@ pub mod shell;
 pub mod theme;
 pub mod tray;
 pub mod widgets;
+pub(crate) mod route;

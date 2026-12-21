@@ -75,13 +75,13 @@ impl CommandCentre {
         let stats_model = self.model.clone();
         let mut rows = Vec::new();
         if !send.qualities.is_empty() {
-            rows.push(labelled("Quality", segmented(&self.model, "quality", "Quality", &send.qualities)));
+            rows.push(labelled("Jakość", segmented(&self.model, "quality", "Quality", &send.qualities)));
         }
         let media = div()
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child("The phone controls this Mac's player")
+            .child("Sterowanie odtwarzaczem z telefonu")
             .children(send.media_note.clone().map(|n| forms::muted(n, t)));
         rows.push(labelled(
             media,
@@ -91,13 +91,13 @@ impl CommandCentre {
                 .on_click(move |checked, _, cx| run_command(&media_model, Command::SetMediaControl(*checked), cx)),
         ));
         rows.push(labelled(
-            div().flex().flex_col().gap(px(2.)).child("Stats log").child(forms::muted("Writes the stream's numbers to a file, from the next start.", t)),
+            div().flex().flex_col().gap(px(2.)).child("Dziennik statystyk").child(forms::muted("Zapisuj statystyki do pliku od następnej transmisji.", t)),
             Switch::new("stats-log-switch")
                 .checked(send.stats_log)
                 .accessibility_label("Write the stream's stats log (from the next start)")
                 .on_click(move |checked, _, cx| run_command(&stats_model, Command::SetStatsLog(*checked), cx)),
         ));
-        div().id("stream-settings").test_support().child(group("stream-settings-group", Some("Stream"), rows, t)).into_any_element()
+        div().id("stream-settings").test_support().child(group("stream-settings-group", Some("Transmisja"), rows, t)).into_any_element()
     }
 
     /// The area's forms, or `None` for an area without one yet. The page's
@@ -108,8 +108,9 @@ impl CommandCentre {
             Area::Apps => vec![self.apps_form.clone().into_any_element()],
             Area::Devices => vec![self.sound_form.clone().into_any_element(), forms::devices::render(&self.model, t, cx)],
             Area::Settings => {
-                let mut body = vec![group("general", None, vec![forms::settings::render(&self.model, t, cx)], t), self.stream_settings(f)];
+                let mut body = vec![group("general", None, vec![forms::settings::render(&self.model, t, cx)], t)];
                 body.extend(forms::bt_idle::render(&self.model, t, cx).map(|b| group("bluetooth", Some("Bluetooth"), vec![b], t)));
+                body.push(self.stream_settings(f));
                 body.push(div().child(self.driver_card(f)).into_any_element());
                 body
             }

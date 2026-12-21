@@ -28,7 +28,7 @@ pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> AnyElement {
     let toggle = vm.login_toggle.clone();
     let mut children = vec![Switch::new("login-switch")
         .checked(vm.launch_at_login)
-        .label("Launch at login")
+        .label("Uruchamiaj po zalogowaniu")
         .accessibility_label("Launch at login")
         .on_click(move |_, _, cx| run_command(&toggle_model, toggle.clone(), cx))
         .into_any_element()];
@@ -37,19 +37,19 @@ pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> AnyElement {
         children.push(button(model, "login-approval-open", OPEN_LOGIN_ITEMS, vm.open_login_items.clone()).into_any_element());
     }
     children.extend([
-        subheading("Look", t),
+        subheading("Wygląd", t),
         segmented(model, "look", "Look", &looks),
-        subheading("Latency", t),
+        subheading("Opóźnienie", t),
         segmented(model, "latency", "Latency", &vm.latencies),
         muted(LATENCY_NOTE, t),
     ]);
     let logs_model = model.clone();
     let logs_toggle = vm.logs_toggle.clone();
     children.extend([
-        subheading("Logs", t),
+        subheading("Dzienniki", t),
         Switch::new("logs-switch")
             .checked(vm.diagnostic_logs)
-            .label("Detailed logs")
+            .label("Szczegółowe dzienniki")
             .accessibility_label("Detailed logs")
             .on_click(move |_, _, cx| run_command(&logs_model, logs_toggle.clone(), cx))
             .into_any_element(),
@@ -57,7 +57,7 @@ pub fn render(model: &Entity<AppModel>, t: &Tokens, cx: &App) -> AnyElement {
         button(model, "logs-export", EXPORT_LOGS, vm.export_logs.clone()).into_any_element(),
     ]);
     if let Some(update) = &vm.update {
-        children.push(subheading("Updates", t));
+        children.push(subheading("Aktualizacje", t));
         children.push(muted(update.line.clone(), t));
         if let Some((label, command)) = &update.action {
             let b = button(model, "update-action", label.clone(), command.clone());

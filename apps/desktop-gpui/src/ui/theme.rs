@@ -121,7 +121,7 @@ impl Tokens {
         c.switch = h(self.switch_off);
         c.switch_thumb = h(0xffffffff);
         c.slider_bar = h(self.accent);
-        c.slider_thumb = h(0xffffffff);
+        c.slider_thumb = h(if *self == Self::standard(self.dark) { self.accent } else { 0xffffffff });
         c.progress_bar = h(self.accent);
         c.skeleton = h(self.track);
         c.link = h(self.accent_text);
@@ -197,10 +197,10 @@ impl Tokens {
                 field: 0xffffffff,
                 text: 0x17203aff,
                 muted_text: 0x596681ff,
-                line: 0x14161a1c,
+                line: 0xe1e6f0ff,
                 line_strong: 0x14161a33,
                 hover: 0x14161a0d,
-                selection: 0xe1e8ffff,
+                selection: 0xedf1ffff,
                 accent: 0x354fe1ff,
                 accent_text: 0x2b45cdff,
                 on_accent: 0xffffffff,
