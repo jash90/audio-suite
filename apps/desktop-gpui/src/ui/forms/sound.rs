@@ -22,6 +22,20 @@ pub struct SoundForm {
 }
 
 impl SoundForm {
+    pub(crate) fn volume_control(&self, percent: Option<u8>, t: &crate::ui::theme::Tokens) -> gpui::AnyElement {
+        match percent {
+            Some(percent) => div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(div().flex_1().child(Slider::new(&self.volume).accessibility_label("Mac volume")))
+                .child(div().w(px(40.)).child(format!("{percent} %")))
+                .into_any_element(),
+            None => muted("Set volume on the device.", t),
+        }
+    }
+
+
     pub fn new(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let start = sound_vm(model.read(cx).snapshot()).and_then(|vm| vm.volume_percent).unwrap_or(0);
         let volume = cx.new(|_| SliderState::new().min(0.).max(100.).step(1.).default_value(f32::from(start)));
@@ -54,16 +68,7 @@ impl Render for SoundForm {
         let t = tokens(cx);
         // Nothing where the system devices are not known (not macOS).
         let Some(vm) = sound_vm(self.model.read(cx).snapshot()) else { return div() };
-        let volume = match vm.volume_percent {
-            Some(percent) => div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(div().flex_1().child(Slider::new(&self.volume).accessibility_label("Mac volume")))
-                .child(div().w(px(40.)).child(format!("{percent} %")))
-                .into_any_element(),
-            None => muted("This output has no volume control here: set it on the device.", &t),
-        };
+        let volume = self.volume_control(vm.volume_percent, &t);
         div().child(group(
             "form-sound",
             "This Mac's sound",

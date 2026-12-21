@@ -34,7 +34,7 @@ use crate::core::keymap::{display, shortcut_for};
 use crate::core::look_id::LookId;
 use crate::core::permission::{permission_vm, PermissionVm};
 use crate::core::status::Status;
-use crate::core::view_model::{driver_vm_for, send_vm, status_bar_vm, DriverVm, SendVm, StatusBarVm};
+use crate::core::view_model::{driver_vm_for, route_vm, RouteVm, send_vm, status_bar_vm, DriverVm, SendVm, StatusBarVm};
 use crate::looks::{Look, LookView};
 use crate::ui::forms::listen::ListenForm;
 use crate::ui::forms::mic_meter::MicMeter;
@@ -47,7 +47,7 @@ use crate::ui::widgets::{run_command, status_glyph};
 pub const SIDEBAR_WIDTH: f32 = 220.;
 pub const TITLE_BAR_HEIGHT: f32 = 50.;
 /// The page's column: grouped rows read best at about this width.
-pub const PAGE_WIDTH: f32 = 680.;
+pub const PAGE_WIDTH: f32 = 920.;
 
 /// The sidebar's groups, in order. `Area::ALL` keeps its own order (the
 /// palette, ⌘1…⌘6 and the other looks use it); Settings is at the foot.
@@ -88,6 +88,7 @@ impl Look for CommandCentreLook {
 pub(crate) struct Frame {
     pub t: Tokens,
     pub send: SendVm,
+    pub route: RouteVm,
     pub driver: DriverVm,
     pub bar: StatusBarVm,
     pub feed: ActivityFeed,
@@ -293,9 +294,11 @@ impl CommandCentre {
 
     fn frame(&self, cx: &App) -> Frame {
         let m = self.model.read(cx);
+        let send = send_vm(m.snapshot());
         Frame {
             t: tokens(cx),
-            send: send_vm(m.snapshot()),
+            route: route_vm(m.snapshot(), &send),
+            send,
             driver: driver_vm_for(m.snapshot()),
             bar: status_bar_vm(m.snapshot()),
             feed: m.feed().clone(),
@@ -316,6 +319,12 @@ impl CommandCentre {
     /// The stream's state in a few words: the title bar's pill and Stream's
     /// line in the sidebar.
     fn send_state(f: &Frame) -> (String, Option<Status>) {
+        if f.route.local {
+            return ("This Mac".to_owned(), Some(Status::Info));
+        }
+        if f.route.connected && f.route.input {
+            return ("Sending input".to_owned(), Some(Status::Ok));
+        }
         f.bar.items.iter().find(|i| i.label == "Send").map_or_else(
             || ("Off".to_owned(), Some(Status::Off)),
             |i| (if i.value == "Off" { "Not sending".to_owned() } else { i.value.clone() }, i.status),
@@ -344,11 +353,11 @@ impl CommandCentre {
                 div()
                     .id("title")
                     .role(Role::Heading)
-                    .aria_label(SharedString::from(self.area.label()))
+                    .aria_label(SharedString::from(if self.area == Area::Send { "Audio route" } else { self.area.label() }))
                     .test_support()
                     .text_size(px(15.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(self.area.label()),
+                    .child(if self.area == Area::Send { "Audio route" } else { self.area.label() }),
             )
             .child(
                 div()
@@ -395,6 +404,7 @@ impl CommandCentre {
         }
         let item = |label: &str| f.bar.items.iter().find(|i| i.label == label);
         match area {
+            Area::Send if f.route.local => (None, "Local".to_owned()),
             Area::Send => (None, item("Send").map(|i| i.value.clone()).unwrap_or_default()),
             Area::Receive => (None, item("Listen").map(|i| i.value.clone()).unwrap_or_default()),
             Area::Network => match item("Network").and_then(|i| i.status) {
@@ -407,7 +417,7 @@ impl CommandCentre {
     }
 
     fn nav_item(&self, area: Area, f: &Frame, cx: &mut Context<Self>) -> AnyElement {
-        let t = &f.t;
+        let t = &Self::sidebar_tokens();
         let selected = area == self.area;
         let (status, right) = self.nav_state(area, f);
         let label = match (status, right.is_empty()) {
@@ -424,7 +434,7 @@ impl CommandCentre {
             .flex()
             .items_center()
             .gap(px(9.))
-            .h(px(30.))
+            .h(px(36.))
             .px(px(10.))
             .mx(px(8.))
             .rounded(px(7.))
@@ -438,8 +448,19 @@ impl CommandCentre {
             .into_any_element()
     }
 
+    fn sidebar_tokens() -> Tokens {
+        Tokens {
+            side: 0x121c36ff,
+            text: 0xf3f6ffff,
+            muted_text: 0xb6c4e0ff,
+            selection: 0x30446eff,
+            hover: 0x263453ff,
+            ..Tokens::standard(true)
+        }
+    }
+
     fn sidebar(&self, f: &Frame, cx: &mut Context<Self>) -> AnyElement {
-        let t = &f.t;
+        let t = &Self::sidebar_tokens();
         let mut items: Vec<AnyElement> = Vec::new();
         for (name, areas) in GROUPS {
             items.push(
@@ -469,6 +490,12 @@ impl CommandCentre {
             .flex_col()
             .pb(px(10.))
             .bg(hsla(t.side))
+            .text_color(hsla(t.text))
+            .child(
+                div().flex().gap(px(10.)).items_center().p(px(16.))
+                    .child(Icon::default().data(area_icon(Area::Send)).size(px(24.)).text_color(hsla(0x95acffff)))
+                    .child(div().text_size(px(18.)).font_weight(gpui::FontWeight::BOLD).child("Audio Suite")),
+            )
             .border_r_1()
             .border_color(hsla(t.line))
             .child(
@@ -482,6 +509,23 @@ impl CommandCentre {
                     .gap(px(1.))
                     .children(items)
                     .child(div().flex_1())
+                    .when(f.loaded && f.route.has_output, |d| {
+                        let output = &f.route.output;
+                        let activity = &f.route.activity;
+                        d.child(
+                            div()
+                                .id("local-audio")
+                                .role(Role::Status)
+                                .aria_label(SharedString::from(format!("Default output: {output}. {activity}")))
+                                .test_support()
+                                .px(px(18.))
+                                .py(px(8.))
+                                .text_size(px(12.))
+                                .child(div().text_color(hsla(t.muted_text)).child("Default output"))
+                                .child(div().truncate().child(output.to_owned()))
+                                .child(div().truncate().text_color(hsla(t.muted_text)).child(activity.clone())),
+                        )
+                    })
                     .child(self.nav_item(Area::Settings, f, cx)),
             )
             .into_any_element()

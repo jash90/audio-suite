@@ -18,7 +18,7 @@ use crate::core::apps_area::apps_vm;
 use crate::core::command::{Area, Command, Target};
 use crate::core::keymap::{display, shortcut_for};
 use crate::core::status::Status;
-use crate::core::view_model::{send_vm, status_bar_vm, SendVm};
+use crate::core::view_model::{route_vm, send_vm, status_bar_vm, OptionVm, RouteVm, SendVm};
 use crate::ui::keys::RunKey;
 use crate::ui::model::AppModel;
 use crate::ui::theme::{hsla, tokens, Tokens};
@@ -204,9 +204,17 @@ pub fn run_from_panel(command: Command, model: &Entity<AppModel>, cx: &mut App) 
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Picker {
+    Source,
+    Receiver,
+}
+
 pub struct MenuBarPanel {
+    picker: Option<Picker>,
     model: Entity<AppModel>,
     volume: Entity<SliderState>,
+    sound: Entity<crate::ui::forms::sound::SoundForm>,
     volume_dragging: bool,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -244,7 +252,8 @@ impl MenuBarPanel {
                 }
             }),
         ];
-        Self { model, volume, volume_dragging: false, focus, _subscriptions: subscriptions }
+        let sound = cx.new(|cx| crate::ui::forms::sound::SoundForm::new(model.clone(), window, cx));
+        Self { picker: None, model, volume, sound, volume_dragging: false, focus, _subscriptions: subscriptions }
     }
 
     fn button(&self, id: &str, label: impl Into<SharedString>, command: Command) -> Button {
@@ -269,7 +278,7 @@ impl MenuBarPanel {
             .hover(|d| d.bg(hsla(t.hover)))
             .on_click(move |_, _, cx| open_main_on(area, &model, cx))
             .child(div().flex_1().child(label))
-            .child(div().text_color(hsla(t.muted_text)).child(value))
+            .child(div().max_w(px(195.)).truncate().text_color(hsla(t.muted_text)).child(value))
             .child(div().text_color(hsla(t.muted_text)).child("›"))
             .into_any_element()
     }
@@ -286,94 +295,116 @@ impl MenuBarPanel {
             .into_any_element()
     }
 
-    fn stream(&self, send: &SendVm, t: &Tokens) -> AnyElement {
-        let keys = shortcut_for(&Command::ToggleSending).map(display).unwrap_or_default();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .px(px(14.))
-            .py(px(12.))
-            .border_b_1()
-            .border_color(hsla(t.line))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(status_glyph(send.status, t, 12.))
-                    .child(
-                        div()
-                            .id("panel-headline")
-                            .role(Role::Status)
-                            .aria_label(SharedString::from(send.headline.clone()))
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(send.headline.clone()),
-                    ),
-            )
-            .child(div().text_size(px(12.)).text_color(hsla(t.muted_text)).child(send.detail.clone()))
-            .child(
-                self.button("panel-toggle", format!("{}  {keys}", send.toggle_label), send.toggle_command.clone())
-                    .primary()
-                    .w_full()
-                    .disabled(!send.toggle_enabled)
-                    .accessibility_label(send.toggle_label.clone()),
-            )
-            .into_any_element()
+    /// One expanded list at a time. Opening it never changes the route.
+    fn picker(&self, kind: Picker, value: &str, send: &SendVm, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let (id, label, options): (_, _, &[OptionVm]) = match kind {
+            Picker::Source => ("panel-source", "Source", &send.devices),
+            Picker::Receiver => ("panel-send-to", "Send to", &send.receivers),
+        };
+        let open = self.picker == Some(kind);
+        let mut col = div().flex().flex_col().flex_none().child(
+            div()
+                .id(id).role(Role::Button).aria_label(SharedString::from(format!("{label}: {value}"))).test_support()
+                .flex().items_center().gap(px(8.)).h(px(28.)).px(px(14.))
+                .hover(|d| d.bg(hsla(t.hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.picker = (!open).then_some(kind);
+                    cx.notify();
+                }))
+                .child(div().w(px(66.)).text_color(hsla(t.muted_text)).child(label))
+                .child(div().flex_1().min_w_0().truncate().child(value.to_owned()))
+                .child(if open { "⌃" } else { "⌄" }),
+        );
+        if open {
+            for (i, option) in options.iter().enumerate() {
+                if kind == Picker::Source && (i == 0 || i == send.output_start) {
+                    col = col.child(Self::section(if i == 0 { "Inputs" } else { "Outputs · Mac playback" }, t));
+                }
+                let command = option.command.clone();
+                let prefix = if kind == Picker::Source { "source" } else { "receiver" };
+                col = col.child(
+                    div()
+                        .id(ElementId::Name(format!("panel-{prefix}-{i}").into()))
+                        .role(Role::RadioButton).aria_label(SharedString::from(option.label.clone()))
+                        .aria_selected(option.selected).test_support()
+                        .flex().items_center().gap(px(8.)).h(px(28.)).px(px(14.))
+                        .when(option.selected, |d| d.bg(hsla(t.selection)))
+                        .hover(|d| d.bg(hsla(t.hover)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.picker = None;
+                            cx.notify();
+                            run_command(&this.model, command.clone(), cx);
+                        }))
+                        .child(div().text_color(hsla(t.accent_text)).child(if option.selected { "●" } else { "○" }))
+                        .child(div().flex_1().min_w_0().truncate().child(option.label.clone()))
+                        .when_some(option.note, |d, note| d.child(div().text_size(px(11.)).text_color(hsla(t.muted_text)).child(note))),
+                );
+            }
+        }
+        col.into_any_element()
     }
 
-    fn send_to(&self, send: &SendVm, t: &Tokens) -> AnyElement {
-        let mut col = div().id("panel-send-to").role(Role::Group).aria_label("Send to").test_support().flex().flex_col();
-        col = col.child(Self::section("Send to", t));
-        for (i, receiver) in send.receivers.iter().enumerate() {
-            let model = self.model.clone();
-            let command = receiver.command.clone();
+    fn stream(&self, send: &SendVm, route: &RouteVm, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let keys = shortcut_for(&Command::ToggleSending).map(display).unwrap_or_default();
+        let receiver = send.receivers.iter().find(|r| r.selected).map_or("Automatic", |r| r.label.as_str());
+        let starting_input = !send.running && route.input;
+        let action = if starting_input { "Start sending input" } else { send.toggle_label.as_str() };
+        let mut col = div().flex().flex_col().flex_none().py(px(8.))
+            .border_t_1().border_b_1().border_color(hsla(t.line)).bg(hsla(t.surface));
+        if send.running {
             col = col.child(
-                div()
-                    .id(ElementId::Name(format!("panel-receiver-{i}").into()))
-                    .role(Role::RadioButton)
-                    .aria_label(SharedString::from(receiver.label.clone()))
-                    .aria_selected(receiver.selected)
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(28.))
-                    .px(px(14.))
-                    .when(receiver.selected, |d| d.bg(hsla(t.selection)))
-                    .hover(|d| d.bg(hsla(t.hover)))
-                    .on_click(move |_, _, cx| run_command(&model, command.clone(), cx))
-                    .child(div().w(px(12.)).text_color(hsla(t.accent_text)).child(if receiver.selected { "●" } else { "○" }))
-                    .child(div().flex_1().min_w_0().truncate().child(receiver.label.clone())),
+                div().flex().items_center().gap(px(8.)).px(px(14.))
+                    .child(status_glyph(send.status, t, 12.))
+                    .child(div().id("panel-headline").role(Role::Status)
+                        .aria_label(SharedString::from(send.headline.clone())).test_support()
+                        .flex_1().min_w_0().font_weight(gpui::FontWeight::SEMIBOLD).child(send.headline.clone())),
+            ).child(div().px(px(14.)).text_size(px(12.)).text_color(hsla(t.muted_text)).child(send.detail.clone()));
+        }
+        // In automatic mode a source change can immediately start a manual
+        // stream. Keep that action in the full window with its explanation.
+        if send.automatic.is_some() {
+            col = col.child(self.link("panel-source", Area::Send, "Source", route.source.clone(), t));
+        } else {
+            col = col.child(self.picker(Picker::Source, &route.source, send, t, cx));
+        }
+        col = col.child(self.picker(Picker::Receiver, receiver, send, t, cx));
+        if starting_input {
+            col = col.child(div().id("panel-input-note").role(Role::Status).test_support()
+                .px(px(14.)).text_size(px(12.)).text_color(hsla(t.muted_text))
+                .child("Only the selected input will be sent. Choose an output for Mac playback."));
+        }
+        if send.sending {
+            col = col.child(
+                div().id("panel-stream-volume").role(Role::Group).aria_label("Stream volume").test_support()
+                    .flex().items_center().gap(px(8.)).px(px(14.)).py(px(6.))
+                    .child(div().text_size(px(12.)).child("Stream volume"))
+                    .child(div().flex_1().child(Slider::new(&self.volume).accessibility_label("Send volume")))
+                    .child(div().w(px(40.)).text_size(px(12.)).child(format!("{} %", send.volume_percent)))
+                    .child(self.button("panel-mute", if send.muted { "Unmute" } else { "Mute" }, Command::ToggleMute)
+                        .ghost().toggled(send.muted).disabled(!send.can_mute)),
             );
         }
-        col.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(14.))
-                .py(px(6.))
-                .child(div().text_size(px(12.)).text_color(hsla(t.muted_text)).child("Volume"))
-                .child(div().flex_1().child(Slider::new(&self.volume).accessibility_label("Send volume")))
-                .child(div().w(px(40.)).pl(px(6.)).text_size(px(12.)).child(format!("{} %", send.volume_percent)))
-                .child(self.button("panel-mute", if send.muted { "Unmute" } else { "Mute" }, Command::ToggleMute).ghost().toggled(send.muted).disabled(!send.can_mute)),
-        )
-        .into_any_element()
+        col.child(div().px(px(14.)).pt(px(6.)).child(
+            self.button("panel-toggle", format!("{action}  {keys}"), send.toggle_command.clone())
+                .primary().w_full().disabled(!send.toggle_enabled || self.model.read(cx).toggle_busy())
+                .accessibility_label(action.to_owned()),
+        )).into_any_element()
     }
 
     fn apps(&self, cx: &App, t: &Tokens) -> Option<AnyElement> {
         let vm = apps_vm(self.model.read(cx).snapshot());
-        let playing: Vec<_> = vm.apps.iter().filter(|a| matches!(a.state, "Playing" | "Processed")).take(3).collect();
-        if !vm.supported || playing.is_empty() {
+        let playing: Vec<_> = vm.apps.iter().filter(|a| a.playing).take(3).collect();
+        if !vm.supported {
             return None;
         }
-        let mut col = div().id("panel-apps").role(Role::Group).aria_label("Apps playing now").test_support().flex().flex_col();
-        col = col.child(Self::section("Apps playing now", t));
+        let mut col = div().id("panel-apps").role(Role::Group).aria_label("Active apps").test_support().flex().flex_col();
+        let count = vm.apps.iter().filter(|a| a.playing).count();
+        let summary = match count {
+            0 if vm.notice.is_some() => "Activity unavailable".to_owned(),
+            0 => "No active apps".to_owned(),
+            _ => format!("{count} active"),
+        };
+        col = col.flex_none().child(self.link("panel-mixer", Area::Apps, "App mixer", summary, t));
         for (i, app) in playing.into_iter().enumerate() {
             col = col.child(
                 div()
@@ -383,7 +414,7 @@ impl MenuBarPanel {
                     .h(px(28.))
                     .px(px(14.))
                     .child(div().flex_1().min_w_0().truncate().child(app.name.clone()))
-                    .child(div().text_size(px(12.)).text_color(hsla(t.muted_text)).child(if app.muted { "Muted".to_owned() } else { format!("{} %", app.volume_percent) }))
+                    .child(div().text_size(px(12.)).text_color(hsla(t.muted_text)).child(if app.error.is_some() { "Bypassed".to_owned() } else if app.muted { "Muted".to_owned() } else { format!("{} %", app.volume_percent) }))
                     .child(self.button(&format!("panel-app-mute-{i}"), if app.muted { "Unmute" } else { "Mute" }, app.mute.clone()).ghost().toggled(app.muted)),
             );
         }
@@ -398,6 +429,7 @@ impl Render for MenuBarPanel {
             let m = self.model.read(cx);
             (send_vm(m.snapshot()), status_bar_vm(m.snapshot()), m.feed().needs_look())
         };
+        let route = route_vm(self.model.read(cx).snapshot(), &send);
         let value = |label: &str| bar.items.iter().find(|i| i.label == label).map(|i| i.value.clone()).unwrap_or_default();
         let model = self.model.clone();
         let activity = if needs_look > 0 { crate::core::activity::needs_look_label(needs_look) } else { "Nothing needs a look".to_owned() };
@@ -433,6 +465,8 @@ impl Render for MenuBarPanel {
                     .border_b_1()
                     .border_color(hsla(t.line))
                     .child(div().flex_1().font_weight(gpui::FontWeight::SEMIBOLD).child("Audio Suite"))
+                    .when(route.local, |d| d.child(div().id("panel-local").role(Role::Status).aria_label("This Mac")
+                        .test_support().text_size(px(12.)).text_color(hsla(t.accent_text)).child("This Mac")))
                     .child(
                         Button::new("panel-open")
                             .label("Open window")
@@ -449,9 +483,15 @@ impl Render for MenuBarPanel {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .child(self.stream(&send, &t))
-                    .child(self.send_to(&send, &t))
+                    .when(route.has_output, |d| {
+                        d.child(self.link("panel-output", Area::Devices, "Mac output", route.output.clone(), &t))
+                            .child(div().id("panel-mac-volume").role(Role::Group).aria_label("Mac volume").test_support()
+                                .flex().items_center().gap(px(10.)).px(px(14.)).py(px(6.))
+                                .child(div().text_size(px(12.)).child("Mac volume"))
+                                .child(div().flex_1().child(self.sound.read(cx).volume_control(route.volume_percent, &t))))
+                    })
                     .children(self.apps(cx, &t))
+                    .child(self.stream(&send, &route, &t, cx))
                     .child(Self::section("More", &t))
                     .child(self.link("panel-listen", Area::Receive, "Listen", value("Listen"), &t))
                     .child(self.link("panel-devices", Area::Devices, "Bluetooth between Macs", "", &t))

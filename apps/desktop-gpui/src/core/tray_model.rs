@@ -50,6 +50,11 @@ pub fn tray_from_snapshot(snapshot: &Snapshot) -> TrayVm {
         vm.status_line = format!("Problem: {problem}");
     } else if let Some(to) = &snapshot.ui.sender.streaming_to {
         vm.status_line = format!("Streaming to {to}");
+    } else if vm.icon == TrayIconKind::Idle {
+        if let Some((output, activity)) = crate::core::view_model::local_audio(snapshot) {
+            vm.status_line = format!("Output: {output} · {activity}");
+            vm.tooltip = format!("Audio Suite · {}", vm.status_line);
+        }
     }
     vm
 }

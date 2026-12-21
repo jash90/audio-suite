@@ -196,7 +196,9 @@ fn the_sidebar_groups_the_areas_and_command_comma_opens_settings(cx: &mut TestAp
     }
     let stream = label(cx, o.window, "nav-stream").unwrap();
     assert!(stream.starts_with("Stream, "), "Stream says its state: {stream}");
-    for id in ["where-it-goes", "what-is-sent", "recent"] {
+    assert_eq!(label(cx, o.window, "route-mac").as_deref(), Some("This Mac: Built-in Speakers"));
+    assert_eq!(label(cx, o.window, "state-pill").as_deref(), Some("Stream: This Mac"));
+    for id in ["audio-route", "route-source", "route-phone", "local-controls", "where-it-goes", "what-is-sent", "recent"] {
         assert!(exists(cx, o.window, id), "the Stream page's {id} group");
     }
     // Recent is the newest lines, not the worst: a start comes before the
@@ -500,11 +502,26 @@ fn the_menu_bar_panel_shows_the_stream_and_a_way_to_each_page(cx: &mut TestAppCo
     cx.run_until_parked();
     let headline = |cx: &mut TestAppContext| o.model.read_with(cx, |m, _| send_vm(m.snapshot()).headline);
     let shown = headline(cx);
-    assert_eq!(label(cx, panel, "panel-headline").as_deref(), Some(shown.as_str()));
-    for id in ["panel-toggle", "panel-send-to", "panel-listen", "panel-devices", "panel-network", "panel-activity", "panel-settings"] {
+    assert!(exists(cx, panel, "panel-local"));
+    assert!(exists(cx, panel, "panel-mac-volume"));
+    assert!(exists(cx, panel, "panel-mixer"));
+    assert!(!exists(cx, panel, "panel-stream-volume"));
+    assert!(!exists(cx, panel, "panel-receiver-0"));
+    cx.update_window(panel, |_, window, cx| window.click("panel-send-to", cx)).unwrap();
+    assert!(exists(cx, panel, "panel-receiver-0"));
+    cx.update_window(panel, |_, window, cx| window.click("panel-source", cx)).unwrap();
+    assert!(!exists(cx, panel, "panel-receiver-0"));
+    assert!(exists(cx, panel, "panel-source-0"));
+    cx.update_window(panel, |_, window, cx| window.click("panel-source-0", cx)).unwrap();
+    cx.run_until_parked();
+    assert!(exists(cx, panel, "panel-input-note"));
+    assert!(!o.model.read_with(cx, |m, _| m.snapshot().sending()));
+    for id in ["panel-output", "panel-source", "panel-toggle", "panel-send-to", "panel-listen", "panel-devices", "panel-network", "panel-activity", "panel-settings"] {
         assert!(exists(cx, panel, id), "{id}");
     }
     run(cx, &o.model, Command::StartSending);
+    assert!(exists(cx, panel, "panel-stream-volume"));
+    assert!(!exists(cx, panel, "panel-local"));
     let now = headline(cx);
     assert_ne!(now, shown, "the demo's headline changes when sending starts");
     assert_eq!(label(cx, panel, "panel-headline").as_deref(), Some(now.as_str()), "the panel follows the model");
@@ -521,7 +538,7 @@ fn escape_closes_the_menu_bar_panel_from_inside_and_the_model_polls_only_while_o
     cx.run_until_parked();
     let window = cx.update(panel::panel_window).expect("the panel is open");
     assert!(o.model.read_with(cx, |m, _| m.panel_open()), "the panel asks for the full state");
-    assert!(exists(cx, window, "panel-headline"));
+    assert!(exists(cx, window, "panel-toggle"));
     // Escape is handled inside the panel's own key handler.
     cx.update_window(window, |_, window, cx| window.press("escape", cx)).unwrap();
     cx.run_until_parked();
@@ -562,4 +579,18 @@ fn the_shortcuts_shown_in_the_menu_bar_panel_work_there(cx: &mut TestAppContext)
     cx.run_until_parked();
     assert!(cx.update(panel::panel_window).is_none(), "the panel closes");
     assert_eq!(label(cx, o.window, "title").as_deref(), Some("Settings"));
+}
+
+#[gpui::test]
+fn the_tray_keeps_app_activity_when_the_window_closes(cx: &mut TestAppContext) {
+    let o = open(cx, LookId::CommandCentre);
+    o.model.update(cx, |m, cx| {
+        m.set_window_open(true, cx);
+        assert!(m.tray().status_line.contains("Built-in Speakers"));
+        m.set_window_open(false, cx);
+        let tray = m.tray();
+        assert_eq!(tray.status_line, "2 active apps · Stream off");
+        assert!(!tray.stop_enabled);
+        assert!(tray.tooltip.contains("2 active apps"));
+    });
 }

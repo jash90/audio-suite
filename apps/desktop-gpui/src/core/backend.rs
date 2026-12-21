@@ -57,6 +57,10 @@ pub trait Backend: Send + Sync + 'static {
     fn artwork(&self, _key: &str) -> Option<Vec<u8>> {
         None
     }
+    /// Read the existing mixer without a full device or peer refresh.
+    fn app_activity(&self) -> Option<String> {
+        None
+    }
     /// The menu's Bluetooth idle line (`None`: no listener here). Cheap:
     /// polled with the activity while the window is closed.
     fn bt_idle_line(&self) -> Option<String> {
@@ -212,6 +216,11 @@ where
         *lock(&self.last) = Some(ui.clone());
         self.check_in_background();
         self.with_state(ui)
+    }
+
+    fn app_activity(&self) -> Option<String> {
+        let apps = self.services.apps.view();
+        apps.supported.then(|| crate::core::view_model::app_activity(&apps))
     }
 
     fn activity(&self) -> (bool, bool) {

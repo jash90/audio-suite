@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="pl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audio Suite — Trasa</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#17203a;--sub:#626e88;--blue:#354fe1;--line:#e1e6f0;--paper:white;--bg:#f4f6fb;--tint:#edf1ff}
+body{margin:0;color:var(--ink);background:var(--bg);font:14px/1.45 "Avenir Next","Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+body.dark{color-scheme:dark;--ink:#f2f5ff;--sub:#aebbd3;--blue:#95aaff;--line:#35415b;--paper:#202a40;--bg:#121a2c;--tint:#303e60}
+button,input,select{font:inherit;color:inherit;min-width:0}
+button,select,input[type=search],input[type=text]{border:1px solid var(--line);border-radius:9px;padding:9px 13px;background:var(--paper)}
+button,select{cursor:pointer;font-weight:600;max-width:100%}
+button,.flex,.row,header,nav,.brand,.split{display:flex;align-items:center;gap:12px}
+button{justify-content:center;gap:8px;transition:background .15s}
+button:hover,select:hover{background:var(--tint);border-color:var(--blue)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #7691ff}
+button.primary{color:white;background:#354fe1;border-color:#354fe1;padding:11px 18px}
+button.primary:hover{background:#2439c2}
+button.bare{background:transparent;border-color:transparent;color:var(--blue);padding:6px}
+button.bare:hover{background:var(--tint)}
+svg{width:20px;height:20px;flex-shrink:0}
+aside{background:#121c36;color:#c1cce3;width:238px;position:fixed;inset:0 auto 0 0;padding:27px 16px 18px;display:flex;flex-direction:column;overflow:auto}
+.brand{font-size:21px;letter-spacing:-.7px;color:white;font-weight:700;margin:0 10px 24px}
+.brand svg{height:36px;width:36px;padding:6px;border-radius:11px;background:#4864ff}
+nav{flex-direction:column;align-items:stretch;gap:4px}
+aside button{background:transparent;border:0;justify-content:start;padding:12px;gap:13px;font-weight:500;white-space:nowrap}
+aside button:hover{background:#263453}
+aside button.chosen{color:white;background:#30446e;box-shadow:inset 3px 0 #83a3ff}
+nav small,.label{font:600 11px/1.4 Menlo,monospace;text-transform:uppercase;letter-spacing:1.2px;color:var(--sub)}
+nav small{color:#8f9dbd;margin:19px 12px 5px}
+.bottom{margin-top:auto;padding-top:30px}
+.bottom .flex{padding:18px 10px 0;border-top:1px solid #30405d;font-size:12px}
+main{margin-left:238px}
+header{height:68px;padding:0 4.5%;border-bottom:1px solid var(--line);background:var(--paper)}
+header button{padding:7px 10px;font-size:13px}
+header .flex{margin-right:auto}
+kbd{font:12px Menlo,monospace;color:var(--sub)}
+article{width:min(91%,1150px);margin:34px auto 60px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(28px,3vw,39px);line-height:1.2;letter-spacing:-1.6px}
+h2{font-size:18px;letter-spacing:-.4px}
+h3{font-size:16px;letter-spacing:-.25px}
+p,.hint{color:var(--sub);font-size:13px}
+h1+p{margin-top:7px;font-size:15px}
+.split,.row{justify-content:space-between}
+.heading{margin-bottom:26px}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:17px;padding:0 23px;box-shadow:0 3px 6px #1d2a5804;margin-bottom:18px}
+.card>h2,.card>.split{padding:19px 0 13px}
+.row{padding:16px 0;min-height:64px}
+.row+.row,.card>h2+.row,.card>.split+.row{border-top:1px solid var(--line)}
+.row>div:first-child{min-width:0;overflow-wrap:anywhere}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.grid .card{min-width:0}
+.badge{display:inline-flex;align-items:center;gap:8px;color:#0f775a;background:#dcf7ee;font-weight:600;font-size:12px;border-radius:24px;padding:5px 10px}
+.dot{width:8px;height:8px;display:inline-block;background:#20bc90;border-radius:50%;flex:none}
+.idle{background:var(--tint);color:var(--sub)}
+.idle .dot{background:#94a0b7}
+.map{display:grid;grid-template-columns:1fr 13% 1fr 13% 1fr;align-items:center;background:radial-gradient(#879ad74a 1px, transparent 1px) 0 0/14px 14px,var(--tint);border-radius:16px 16px 0 0;padding:32px 4%;margin:0 -23px}
+.node{flex-direction:column;gap:4px;min-height:166px;padding:15px 7px;border-radius:16px;box-shadow:0 4px 12px #2036790c;font-size:16px;letter-spacing:-.3px}
+.node svg{width:39px;height:39px;margin:6px 0 9px;color:var(--blue);stroke-width:1.5}
+.node p{font-weight:500;letter-spacing:0}
+.node.on{background:#354fe1;color:white;border-color:#354fe1;box-shadow:0 9px 24px #304ade35}
+.on svg,.on p{color:#f1f4ff}
+.wire{height:2px;background:repeating-linear-gradient(90deg,#9aa9ce 0 5px,transparent 5px 10px);position:relative}
+.wire.live{background:var(--blue)}
+.wire:before{content:"";position:absolute;top:-4px;right:1px;width:8px;height:8px;border:solid #9aa9ce;border-width:2px 2px 0 0;transform:rotate(45deg)}
+.live:before{border-color:var(--blue)}
+.wire span{display:flex;align-items:center;justify-content:center;gap:3px;height:28px;position:absolute;inset:-13px 15%;background:var(--tint)}
+.wire i{background:var(--blue);width:3px;border-radius:3px;animation:pulse .8s alternate infinite}
+@keyframes pulse{to{transform:scaleY(.38)}}
+@media(prefers-reduced-motion:reduce){.wire i{animation:none}}
+.tile{display:grid;place-items:center;background:var(--tint);color:var(--blue);width:38px;height:38px;border-radius:11px;flex:none}
+.track{width:45px;height:45px;border-radius:9px;background:repeating-radial-gradient(ellipse at 90% 85%,#ffb986 0 3px,#fd765f 4px 7px,#312a5a 9px 13px);flex:none}
+.slider{display:flex;gap:9px;align-items:center;width:clamp(140px,18vw,270px)}
+input[type=range]{width:100%;accent-color:var(--blue);cursor:pointer}
+output{min-width:42px;text-align:right;font-size:13px}
+.switch{border:0;border-radius:20px;background:#a5afc4;min-width:42px;padding:3px;justify-content:start}
+.switch:after{content:"";background:white;border-radius:50%;width:18px;height:18px}
+.switch[aria-checked=true]{background:#354fe1;justify-content:end}
+.switch:hover{box-shadow:0 0 0 2px var(--blue)}
+dialog{background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:18px;padding:22px;width:min(460px,94%);box-shadow:0 20px 70px #11213d40}
+dialog::backdrop{background:#111c3940;backdrop-filter:blur(3px)}
+dialog.panel{margin:4vh 3% auto auto;width:min(368px,94%);max-height:92vh;padding:14px 16px;font-size:13px}
+.panel .split{margin:0;padding:0 0 9px;border-bottom:1px solid var(--line)}
+.panel h2{font-size:16px}
+.panel h3{font-size:13px;font-weight:600}
+.panel .tile{height:30px;width:30px}
+.panel .row{padding:5px 0;min-height:33px;border:0}
+.panel .slider{width:195px}
+.panel .flex{gap:7px}
+.panel select,.panel button{padding:5px 8px;font-size:13px}
+.panel select{max-width:215px}
+.panel .primary{width:100%;padding:8px;margin-top:8px}
+.panel .hint{font-size:12px}
+.panel .section{background:var(--bg);padding:10px 16px;margin:9px -16px;border-block:1px solid var(--line)}
+.panel .command{padding:5px 0;font-weight:500;gap:12px}
+.panel .command:after{content:'›';margin-left:auto;color:var(--sub)}
+.panel .command svg{width:16px;height:16px;color:var(--sub)}
+.panel .warning{font-size:12px;margin:4px 0;color:var(--ink)}
+.panel .badge{font-size:11px}
+.panel .split button{padding:3px}
+.panel .split .badge{margin-left:auto}
+dialog .split{margin-bottom:12px}
+dialog input[type=search]{width:100%;margin-bottom:10px}
+.command{width:100%;justify-content:start;border:0}
+#toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:#142140;color:white;border-radius:12px;padding:12px 19px;z-index:5}
+[hidden]{display:none!important}
+@media(max-width:1100px){.grid{grid-template-columns:1fr;gap:0}aside{width:200px}main{margin-left:200px}.row,.heading{flex-wrap:wrap}.node{font-size:14px}.map{padding:22px 2%}}
+@media(max-width:820px){
+aside{position:static;width:auto;padding:12px;overflow:visible}.brand{margin:0 0 10px}.brand svg{height:30px;width:30px}
+nav{flex-direction:row;overflow-x:auto}nav small,.bottom,header kbd,header .txt{display:none}
+main{margin:0}header{height:56px}article{margin-top:24px}.card{padding:0 15px}.map{margin:0 -15px}
+.row .flex,.split{flex-wrap:wrap}.row{gap:10px}.slider{width:180px}.heading{margin-bottom:16px}
+}
+@media(max-width:560px){
+.map{grid-template-columns:1fr;padding:15px}.node{min-height:68px;display:grid;grid-template-columns:52px 1fr;text-align:left;padding:9px 16px;gap:0}.node svg{grid-row:span 2;width:30px;height:30px;margin:0}
+.wire{width:28px;transform:rotate(90deg);margin:13px auto}.wire span{display:none}
+.row>.flex{gap:9px}.card>.split{gap:5px}header{gap:6px}.slider{width:145px}.row select{max-width:100%}
+}
+</style>
+<body>
+<div id="root"></div><dialog></dialog><div id="toast" role="status" hidden></div>
+<script>
+const icons={
+wave:'M2 10v4M6 6v12M10 3v18M14 8v8M18 5v14M22 10v4',
+mac:'M4 5h16v13H4z M1 19h22l-2 2H3z',
+phone:'M7 2h10q1 0 1 1v18q0 1-1 1H7q-1 0-1-1V3q0-1 1-1 M10 5h4 M11 19h2',
+head:'M3 16v-4a9 9 0 0118 0v4M3 13h4v8H5a2 2 0 01-2-2zM21 13h-4v8h2a2 2 0 002-2z',
+mix:'M5 3v10m0 4v4M12 3v4m0 4v10M19 3v12m0 4v2M2 13h6v4H2zM9 7h6v4H9zM16 15h6v4h-6z',
+net:'M12 2a10 10 0 100 20 10 10 0 100-20M2 12h20M12 2q-10 10 0 20 10-10 0-20',
+time:'M3 12a9 9 0 109-9q-5 0-9 5M3 3v5h5M12 7v5l3 2',
+gear:'M12 5a7 7 0 100 14 7 7 0 100-14M12 9a3 3 0 100 6 3 3 0 100-6M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2',
+search:'M10 3a7 7 0 100 14 7 7 0 100-14M15 15l6 6',
+cast:'M3 10V5h18v14h-6M3 14q6 0 7 6M3 18q2 0 3 2',
+play:'M6 4l13 8-13 8z',pause:'M8 5v14m8-14v14',close:'M6 6l12 12M6 18L18 6',
+music:'M9 17V5l11-2v12M9 17a3 3 0 11-6 0 3 3 0 016 0M20 15a3 3 0 11-6 0 3 3 0 016 0',
+bt:'M6 6l12 12-6 4V2l6 4L6 18',mic:'M9 5a3 3 0 016 0v6a3 3 0 01-6 0zM5 11a7 7 0 0014 0M12 18v4',
+speaker:'M3 9h4l5-5v16l-5-5H3zM16 9q3 3 0 6M19 6q6 6 0 12',
+stop:'M5 5h14v14H5z',panel:'M3 4h18v16H3zM3 9h18M15 9v11'
+}
+const icon=k=>k?'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+icons[k]+'"/></svg>':''
+const pages=[
+ ['Trasa dźwięku','wave'],['Odbieranie','head'],['Mikser aplikacji','mix'],['Urządzenia','mac'],
+ ['Sieć','net'],['Aktywność','time'],['Ustawienia','gear']
+]
+const outputs=['Głośniki MacBooka Pro','AirPods Pro','Monitor HDMI']
+const inputs=['HD Pro Webcam C920','Mikrofon MacBooka']
+const sources=['Dźwięk systemowy','Domyślne wejście',...inputs]
+const eq=['Płasko','Więcej basu','Mniej basu','Więcej góry','Głos','Głośność']
+const example=location.hash==='#panel'
+const apps=[example?'Comet':'Spotify','Safari','FaceTime']
+const receivers=['iPhone','iPad','MacBook Pro (3) 2DT9']
+const s={send:false,listen:false,playing:true,out:outputs[0],input:inputs[0],source:sources[0],phone:'iPhone',vol:62,tx:91,rx:75,
+ a0:86,a1:54,a2:70,eq0:eq[0],eq1:eq[0],eq2:eq[0],quality:'Wysoka',latency:'Zrównoważone',net:'Automatyczna',handoff:true,limit:'15 minut',look:'Jasny',remote:true}
+if(example)Object.assign(s,{source:sources[1],phone:receivers[2],look:'Ciemny',a0:100})
+const historyRows=[['Teraz','Wybrano głośniki MacBooka Pro'],['08:42','Wykryto iPhone’a w sieci Wi-Fi'],['08:41',apps[0]+' · rozpoczęto odtwarzanie']]
+const root=document.querySelector('#root'), modal=document.querySelector('dialog'), toast=document.querySelector('#toast')
+let page=0,timer
+const esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const btn=(action,text,k='',cls='')=>`<button data-act="${action}" class="${cls}">${icon(k)}${text}</button>`
+const title=(a,b='')=>`<div><h3>${a}</h3>${b?'<p>'+b+'</p>':''}</div>`
+const row=(a,b)=>`<div class="row">${a}${b}</div>`
+const flex=(a,b)=>`<div class="flex">${a}${b}</div>`
+const item=(k,a,b)=>flex('<div class="tile">'+icon(k)+'</div>',title(a,b))
+const card=(a,b)=>`<section class="card"><h2>${a}</h2>${b}</section>`
+const badge=(a,on=true)=>`<span class="badge ${on?'':'idle'}"><i class="dot"></i>${a}</span>`
+const slider=(key,label)=>`<label class="slider"><input type="range" aria-label="${label}" data-key="${key}" value="${s[key]}"><output>${s[key]}%</output></label>`
+const pick=(key,label,opts)=>`<select aria-label="${label}" data-key="${key}">${opts.map(v=>`<option ${v===s[key]?'selected':''}>${v}</option>`).join('')}</select>`
+const toggle=(key,label)=>`<button role="switch" aria-label="${label}" aria-checked="${!!s[key]}" class="switch" data-act="toggle:${key}"></button>`
+const setting=(key,a,b)=>row(title(a,b),toggle(key,a))
+const heading=(a,b,c='')=>`<div class="split heading"><div><h1>${a}</h1><p>${b}</p></div>${c}</div>`
+const sendBtn=()=>btn('send',s.send?'Zakończ transmisję':'Prześlij na '+(s.phone==='iPhone'?'iPhone’a':s.phone==='iPad'?'iPada':s.phone),s.send?'stop':'cast','primary')
+const sourceName=()=>s.source===sources[1]?s.input:s.source
+const streamingApps=()=>s.send&&s.source===sources[0]
+const target=()=>streamingApps()?s.phone:s.out
+const wire=(on,signal)=>`<div class="wire ${on?'live':''}">${signal?'<span>'+[7,14,23,11,19,9,15].map((h,i)=>`<i style="height:${h}px;animation-delay:-${i*.21}s"></i>`).join('')+'</span>':''}</div>`
+const node=(go,k,a,b,on=false)=>btn(go,a+'<p>'+b+'</p>',k,'node'+(on?' on':''))
+
+function route(){
+ const mic=s.source!==sources[0],active=s.playing&&!s.m0&&s.a0>0
+ const here=!s.send||mic
+ return heading('Trasa dźwięku',here?'Dźwięk aplikacji pozostaje na tym Macu.':'Dźwięk aplikacji trafia na '+(s.phone==='iPhone'?'iPhone’a':s.phone==='iPad'?'iPada':s.phone)+'.',sendBtn())+
+ `<section class="card"><div class="map">
+ ${s.send&&mic?node('source','mic','Mikrofon',sourceName()):node('go:2','music',apps[0],s.playing?s.m0?'Wyciszono':'Odtwarzanie':'Pauza')}
+ ${wire(true,s.send&&mic||active)}
+ ${node('go:3','mac','Ten Mac',here?s.out:'Nadajnik',here)}
+ ${wire(s.send,s.send&&(mic||active)&&s.tx>0&&!s.mtx)}
+ ${node('source','phone',s.phone,s.send?'Odbiera · '+(s.host==='100.64.0.12'?'Tailscale':s.host?'Adres ręczny':'Wi-Fi'):'Gotowy do odbioru',s.send)}
+ </div>${row(flex('<div class="track"></div>',title('Afterglow','Nova Lane · '+apps[0])),flex(btn('play',s.playing?'Pauza':'Odtwórz',s.playing?'pause':'play','bare'),btn('go:2','Mikser','mix')))}
+ </section>`+
+ '<div class="grid">'+
+ card('Na tym Macu',row(item('speaker','Wyjście lokalne',s.out),btn('go:3','Zmień','','bare'))+
+ row(title('Głośność Maca'),slider('vol','Głośność Maca'))+
+ row(item('wave','Aplikacje',s.playing?apps[0]+' · '+(s.m0?'wyciszono':s.a0+'%'):'Brak aktywnych aplikacji'),btn('go:2','Otwórz','','bare')))+
+ card('Transmisja',row(title('Źródło'),pick('source','Źródło transmisji',sources))+
+ (mic?row(title('Wybrano mikrofon',sourceName()+'. Muzyka pozostanie na Macu.'),btn('system','Wybierz system','','bare')):'')+
+ row(title('Odbiornik'),pick('phone','Odbiornik',receivers))+
+ row(title('Głośność transmisji',s.mtx?'Wyciszono':''),slider('tx','Głośność transmisji'))+
+ row(btn('source','Opcje transmisji','gear','bare'),badge(s.send?'Aktywna':'Wyłączona',s.send)))+'</div>'+
+ card('Ostatnia aktywność',row(title(historyRows[0][1],historyRows[0][0]),btn('go:5','Wszystkie zdarzenia','','bare')))
+}
+function listen(){
+ return heading('Odbieranie','Odtwarzaj na tym komputerze dźwięk z innego Maca.')+
+ `<section class="card"><div class="map" style="grid-template-columns:1fr 22% 1fr">
+ ${node('listen','mac','Mac mini',s.listen?'Nadaje · Wi-Fi':'Dostępny',s.listen)}
+ ${wire(s.listen,s.listen&&s.rx>0)}${node('go:3','head','Ten Mac',s.out,true)}
+ </div>${row(item('mac','Mac mini','Sieć lokalna'),btn('listen',s.listen?'Rozłącz':'Połącz',s.listen?'stop':'play','primary'))}</section>`+
+ card('Odsłuch',row(title('Głośność odbieranego dźwięku'),slider('rx','Głośność odbioru'))+
+ row(title('Opóźnienie'),latency())+row(title('Wyjście Maca'),pick('out','Wyjście',s.moved?outputs.filter(o=>o!==outputs[1]):outputs)))
+}
+function mixer(){
+ return heading('Mikser aplikacji','Dostosuj głośność i korekcję dla każdej aplikacji.',badge(target()))+
+ card('Aplikacje',apps.map((app,i)=>row(item(['music','net','mic'][i],app,s['m'+i]?'Wyciszono':i||!s.playing?'Nieaktywna':'Odtwarzanie'),
+ `<div class="flex">${slider('a'+i,app)}${pick('eq'+i,'Korekcja '+app,eq)}${btn('mute:'+i,s['m'+i]?'Włącz':'Wycisz')}${btn('reset:'+i,'Resetuj','','bare')}</div>`)).join(''))+
+ card('Wyjście',row(item('speaker',target(),streamingApps()?'Transmisja':'Lokalnie'),slider(streamingApps()?'tx':'vol','Głośność wyjścia')))+
+ '<p>Przy głośności 100% i płaskiej korekcji aplikacja odtwarza dźwięk bez dodatkowego przetwarzania.</p>'
+}
+function devices(){
+ return heading('Urządzenia','Zarządzaj dźwiękiem macOS i połączeniami Bluetooth.')+
+ card('Dźwięk systemowy',row(item('speaker','Wyjście','Domyślne urządzenie do odtwarzania'),pick('out','Wyjście',s.moved?outputs.filter(o=>o!==outputs[1]):outputs))+
+ row(title('Głośność lokalna'),slider('vol','Głośność lokalna'))+
+ row(item('mic','Wejście','Domyślny mikrofon komputera'),pick('input','Wejście',inputs)))+
+ card('Bluetooth',setting('handoff','Przenoś urządzenia między Macami','Połącz oba komputery z Audio Suite.')+
+ (s.handoff?row(item('head','AirPods Pro',s.moved?'Mac mini':'Ten Mac'),btn('move',s.moved?'Przenieś tutaj':'Przenieś na Maca mini')):''))+
+ card('Moje urządzenia',row(item('mac','Mac mini','Sparowano'),badge('Online'))+row(item('phone','iPhone','Wi-Fi'),btn('source','Opcje transmisji'))+
+ row(title('Dodaj komputer lub telefon'),btn('pair','Pokaż kod')))
+}
+function network(){
+ return heading('Sieć','Wybierz sposób połączenia z odbiornikiem.',badge(s.host==='100.64.0.12'?'Tailscale':s.host?'Adres ręczny':'Wi-Fi'))+
+ card('Połączenie',row(item('net','Sieć lokalna','Automatyczne wykrywanie urządzeń'),s.host?btn('auto','Użyj Wi-Fi'):badge('Aktywna'))+
+ row(item('phone','iPhone · Tailscale','100.64.0.12'),btn('tail','Użyj Tailscale'))+
+ row(title('Ręczny adres odbiornika',s.host?esc(s.host):'Adres IP lub nazwa hosta'),'<form class="flex" id="host"><input type="text" name="address" aria-label="Adres odbiornika" placeholder="192.168.1.42" required maxlength="80"><button>Użyj</button></form>'))+
+ card('Jakość dźwięku',row(title('W sieci lokalnej'),quality())+row(title('Przez internet'),pick('net','Jakość przez internet',['Automatyczna','Oszczędna','Wysoka'])))
+}
+function activity(){
+ return heading('Aktywność','Zmiany urządzeń, połączeń i odtwarzania.')+
+ '<section class="card"><div class="split"><h2>Historia</h2><input type="search" aria-label="Filtruj zdarzenia" placeholder="Filtruj zdarzenia…" data-filter></div>'+
+ historyRows.map(([when,what])=>row(item('time',what,''),'<p>'+when+'</p>')).join('')+'<p hidden id="empty">Brak pasujących zdarzeń.</p></section>'
+}
+const quality=()=>pick('quality','Jakość lokalna',['Standardowa','Wysoka','Bezstratna'])
+const latency=()=>pick('latency','Opóźnienie',['Niskie','Zrównoważone','Bezpieczne'])
+function settings(){
+ return heading('Ustawienia','Dostosuj zachowanie Audio Suite na tym Macu.')+
+ card('Ogólne',row(title('Motyw'),pick('look','Motyw',['Jasny','Ciemny']))+setting('login','Uruchamiaj po zalogowaniu','')+
+ setting('follow','Automatyczna transmisja','Gdy jako wyjście wybierzesz iPhone (Mac Audio Bridge).'))+
+ card('Dźwięk',row(title('Opóźnienie odbioru'),latency())+
+ row(title('Rozłącz nieaktywne słuchawki Bluetooth'),pick('limit','Czas bezczynności',['Nigdy','5 minut','15 minut','30 minut']))+
+ row(title('Sterownik Mac Audio Bridge','Wirtualne wyjście do transmisji'),badge('Zainstalowany')))+
+ card('Diagnostyka',setting('logs','Szczegółowe dzienniki','')+row(title('Audio Suite','Wersja 0.5.0 · makieta'),btn('updates','Sprawdź aktualizacje')))
+}
+function render(){
+ document.body.classList.toggle('dark',s.look==='Ciemny')
+ const groups={0:'Dźwięk',3:'Połączenia',5:'System'}
+ root.innerHTML=`<aside><div class="brand">${icon('wave')}Audio Suite</div><nav>${pages.map(([name,k],i)=>
+ (groups[i]?'<small>'+groups[i]+'</small>':'')+btn('go:'+i,name,k,i===page?'chosen':'')).join('')}</nav>
+ <div class="bottom"><div class="flex"><i class="dot"></i>Makieta · dane testowe</div></div></aside>
+ <main><header><div class="flex">${badge(s.send?(s.source===sources[0]?'Transmisja · ':'Mikrofon → ')+s.phone:'Lokalnie')}${s.listen?badge('Odbiór'):''}</div>
+ ${btn('commands','<span class="txt">Polecenia</span><kbd>⌘ K</kbd>','search')}
+ ${btn('panel','Panel','panel')}</header>
+ <article>${[route,listen,mixer,devices,network,activity,settings][page]()}</article></main>`
+ root.querySelector('[data-act="commands"]').ariaLabel='Polecenia'
+ root.querySelector('.chosen').setAttribute('aria-current','page')
+}
+
+function popup(type){
+ const panels={
+ source:()=>['Opcje transmisji',row(title('Źródło'),pick('source','Źródło',sources))+
+ row(title('Odbiornik'),pick('phone','Odbiornik',receivers))+
+ row(title('Jakość w Wi-Fi'),quality())+setting('remote','Sterowanie odtwarzaczem z telefonu','')+
+ setting('talk','Mikrofon iPhone’a','Użyj telefonu jako mikrofonu Maca.')+
+ row(title('Głośność'),slider('tx','Głośność transmisji'))+
+ row(btn('toggle:mtx',s.mtx?'Włącz dźwięk':'Wycisz'),sendBtn())],
+ panel:()=>['Audio Suite',
+ row(item('speaker',s.out,'Wyjście Maca'),btn('go:3','Zmień','','bare'))+
+ row(title('Głośność Maca'),slider('vol','Głośność Maca'))+
+ row(btn('go:2','Mikser aplikacji','mix','bare'),'<span class="hint">'+(s.playing?'1 aktywna':'Brak aktywnych')+'</span>')+
+ (s.playing?row(title(apps[0]),flex(s.m0?'Wyciszono':s.a0+'%',btn('mute:0',s.m0?'Włącz':'Wycisz'))):'')+
+ '<div class="section">'+
+ (s.send?row(title('Transmisja',s.phone),btn('toggle:mtx',s.mtx?'Włącz':'Wycisz')):'')+
+ row(title('Źródło'),pick('source','Źródło transmisji',sources))+
+ row(title('Odbiornik'),pick('phone','Odbiornik',receivers))+
+ (s.source!==sources[0]?'<p class="warning">'+sourceName()+' · Tylko mikrofon. Aby przesłać muzykę, wybierz dźwięk systemowy.</p>':'')+
+ (s.send?row(title('Transmisja'),slider('tx','Głośność transmisji')):'')+
+ btn('send',s.send?'Zakończ transmisję':s.source===sources[0]?'Prześlij dźwięk systemowy':'Prześlij dźwięk z mikrofonu',s.send?'stop':'cast','primary')+'</div>'+
+ [1,3,4,5,6].map(i=>btn('go:'+i,pages[i][0],pages[i][1],'command')).join('')+
+ row('<span class="hint">Makieta · dane testowe</span>',btn('go:0','Pełne okno','','bare'))],
+ pair:()=>['Parowanie urządzenia','<p>Na drugim urządzeniu otwórz Audio Suite i wpisz przykładowy kod.</p><h1 style="text-align:center;margin:30px">482 156</h1>'+btn('close','Gotowe','','primary')],
+ commands:()=>['Polecenia','<input type="search" data-filter aria-label="Szukaj polecenia" placeholder="Wpisz polecenie…">'+
+ pages.map(([name,k],i)=>btn('go:'+i,name,k,'command')).join('')+btn('send',s.send?'Zakończ transmisję':'Rozpocznij transmisję','cast','command')+
+ btn('play',s.playing?'Wstrzymaj muzykę':'Odtwórz muzykę','music','command')+'<p hidden id="empty">Brak pasujących poleceń.</p>']
+ }
+ const [name,content]=panels[type]()
+ modal.dataset.type=type
+ modal.className=type
+ modal.innerHTML='<div class="split"><h2>'+name+'</h2>'+btn('close','','close','bare')+'</div>'+content
+ if(type==='panel')modal.querySelector('h2').insertAdjacentHTML('afterend',badge(s.send?'Transmisja':s.listen?'Odbiór':'Ten Mac'))
+ modal.querySelector('[data-act="close"]').ariaLabel='Zamknij'
+ modal.setAttribute('aria-label',name)
+ if(!modal.open)modal.showModal()
+ modal.querySelector('[data-filter]')?.focus()
+}
+function log(message){
+ historyRows.unshift([new Date().toLocaleTimeString('pl',{hour:'2-digit',minute:'2-digit'}),message])
+ toast.textContent=message;toast.hidden=false;clearTimeout(timer);timer=setTimeout(()=>toast.hidden=true,2400)
+}
+document.addEventListener('click',e=>{
+ const action=e.target.closest('[data-act]')?.dataset.act
+ if(!action)return
+ const [a,key]=action.split(':')
+ if(['panel','commands','source','pair'].includes(a))return popup(a)
+ if(a==='toggle'){s[key]=!s[key];render();if(modal.open)popup(modal.dataset.type);return}
+ const keep=modal.open&&modal.dataset.type==='panel'&&['mute','send'].includes(a)
+ if(!keep)modal.close()
+ switch(a){
+ case 'close':return
+ case 'go':location.hash=+key+1;return
+ case 'send':s.send=!s.send;log(s.send?sourceName()+' → '+s.phone:'Zakończono transmisję');break
+ case 'system':s.source=sources[0];break
+ case 'play':s.playing=!s.playing;log(s.playing?apps[0]+' · rozpoczęto odtwarzanie':'Wstrzymano '+apps[0]);break
+ case 'listen':s.listen=!s.listen;log(s.listen?'Rozpoczęto odbiór z Maca mini':'Zakończono odbiór');break
+ case 'move':s.moved=!s.moved;if(s.moved&&s.out===outputs[1])s.out=outputs[0];log('AirPods Pro → '+(s.moved?'Mac mini':'Ten Mac'));break
+ case 'mute':s['m'+key]=!s['m'+key];break
+ case 'reset':s['a'+key]=100;s['m'+key]=false;s['eq'+key]=eq[0];break
+ case 'auto':s.host='';log('Włączono automatyczne wykrywanie');break
+ case 'tail':s.host='100.64.0.12';s.phone='iPhone';log('Wybrano Tailscale');break
+ case 'updates':log('Symulacja · brak aktualizacji');break
+ }
+ render();if(keep)popup('panel')
+})
+document.addEventListener('input',e=>{
+ const el=e.target
+ if(el.type==='range'){
+ s[el.dataset.key]=+el.value
+ el.nextElementSibling.textContent=el.value+'%'
+ if(modal.open)render()
+ }
+ if(el.hasAttribute('data-filter')){
+ const area=el.closest('dialog,section')
+ const items=[...area.querySelectorAll('.command,.row')]
+ items.forEach(item=>item.hidden=!item.textContent.toLowerCase().includes(el.value.toLowerCase()))
+ area.querySelector('#empty').hidden=items.some(item=>!item.hidden)
+ }
+})
+document.addEventListener('change',e=>{
+ const el=e.target
+ if(el.type==='range'){if(!modal.open&&page===0){render();root.querySelector('[data-key='+el.dataset.key+']')?.focus({preventScroll:true})}return}
+ if(el.tagName!=='SELECT')return
+ s[el.dataset.key]=el.value
+ if(s.out===outputs[1]&&el.dataset.key==='out')s.moved=false
+ log(el.ariaLabel+' · '+el.value)
+ render();if(modal.open&&modal.dataset.type==='panel')popup('panel')
+})
+document.addEventListener('submit',e=>{
+ e.preventDefault()
+ const address=e.target.elements.address.value.trim()
+ if(!address)return
+ s.host=address;log('Ustawiono adres odbiornika');render()
+})
+document.addEventListener('keydown',e=>{
+ if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();popup('commands')}
+ if(e.key==='Enter'&&modal.open&&e.target.hasAttribute('data-filter'))modal.querySelector('.command:not([hidden])')?.click()
+})
+function navigate(){
+ page=/^#[1-7]$/.test(location.hash)?Number(location.hash.slice(1))-1:0
+ modal.close();render();window.scrollTo(0,0)
+ if(location.hash==='#panel')popup('panel')
+ if(innerWidth<=820)root.querySelector('.chosen').scrollIntoView({block:'nearest',inline:'nearest'})
+}
+window.onhashchange=navigate
+navigate()
+</script>
+</body></html>

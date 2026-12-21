@@ -231,6 +231,66 @@ pub fn sound_vm(snapshot: &Snapshot) -> Option<SoundVm> {
     Some(SoundVm { outputs: options(false), inputs: options(true), volume_percent })
 }
 
+/// A running output can be muted or carry silence. Processing alone
+/// does not mean that an application is currently playing.
+pub(crate) fn app_activity(apps: &AppsView) -> String {
+    let mut active = apps.apps.iter().filter(|app| app.playing);
+    match active.next() {
+        Some(app) => match active.count() {
+            0 => format!("Active: {}{}", app.name, if app.muted { " (muted)" } else { "" }),
+            more => format!("{} active apps", more + 1),
+        },
+        None if !apps.supported || apps.notice.is_some() => "Activity unavailable".to_owned(),
+        None => "No active apps".to_owned(),
+    }
+}
+
+pub(crate) fn local_audio(snapshot: &Snapshot) -> Option<(&str, String)> {
+    let output = snapshot.ui.system_sound.as_ref()?.selected_name(false)?;
+    Some((output, app_activity(&snapshot.apps)))
+}
+
+/// Keep the default output separate from the sender source. An input
+/// stream does not redirect the Mac's apps to the phone.
+pub(crate) struct RouteVm {
+    pub has_output: bool,
+    pub volume_percent: Option<u8>,
+    pub output: String,
+    pub activity: String,
+    pub source: String,
+    pub receiver: String,
+    pub connected: bool,
+    pub local: bool,
+    pub input: bool,
+}
+
+pub(crate) fn route_vm(snapshot: &Snapshot, send: &SendVm) -> RouteVm {
+    let sender = &snapshot.ui.sender;
+    let sound = snapshot.ui.system_sound.as_ref();
+    let output = sound.and_then(|s| s.selected_name(false));
+    let bridge = sender.follow.as_ref().is_some_and(|f| f.output_is_ours)
+        || snapshot.ui.capture_devices.iter().any(|d| d.bridge && Some(d.label()) == output);
+    let selected = send.devices.iter().position(|d| d.selected);
+    let input = sender.follow.is_none() && selected.is_some_and(|i| i < send.output_start);
+    let source = if sender.running && !input {
+        sender.device.clone()
+    } else {
+        selected.map(|i| send.devices[i].label.clone()).unwrap_or_else(|| sender.device.clone())
+    };
+    RouteVm {
+        has_output: output.is_some(),
+        volume_percent: sound.and_then(|s| s.output_volume).map(|v| (v.clamp(0., 1.) * 100.).round() as u8),
+        output: output.unwrap_or("Output unknown").to_owned(),
+        activity: app_activity(&snapshot.apps),
+        source,
+        receiver: sender.streaming_to.clone().or_else(|| sender.selected_receiver.clone()).unwrap_or_else(|| "Automatic".into()),
+        connected: sender.streaming_to.is_some() && send.problem.is_none(),
+        local: output.is_some() && !bridge && !snapshot.sending() && !snapshot.ui.receiver.running
+            && matches!(send.status, Status::Off),
+        input,
+    }
+}
+
 pub fn send_vm(snapshot: &Snapshot) -> SendVm {
     let ui = &snapshot.ui;
     let sender = &ui.sender;
@@ -261,12 +321,19 @@ pub fn send_vm(snapshot: &Snapshot) -> SendVm {
             (Status::Progress, format!("Sending as {}", sender.name), detail.to_owned())
         }
     } else if !sender.running {
-        let detail = if snapshot.driver.state == DriverState::Missing {
-            "Install the audio driver to send what plays on this Mac.".to_owned()
+        let source = if selected_device(snapshot).is_none() {
+            ui.system_sound.as_ref().and_then(|s| s.selected_name(true)).unwrap_or("Default input")
         } else {
-            format!("Sends {}. Pick where to, then Start.", sender.device)
+            &sender.device
         };
-        (Status::Off, "Not sending".to_owned(), detail)
+        let detail = if snapshot.driver.state == DriverState::Missing {
+            format!("Stream source: {source}. Install the driver to send system audio.")
+        } else {
+            format!("Start sends audio from {source}.")
+        };
+        let headline = ui.system_sound.as_ref().and_then(|s| s.selected_name(false))
+            .map_or_else(|| "Not sending".to_owned(), |name| format!("Mac output: {name}"));
+        (Status::Off, headline, detail)
     } else if problem.is_some() {
         (Status::Problem, "Sending, with a problem".to_owned(), format!("{} · {}", sender.device, link_label(sender.link.as_deref())))
     } else if let Some(to) = &sender.streaming_to {
@@ -722,6 +789,51 @@ pub mod tests {
             output_volume: Some(0.42),
         });
         s
+    }
+
+    #[test]
+    fn route_keeps_the_output_separate_from_a_microphone_stream() {
+        let mut s = with_sound(Snapshot::empty());
+        s.ui.settings.sender_default_input = true;
+        let route = route_vm(&s, &send_vm(&s));
+        assert!(route.local && route.input && !route.connected);
+        assert_eq!(route.volume_percent, Some(42));
+        assert_eq!(route.source, "Default input: iPhone Microphone");
+        assert!(send_vm(&s).detail.contains("iPhone Microphone"));
+        s.ui.sender.running = true;
+        s.ui.sender.device = "iPhone Microphone".into();
+        assert!(!route_vm(&s, &send_vm(&s)).connected);
+        s.ui.sender.streaming_to = Some("Phone".into());
+        let route = route_vm(&s, &send_vm(&s));
+        assert!(route.connected && route.input);
+        assert_eq!(route.output, "MacBook Pro Speakers");
+        assert!(route.source.contains("iPhone Microphone"));
+        assert_eq!(route.receiver, "Phone");
+        s.ui.sender.link = Some("noResponse".into());
+        assert!(!route_vm(&s, &send_vm(&s)).connected);
+    }
+
+    #[test]
+    fn local_output_and_app_activity_do_not_require_a_sender() {
+        let mut s = Snapshot::empty();
+        assert_eq!(local_audio(&s), None);
+        s = with_sound(s);
+        assert_eq!(local_audio(&s).unwrap().1, "Activity unavailable");
+        s.apps.supported = true;
+        assert_eq!(local_audio(&s).unwrap().1, "No active apps");
+        s.apps.apps.push(suite_desktop_core::apps::AppRow {
+            key: "player".into(), name: "Player".into(), volume: 1., muted: false,
+            preset: "flat", playing: true, processing: false, error: None,
+        });
+        assert!(!s.ui.sender.running);
+        assert_eq!(local_audio(&s), Some(("MacBook Pro Speakers", "Active: Player".into())));
+        s.apps.apps[0].muted = true;
+        assert_eq!(app_activity(&s.apps), "Active: Player (muted)");
+        s.apps.apps[0].playing = false;
+        s.apps.apps[0].processing = true;
+        assert_eq!(app_activity(&s.apps), "No active apps");
+        s.ui.system_sound.as_mut().unwrap().output = Some("bridge".into());
+        assert_eq!(local_audio(&s).unwrap().0, "iPhone (Mac Audio Bridge)");
     }
 
     #[test]

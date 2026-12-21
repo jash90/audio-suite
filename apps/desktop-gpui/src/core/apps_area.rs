@@ -69,6 +69,7 @@ pub const VOLUME_STEPS: [u8; 5] = [0, 25, 50, 75, 100];
 /// One app.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppVm {
+    pub playing: bool,
     pub key: String,
     pub name: String,
     pub status: Status,
@@ -138,6 +139,7 @@ pub fn apps_vm(snapshot: &Snapshot) -> AppsVm {
                 })
                 .collect();
             AppVm {
+                playing: app.playing,
                 key: app.key.clone(),
                 name: app.name.clone(),
                 status,

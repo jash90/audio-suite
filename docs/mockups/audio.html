@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="pl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audio Suite · Trzy makiety</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#dedfdf;color:#202526;font:15px "Avenir Next","Trebuchet MS",sans-serif}
+nav,header,footer,.row{display:flex;align-items:center;gap:14px}
+nav,main{width:min(1120px,94%);margin:26px auto}
+nav{flex-wrap:wrap;gap:5px}
+nav small{margin-left:auto}
+button{color:inherit;font:inherit;background:transparent;border:1px solid var(--line,#bbb);border-radius:11px;padding:11px 18px;cursor:pointer;font-weight:600}
+button:hover{box-shadow:0 0 0 2px currentColor}
+nav button[aria-pressed=true]{background:#192122;color:white}
+main{--line:#d6dfdb;--accent:#086751;--on:white;background:#fbfaf6;border-radius:22px;box-shadow:0 24px 70px #11212124;overflow:hidden}
+header,footer{padding:21px 4%;justify-content:space-between}
+header{border-bottom:1px solid var(--line)}
+footer{border-top:1px solid var(--line);flex-wrap:wrap}
+strong{font-size:19px;letter-spacing:-.7px}
+small,.tag{font:12px "SF Mono",Menlo,monospace;letter-spacing:.04em}
+.tag{color:var(--accent);text-transform:uppercase;font-weight:bold}
+.action{background:var(--accent);color:var(--on);border-color:transparent}
+svg{width:24px;height:24px;flex-shrink:0;vertical-align:middle}
+h1,h2,p{margin:0}h1{font-size:clamp(34px,4vw,60px);letter-spacing:-.055em;line-height:1.04}
+p{opacity:.79;line-height:1.65}
+section{padding:4%}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.hero{align-items:center}
+.hero h1{font:normal clamp(48px,6vw,82px)/1 Georgia,serif;letter-spacing:-.06em;margin:19px 0}
+.art{display:grid;place-items:center;position:relative;min-height:320px;background:repeating-radial-gradient(circle,#e6f4e9 0 13px,#b8dbcb 14px,#e6f4e9 15px);border-radius:50% 50% 10px 10px;overflow:hidden}
+.art svg{width:52%;height:auto;color:#16493e;fill:#f4ffef;stroke-width:.7;filter:drop-shadow(0 13px 10px #173a3133)}
+.art span{position:absolute;bottom:20px;background:#fff;padding:6px 12px;border-radius:20px}
+.device{padding:22px;display:flex;gap:18px;align-items:center;border:1px solid var(--line);border-radius:16px}
+.device.active{background:#e2f2e7;border-color:#339674}
+.device>b{margin-left:auto;color:var(--accent)}
+input{accent-color:var(--accent);min-width:0;width:100%;cursor:pointer}
+.volume{margin-top:30px;max-width:380px}
+output{min-width:45px;text-align:right;font:14px Menlo,monospace}
+.mix{background:#17191c;color:#f5f4ed;--line:#373b40;--accent:#d1f865;--on:#17191c;border-radius:10px}
+.mix h1{font-weight:500;margin:10px 0}
+.channels{display:grid;grid-template-columns:repeat(4,1fr);margin-top:32px;background:#222529;border:1px solid var(--line);border-radius:12px}
+.channel{padding:24px;border-right:1px solid var(--line)}
+.channel:last-child{border:none;background:#303438}
+.fader{display:flex;height:195px;align-items:center;justify-content:center;gap:15px;margin:20px 0}
+.fader input{writing-mode:vertical-lr;direction:rtl;width:24px;height:100%}
+.meter{height:100%;width:30px;display:flex;align-items:end;background:#141719;mask:repeating-linear-gradient(black 0 5px,transparent 5px 8px)}
+.meter i{background:var(--accent);width:100%}
+.channel output{font-size:25px;display:block;text-align:left;margin-top:8px}
+.channel button{width:100%;font-size:13px;margin-top:10px}
+.flow{background:#f5f7ff;color:#151c49;--accent:#3f4def;--line:#c8cff0}
+.flow section{background:radial-gradient(#bac5ea .85px,transparent 1px) 0 0/16px 16px}
+.route{display:grid;grid-template-columns:1fr 12% 1fr 12% 1fr;align-items:center;margin:54px 0}
+.node{background:#fff;box-shadow:0 6px 0 #e1e6fa;border:1px solid var(--line);border-radius:16px;padding:23px}
+.node svg{display:block;width:40px;height:40px;margin-bottom:22px}
+.node.active{background:var(--accent);color:white}
+.link{height:2px;border-top:2px dashed #a3aace;position:relative}
+.link.active{border-top:3px solid var(--accent)}
+.link.active:after{content:"";position:absolute;right:0;top:-7px;border:6px solid transparent;border-left:10px solid var(--accent)}
+.flow footer{background:white}
+@media(max-width:760px){
+.grid,.route{grid-template-columns:1fr}.channels{grid-template-columns:1fr 1fr}
+.channel,.node,.device{padding:14px}.fader{height:130px}.art{min-height:210px}
+nav small{width:100%;margin-top:8px}nav button,button{padding:10px;font-size:13px}
+header,footer{flex-wrap:wrap}.route{margin:24px 0}.link{height:36px;width:2px;border:0;border-left:2px dashed #a3aace;margin:auto}
+.link.active{border:0;border-left:3px solid var(--accent)}.link.active:after{transform:rotate(90deg);top:auto;bottom:-6px;right:-5px}
+.node svg{float:left;margin:0 18px 0 0}.volume{margin-bottom:20px}
+}
+</style>
+<nav aria-label="Wybór makiety">
+<button>01 Urządzenia</button><button>02 Mikser</button><button>03 Trasa</button>
+<small>MAKIETY · Dane przykładowe</small>
+</nav>
+<main></main>
+<script>
+const main=document.querySelector('main'), tabs=[...document.querySelectorAll('nav button')]
+const paths={
+ mac:'M4 5h16v13H4z M1 19h22l-2 2H3z',
+ phone:'M7 2h10q1 0 1 1v18q0 1-1 1H7q-1 0-1-1V3q0-1 1-1 M10 5h4 M11 19h2',
+ sound:'M3 9h4l5-5v16l-5-5H3z M16 9q3 3 0 6 M19 6q6 6 0 12',
+ wave:'M2 10v4 M6 6v12 M10 2v20 M14 7v10 M18 4v16 M22 10v4'
+}
+const icon=id=>`<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[id]}"/></svg>`
+let stream=false
+const names=['Spotify','Safari','FaceTime','Wyjście'], levels=[86,54,70,62], muted=[false,false,false,false]
+const slider=i=>`<input type="range" aria-label="${names[i]}" data-index="${i}" value="${levels[i]}">`
+const volume=()=>`<div class="row volume">${icon('sound')}${slider(3)}<output>${levels[3]}%</output></div>`
+const button=()=>`<button class="action" id="toggle">${stream?'Zakończ transmisję':'Prześlij na iPhone’a'}</button>`
+function render(){
+ const view=['#1','#2','#3'].indexOf(location.hash)
+ const index=Math.max(view,0)
+ tabs.forEach((tab,i)=>tab.setAttribute('aria-pressed',i===index))
+ const target=stream?'iPhone':'Ten Mac', device=stream?'iPhone · Wi-Fi':'Głośniki MacBooka Pro'
+ main.className=['home','mix','flow'][index]
+ const header=`<header><strong class="row">${icon('wave')} Audio Suite</strong><small role="status">● Transmisja ${stream?'aktywna':'wyłączona'}</small></header>`
+ const active=stream?'phone':'mac'
+ const home=()=>`<section class="grid hero"><div><span class="tag">Miejsce odtwarzania</span><h1>${target}</h1>
+ <p>${device}</p>${volume()}</div><div class="art">${icon(active)}<span>Spotify · aktywna</span></div></section>
+ <section class="grid" style="padding-top:0">${['mac','phone'].map((id,i)=>`<div class="device ${active===id?'active':''}">${icon(id)}<div><strong>${i?'iPhone':'MacBook Pro'}</strong><p>${i?'Wi-Fi':'Wbudowane głośniki'}</p></div><b>${active===id?'Wybrano':'Dostępny'}</b></div>`).join('')}</section>
+ <footer><p>${stream?'Po zakończeniu dźwięk wróci na Maca.':'Dźwięk pozostaje na tym komputerze.'}</p>${button()}</footer>`
+ const mix=()=>`<section><span class="tag">Mikser / 03 aplikacje</span><h1>${device}</h1>
+ <div class="channels">${names.map((name,i)=>`<div class="channel"><small class="tag">${['01 · Aktywna','02 · Pauza','03 · Pauza','SUMA'][i]}</small>
+ <h2>${name}</h2><div class="fader"><div class="meter"><i></i></div>${slider(i)}</div><output>${levels[i]}%</output>
+ <button data-mute="${i}" aria-pressed="${muted[i]}">${muted[i]?'Włącz dźwięk':'Wycisz'}</button></div>`).join('')}</div></section>
+ <footer><p>Spotify → ${target}</p>${button()}</footer>`
+ const flow=()=>`<section><h1>Droga dźwięku</h1>
+ <div class="route"><div class="node">${icon('wave')}<strong>Spotify</strong><p>Aktywne źródło</p></div><div class="link active"></div>
+ <div class="node ${stream?'':'active'}">${icon('mac')}<strong>Ten Mac</strong><p>${stream?'Nadajnik':'Głośniki wbudowane'}</p></div>
+ <div class="link ${stream?'active':''}"></div><div class="node ${stream?'active':''}">${icon('phone')}<strong>iPhone</strong><p>${stream?'Odbiera przez Wi-Fi':'Gotowy do odbioru'}</p></div></div>
+ <span class="tag">Wyjście · ${target}</span>${volume()}</section><footer><p>${stream?'Mac przesyła dźwięk systemowy.':'Odtwarzanie lokalne. Telefon czeka.'}</p>${button()}</footer>`
+ main.innerHTML=header+[home,mix,flow][index]()
+ document.querySelector('#toggle').onclick=()=>{stream=!stream;render();document.querySelector('#toggle').focus()}
+ main.querySelectorAll('[data-mute]').forEach(b=>b.onclick=()=>{
+   const i=b.dataset.mute;muted[i]=!muted[i];b.setAttribute('aria-pressed',muted[i])
+   b.textContent=muted[i]?'Włącz dźwięk':'Wycisz';meters()
+ })
+ main.querySelectorAll('input').forEach(el=>el.oninput=()=>{
+   levels[el.dataset.index]=+el.value
+   el.closest('.channel,.volume').querySelector('output').textContent=el.value+'%';meters()
+ })
+ meters()
+}
+function meters(){
+ const source=muted[0]?0:levels[0]
+ main.querySelectorAll('.meter i').forEach((bar,i)=>bar.style.height=(i===0?source:i===3&&!muted[3]?source*levels[3]/100:0)+'%')
+}
+tabs.forEach((tab,i)=>tab.onclick=()=>location.hash=i+1)
+window.onhashchange=render
+render()
+</script>
+</html>

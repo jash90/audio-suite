@@ -208,10 +208,48 @@ impl CommandCentre {
         .into_any_element()
     }
 
+    fn route_card(&self, f: &Frame) -> AnyElement {
+        let t = &f.t;
+        let route = &f.route;
+        let tile = |id: &'static str, icon: &'static [u8], name: &str, detail: &str, active: bool, area| {
+            let model = self.model.clone();
+            let ink = if active { t.on_accent } else { t.text };
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(SharedString::from(format!("{name}: {detail}")))
+                .test_support()
+                .flex_1().min_w_0().flex().flex_col().items_center()
+                .gap(px(6.)).py(px(18.)).px(px(6.)).rounded(px(12.))
+                .bg(hsla(if active { t.accent } else { t.surface }))
+                .border_1().border_color(hsla(t.line))
+                .hover(|d| d.border_color(hsla(t.focus)))
+                .on_click(move |_, _, cx| run_command(&model, Command::Navigate(area), cx))
+                .child(gpui_kit::component::Icon::default().data(icon).size(px(30.)).text_color(hsla(if active { ink } else { t.accent_text })))
+                .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(ink)).child(name.to_owned()))
+                .child(div().text_size(px(12.)).text_color(hsla(if active { ink } else { t.muted_text })).child(detail.to_owned()))
+        };
+        let (source, detail, area) = if f.send.sending {
+            ("Stream source", &route.source, Area::Send)
+        } else {
+            ("Apps", &route.activity, Area::Apps)
+        };
+        div()
+            .id("audio-route").role(Role::Group).aria_label("Audio route").test_support()
+            .flex().items_center().gap(px(8.)).p(px(16.)).rounded(px(16.)).bg(hsla(t.selection))
+            .child(tile("route-source", super::area_icon(area), source, detail, false, area))
+            .child(muted(if f.send.sending { "·" } else { "→" }, t))
+            .child(tile("route-mac", include_bytes!("../../../assets/icons/computer.svg"), "This Mac", &route.output, route.local, Area::Devices))
+            .child(muted(if route.connected { "→" } else { "···" }, t))
+            .child(tile("route-phone", include_bytes!("../../../assets/icons/phone.svg"), "Receiver", &route.receiver, route.connected, Area::Network))
+            .into_any_element()
+    }
+
     fn send_panel(&self, f: &Frame, list_focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = &f.t;
         let send = &f.send;
         let mut col = div().flex().flex_col().gap(px(18.)).px(px(20.)).py(px(22.));
+        col = col.child(self.route_card(f));
         col = col.child(
             div()
                 .flex()
@@ -291,6 +329,13 @@ impl CommandCentre {
         if f.driver.status == Status::Problem {
             col = col.child(self.driver_card(f));
         }
+        if f.route.has_output {
+            let volume = self.sound_form.read(cx).volume_control(f.route.volume_percent, t);
+            col = col.child(group("local-controls", Some("This Mac"), vec![
+                labelled(f.route.output.clone(), self.command_button("change-output", "Devices", Command::Navigate(Area::Devices)).ghost()),
+                labelled("Mac volume", div().w(px(250.)).child(volume)),
+            ], t));
+        }
         col = col.child(self.where_it_goes(f));
         col = col.child(self.what_is_sent(f, list_focused, cx));
         col = col.children(self.stream_details_group(f, cx));
@@ -308,7 +353,7 @@ impl CommandCentre {
             rows.push(labelled("Stream to", segmented(&self.model, "receiver", "Stream to", &send.receivers)));
         }
         rows.push(labelled(
-            "Volume",
+            "Stream volume",
             div()
                 .flex()
                 .items_center()
@@ -323,7 +368,7 @@ impl CommandCentre {
                         .accessibility_label(SharedString::from(format!("{} ({mute_keys})", if send.muted { "Unmute" } else { "Mute" }))),
                 ),
         ));
-        group("where-it-goes", Some("Where the sound goes"), rows, t)
+        group("where-it-goes", Some("Streaming"), rows, t)
     }
 
     /// What is sent: the input, Start by itself, the phone's mic.
@@ -372,6 +417,7 @@ impl CommandCentre {
             .flex_col()
             .gap(px(4.))
             .child("Send from")
+            .when(f.route.input, |d| d.child(muted("An input is selected. Only that input will be sent, even when music plays on this Mac.", t)))
             .child(div().id("devices").role(Role::RadioGroup).aria_label("Send from").flex().flex_col().children(devices))
             .into_any_element()];
         if send.follow_supported {

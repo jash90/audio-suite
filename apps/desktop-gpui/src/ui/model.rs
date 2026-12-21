@@ -69,6 +69,7 @@ pub struct AppModel {
     artwork_fetch: Option<String>,
     /// The menu's Bluetooth idle line (`None`: no listener on this Mac).
     bt_idle_line: Option<String>,
+    app_activity: Option<String>,
     /// Window places per look, written to the file when the window closes.
     windows: BTreeMap<String, Rect>,
     windows_dirty: bool,
@@ -103,6 +104,7 @@ impl AppModel {
             artwork: None,
             artwork_fetch: None,
             bt_idle_line,
+            app_activity: None,
             windows: saved.windows,
             windows_dirty: false,
             history: History::default(),
@@ -167,10 +169,15 @@ impl AppModel {
 
     /// What the menu-bar icon shows.
     pub fn tray(&self) -> TrayVm {
-        let mut vm = if self.window_open && self.loaded {
+        let mut vm = if (self.window_open || self.panel_open) && self.loaded {
             tray_from_snapshot(&self.snapshot)
         } else {
-            tray_from_activity(self.activity)
+            let mut tray = tray_from_activity(self.activity);
+            if let Some(activity) = self.app_activity.as_ref().filter(|_| self.activity == (false, false)) {
+                tray.status_line = format!("{activity} · Stream off");
+                tray.tooltip = format!("Audio Suite · {}", tray.status_line);
+            }
+            tray
         };
         vm.bt_idle_line = self.bt_idle_line.clone();
         vm
@@ -306,6 +313,7 @@ impl AppModel {
         if next.ui.bluetooth_idle.supported {
             self.bt_idle_line = Some(next.ui.bluetooth_idle.status.clone());
         }
+        self.app_activity = next.apps.supported.then(|| crate::core::view_model::app_activity(&next.apps));
         self.snapshot = next;
         self.loaded = true;
         self.fetch_artwork(cx);
@@ -399,9 +407,12 @@ impl AppModel {
                 let snapshot = executor.spawn(async move { backend.snapshot() }).await;
                 this.update(cx, |model, cx| model.apply(snapshot, cx))
             } else {
-                let (activity, line) = executor.spawn(async move { (backend.activity(), backend.bt_idle_line()) }).await;
+                let (activity, line, apps) = executor
+                    .spawn(async move { (backend.activity(), backend.bt_idle_line(), backend.app_activity()) })
+                    .await;
                 this.update(cx, |model, cx| {
-                    if model.activity != activity || model.bt_idle_line != line {
+                    if model.activity != activity || model.bt_idle_line != line || model.app_activity != apps {
+                        model.app_activity = apps;
                         model.set_activity(activity);
                         model.bt_idle_line = line;
                         cx.notify();

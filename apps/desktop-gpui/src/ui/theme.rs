@@ -153,25 +153,25 @@ pub fn contrast(a: u32, b: u32) -> f64 {
 }
 
 impl Tokens {
-    /// The standard palette (the P3 command centre's): warm greys, one
-    /// teal accent, status colours that keep 3:1 against their background.
+    /// The standard palette (the P3 command centre's): cool greys, one
+    /// blue accent, status colours that keep 3:1 against their background.
     pub const fn standard(dark: bool) -> Tokens {
         if dark {
             Tokens {
                 dark: true,
-                window: 0x17181aff,
+                window: 0x121a2cff,
                 side: 0x121315ff,
                 inspector: 0x1a1b1eff,
-                surface: 0x1f2023ff,
+                surface: 0x202a40ff,
                 field: 0x222428ff,
                 text: 0xececeeff,
-                muted_text: 0xa2a6adff,
+                muted_text: 0xb6c4e0ff,
                 line: 0xffffff16,
                 line_strong: 0xffffff2b,
                 hover: 0xffffff0d,
-                selection: 0x1c3a43ff,
-                accent: 0x4cc3e6ff,
-                accent_text: 0x72d1eeff,
+                selection: 0x303e60ff,
+                accent: 0x95aaffff,
+                accent_text: 0xafbeffff,
                 on_accent: 0x052029ff,
                 focus: 0x5fd0f0ff,
                 danger: 0xff8d78ff,
@@ -190,21 +190,21 @@ impl Tokens {
         } else {
             Tokens {
                 dark: false,
-                window: 0xfbfbfaff,
-                side: 0xf1f1eeff,
+                window: 0xf4f6fbff,
+                side: 0xedf1ffff,
                 inspector: 0xf6f6f4ff,
                 surface: 0xffffffff,
                 field: 0xffffffff,
-                text: 0x1b1c1eff,
-                muted_text: 0x585c62ff,
+                text: 0x17203aff,
+                muted_text: 0x596681ff,
                 line: 0x14161a1c,
                 line_strong: 0x14161a33,
                 hover: 0x14161a0d,
-                selection: 0xd8eaefff,
-                accent: 0x0b6a81ff,
-                accent_text: 0x0a6178ff,
+                selection: 0xe1e8ffff,
+                accent: 0x354fe1ff,
+                accent_text: 0x2b45cdff,
                 on_accent: 0xffffffff,
-                focus: 0x0b6a81ff,
+                focus: 0x354fe1ff,
                 danger: 0xb42318ff,
                 track: 0x14161a1a,
                 switch_off: 0x8b8f97ff,
